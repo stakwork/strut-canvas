@@ -11,7 +11,7 @@
 // long-polling its run (`run/get { wait }`): the message shows the moment it
 // is sent, Jamie's working card at once, and the reply, its jobs and what it
 // made the moment the run ends. No timer polls a running turn.
-import { Component, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { assistantJobs, isInFlight, useHost, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
@@ -128,6 +128,23 @@ function useJamie(about: string, open: boolean) {
 }
 type JamieState = ReturnType<typeof useJamie>;
 
+/** A textarea that grows with its text, from one line up to about 8, then scrolls inside; shrinks back when the text goes. */
+function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const cs = getComputedStyle(el);
+    const line = parseFloat(cs.lineHeight) || 20;
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+    const max = line * 8 + pad;
+    el.style.height = Math.min(el.scrollHeight + (parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)), max) + "px";
+    el.style.overflowY = el.scrollHeight + 2 > max ? "auto" : "hidden";
+  }, [props.value]);
+  return <textarea ref={ref} {...props} />;
+}
+
 /** The bar on the desk: type to Jamie about what is picked. Enter sends and opens the chat; Shift+Enter adds a line. */
 function JamieBar({ jamie, subject, onOpen, shift }: { jamie: JamieState; subject: string | null; onOpen: () => void; shift: number }) {
   const [text, setText] = useState("");
@@ -155,7 +172,7 @@ function JamieBar({ jamie, subject, onOpen, shift }: { jamie: JamieState; subjec
         </button>
       </div>
       <div className="sb-jfield">
-        <textarea rows={1} value={text} placeholder={subject ? "Ask about this, or tell Jamie what to change" : "Message Jamie"} aria-label="Message Jamie" onChange={(e) => setText(e.target.value)} onKeyDown={onKey} />
+        <AutoTextarea rows={1} value={text} placeholder={subject ? "Ask about this, or tell Jamie what to change" : "Message Jamie"} aria-label="Message Jamie" onChange={(e) => setText(e.target.value)} onKeyDown={onKey} />
       </div>
     </div>
   );
@@ -435,7 +452,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
           </div>
         )}
         <div className="sb-jfield" style={{ margin: 8 }}>
-          <textarea
+          <AutoTextarea
             rows={1}
             value={text}
             placeholder="Message Jamie"

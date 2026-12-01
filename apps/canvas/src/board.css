@@ -253,7 +253,7 @@ button.sb-jchip:hover { color: var(--sb-ink); }
 .sb-jquiet { max-width: 100%; overflow: hidden; background: color-mix(in srgb, var(--sb-paper) 70%, transparent); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
 .sb-jfield { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 7px 8px; border-radius: 26px; background: var(--sb-paper); box-shadow: var(--sb-shadow); }
 .sb-jfield > .sb-need { padding: 0 10px; }
-.sb-jfield textarea { flex: 1; min-width: 0; max-height: 160px; padding: 8px 14px; border: 1px solid var(--sb-line); border-radius: 20px; outline: none; background: color-mix(in srgb, var(--sb-paper) 55%, #fff); color: var(--sb-ink); font: 15px/1.35 ui-sans-serif, system-ui, sans-serif; resize: none; user-select: text; }
+.sb-jfield textarea { flex: 1; min-width: 0; max-height: none; padding: 8px 14px; border: 1px solid var(--sb-line); border-radius: 20px; outline: none; background: color-mix(in srgb, var(--sb-paper) 55%, #fff); color: var(--sb-ink); font: 15px/1.35 ui-sans-serif, system-ui, sans-serif; resize: none; user-select: text; }
 .sb-jfield textarea:focus { border-color: var(--sb-grain); }
 .sb-jamie { position: absolute; left: 12px; top: 64px; bottom: 12px; z-index: 6; display: flex; flex-direction: column; width: min(420px, calc(100% - 24px)); overflow: hidden; border-radius: 16px; box-shadow: var(--sb-shadow), 0 12px 32px rgba(0, 0, 0, 0.18); cursor: default; user-select: text; }
 /* The thread is strut/jamie's, drawn in shadcn's tokens: give them the desk's paper here, whatever the host's theme. */
@@ -532,3 +532,4 @@ button.sb-jchip:hover { color: var(--sb-ink); }
 .lg-pop input { font: 14px ui-sans-serif, system-ui, sans-serif; padding: 5px 8px; border: 1px solid var(--sb-grain, #ccc); border-radius: 6px; background: transparent; color: inherit; }
 .lg-row { display: flex; justify-content: flex-end; gap: 6px; }
 .lg-mark { margin-left: 1px; font-size: 8px; color: var(--sb-muted, #8a6d1d); vertical-align: super; line-height: 0; user-select: none; }
+.sb-jfield textarea, .sb-jamie-body { overscroll-behavior: contain; }

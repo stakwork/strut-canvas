@@ -615,7 +615,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs }: BoardProps) {
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest(".sb-menu, .sb-detail, .sb-jamie, .sb-why")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette")) return;
       e.preventDefault();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
