@@ -17,6 +17,8 @@ attributes:
   seq: ?int
   criteria: ?string
   reversibility: ?string
+  call_job: ?string
+  call_lines: ?string
   removed_at: ?int
   removed_by: ?string
   removed_reason: ?string

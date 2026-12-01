@@ -5,6 +5,10 @@ attributes:
   status: ?string
   author: ?string
   created_by_kind: ?string
+  speaker: ?string
+  quote: ?string
+  call_job: ?string
+  call_lines: ?string
   removed_at: ?int
   removed_by: ?string
   removed_reason: ?string

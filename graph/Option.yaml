@@ -22,6 +22,10 @@ attributes:
   good: ?float
   cheap: ?float
   makes: ?string
+  call_job: ?string
+  call_lines: ?string
+  state_call_job: ?string
+  state_call_lines: ?string
   removed_at: ?int
   removed_by: ?string
   removed_reason: ?string

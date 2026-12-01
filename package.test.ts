@@ -485,6 +485,52 @@ describe("stadeum/canvas", () => {
     assert.deepEqual((await server("stadeum/canvas/call-facts", { job: "call-rec1" })).words, []);
   });
 
+  it("links what it writes from a call to the call's lines", async () => {
+    // A chunk of a call as the scribe gets it: numbered lines.
+    const chunk = [
+      "41 [15:10] Cleo: admins should invite their whole team from a spreadsheet",
+      "42 [15:11] Ben: and it has to take a few hundred rows",
+      "43 [15:12] Cleo: so which format, a CSV file or a sheet link?",
+      "44 [15:12] Ben: a CSV file, everyone can export one",
+    ].join("\n");
+    const out = await canvas({
+      about: ids["initiative"],
+      prompt: chunk,
+      plan: {
+        stories: [{
+          text: "As an admin I invite my team from a spreadsheet",
+          lines: [41], speaker: "Cleo", quote: "invite their whole team from a spreadsheet",
+          requirements: [{ text: "Takes a few hundred rows", lines: [42], speaker: "Ben", quote: "a few hundred rows" }],
+        }],
+      },
+    });
+    assert.equal(out.action, "write", JSON.stringify(out));
+    const story = (await find("UserStory")).find((n) => n.properties.text === "As an admin I invite my team from a spreadsheet");
+    assert.deepEqual([story?.properties.call_job, story?.properties.call_lines, story?.properties.speaker], [JOB, "[41]", "Cleo"]);
+    const req = (await find("Requirement")).find((n) => n.properties.text === "Takes a few hundred rows");
+    assert.deepEqual([req?.properties.call_job, req?.properties.call_lines, req?.properties.quote], [JOB, "[42]", "a few hundred rows"]);
+
+    const b = await canvas({
+      about: ids["invites"],
+      prompt: chunk,
+      brainstorm: {
+        actions: [
+          { op: "add", tmp: "q", parent: null, kind: "question", text: "Which file does an import take?", made_by: "user", speaker: "Cleo", quote: "which format", lines: [43], criteria: "effort", reversibility: "two_way" },
+          { op: "add", tmp: "o", parent: "q", kind: "option", text: "A CSV file", made_by: "user", speaker: "Ben", quote: "a CSV file", lines: [44], makes: [], effects: [{ name: "Anyone can", description: "Every tool exports one.", score: 0.5, requirement: ids["req"] }], ratings: { fast: 0.5, good: 0.3, cheap: 0.4 } },
+          { op: "choose", option: "o", speaker: "Ben", quote: "a CSV file, everyone can export one", lines: [44] },
+        ],
+      },
+    });
+    assert.equal(b.action, "brainstorm", JSON.stringify(b));
+    const q = (await find("Question")).find((n) => n.properties.text === "Which file does an import take?");
+    assert.deepEqual([q?.properties.call_job, q?.properties.call_lines], [JOB, "[43]"]);
+    const o = (await find("Option")).find((n) => n.properties.text === "A CSV file");
+    assert.deepEqual(
+      [o?.properties.call_job, o?.properties.call_lines, o?.properties.state, o?.properties.state_call_job, o?.properties.state_call_lines],
+      [JOB, "[44]", "chosen", JOB, "[44]"],
+    );
+  });
+
   it("ships its pages", async () => {
     for (const name of ["Canvas Planning", "Brainstorm", "Brainstorm Method", "Brainstorm Framing", "Call Canvas", "Call Summary"]) {
       const text = await readFile(join(HERE, "concepts", `${name}.md`), "utf8");
