@@ -264,6 +264,17 @@ export function TranscriptView({
     syncView();
     setMarked(focus.n);
   }, [focus?.k, call.lines.length > 0]);
+  // The marked line lands flush at the top of its card. The card is only in the DOM once the horizontal jump has put it in
+  // the window (and a freshly mounted card starts scrolled to 0), so this runs after that render, from measured positions (the first line keeps its header in view).
+  useLayoutEffect(() => {
+    if (marked === null) return;
+    const s = stream.current;
+    const p = s?.querySelector<HTMLElement>(`p[data-n="${marked}"]`);
+    const card = p?.closest<HTMLElement>(".tv-bubble");
+    if (!p || !card) return;
+    const first = p === card.querySelector("p");
+    card.scrollTop = first ? 0 : card.scrollTop + p.getBoundingClientRect().top - card.getBoundingClientRect().top - card.clientTop;
+  }, [marked, from, to]);
   // The mark stays until the view follows the newest line again.
   useEffect(() => {
     if (following) setMarked(null);
