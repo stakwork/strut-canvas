@@ -22,6 +22,10 @@ grants:
     - stadeum/canvas/transcript
     # The Calls page: every recorded call (call-… job) with who spoke, how long and its summary.
     - stadeum/canvas/calls
+    # The work Jamie started from a call (the jobs its reply turns started, with their deliverables), and a running one's
+    # live updates (a recording's frames): the transcript's result cards. Their files are read through `job`'s run/files.
+    - stadeum/canvas/call-work
+    - stadeum/canvas/work-updates
     # Needs you and Working now; pending plan changes drawn in pencil, decided here.
     - job/list
     - proposal/list

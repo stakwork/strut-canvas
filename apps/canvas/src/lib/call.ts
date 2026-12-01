@@ -39,7 +39,9 @@ interface Read {
 const POLL_STORED_MS = 6_000;
 const POLL_PROMPTS_MS = 60_000;
 
-export function useCall(job: string | null): CallState {
+/** `simTrim` (deep link `simtrim=<n>`, for a look): the store's line n is held back from the first read and comes as the
+ *  live channel would bring it when it is over 8 KB — its artifacts cut to the first — so the next read fills it in. */
+export function useCall(job: string | null, opts: { simTrim?: number | null } = {}): CallState {
   const client = useStrutClient();
   const [lines, setLines] = useState<Line[]>([]);
   const [ended, setEnded] = useState(false);
@@ -49,9 +51,28 @@ export function useCall(job: string | null): CallState {
   const [now, setNow] = useState(() => Date.now());
   const linesRef = useRef<Line[]>([]);
   linesRef.current = lines;
+  // Jamie's lines the live channel brought that no read of the store has returned yet. The channel drops a line's
+  // artifacts from the end to fit its 8 KB and the store keeps them all, so the store's reads (the ones that happen
+  // anyway) start just before the first of these until they return it; mergeLines fills it in. No read is added.
+  const fromStore = useRef(new Set<number>());
+  const unconfirmed = useRef(new Set<number>());
+  const confirm = (ls: unknown[] | undefined) => {
+    for (const raw of ls ?? []) {
+      const n = Number((raw as { n?: unknown } | null)?.n);
+      if (!Number.isInteger(n)) continue;
+      fromStore.current.add(n);
+      unconfirmed.current.delete(n);
+    }
+  };
+  const sinceFor = (last: number | undefined) => {
+    const lows = [...unconfirmed.current].map((n) => n - 1);
+    return last === undefined ? undefined : Math.min(last, ...lows);
+  };
 
   // A new call: start over.
   useEffect(() => {
+    fromStore.current = new Set();
+    unconfirmed.current = new Set();
     setLines([]);
     setEnded(false);
     setLive(false);
@@ -66,7 +87,15 @@ export function useCall(job: string | null): CallState {
     staleTime: Infinity,
   });
   useEffect(() => {
-    if (first.data?.lines) setLines((have) => mergeLines(have, first.data!.lines!));
+    if (!first.data?.lines) return;
+    const trim = opts.simTrim ?? null;
+    const all = first.data.lines;
+    const kept = trim === null ? all : all.filter((l) => (l as { n?: unknown }).n !== trim);
+    confirm(kept);
+    setLines((have) => mergeLines(have, kept));
+    // The simulated live copy: as the channel sends a line over its limit.
+    const held = trim === null ? undefined : (all.find((l) => (l as { n?: unknown }).n === trim) as Record<string, unknown> | undefined);
+    if (held) ingest({ ...held, type: "line", ...(Array.isArray(held["artifacts"]) ? { artifacts: (held["artifacts"] as unknown[]).slice(0, 1) } : {}) });
   }, [first.data]);
   const [polled, setPolled] = useState<Read | null>(null);
   useEffect(() => setPolled(null), [job]);
@@ -78,14 +107,28 @@ export function useCall(job: string | null): CallState {
     if (!job || !first.data || done) return;
     const every = from === "prompts" || from === "none" ? POLL_PROMPTS_MS : POLL_STORED_MS;
     const t = setInterval(async () => {
-      const last = linesRef.current[linesRef.current.length - 1]?.n;
-      const r = await client.run<Read>("stadeum/canvas/transcript", { job, ...(last !== undefined && from === "stored" ? { since: last } : {}) }).catch(() => null);
+      const since = sinceFor(linesRef.current[linesRef.current.length - 1]?.n);
+      const r = await client.run<Read>("stadeum/canvas/transcript", { job, ...(since !== undefined && from === "stored" ? { since } : {}) }).catch(() => null);
       if (!r) return;
       setPolled(r);
+      confirm(r.lines);
       if (r.lines?.length) setLines((have) => mergeLines(have, r.lines!));
     }, every);
     return () => clearInterval(t);
   }, [job, first.data, done, from]);
+
+  // The recording stopped while a line the channel brought was still unread from the store: read it once, now.
+  useEffect(() => {
+    if (!job || !done || from !== "stored" || !unconfirmed.current.size) return;
+    const since = Math.min(...unconfirmed.current) - 1;
+    void client
+      .run<Read>("stadeum/canvas/transcript", { job, since })
+      .then((r) => {
+        confirm(r.lines);
+        if (r.lines?.length) setLines((have) => mergeLines(have, r.lines!));
+      })
+      .catch(() => undefined);
+  }, [job, done, from]);
 
   const ingest = useCallback((raw: unknown) => {
     const b = bodyOf(raw);
@@ -104,6 +147,7 @@ export function useCall(job: string | null): CallState {
     }
     if (b["type"] !== "line") return;
     setLive(true);
+    if (b["source"] === "jamie" && Number.isInteger(Number(b["n"])) && !fromStore.current.has(Number(b["n"]))) unconfirmed.current.add(Number(b["n"]));
     const dup = linesRef.current.some((l) => l.n === Number(b["n"]));
     setCounts((c) => ({ frames: c.frames + 1, dropped: c.dropped + (dup ? 1 : 0) }));
     setLines((have) => mergeLines(have, [b]));

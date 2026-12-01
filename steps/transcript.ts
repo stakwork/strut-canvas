@@ -118,7 +118,7 @@ export default defineStep({
   type: "stadeum/canvas/transcript",
   effect: "read",
   description:
-    "A recorded call's transcript: { lines: [{ n, at (ISO), speaker, identity?, source: voice|chat|jamie, text }], done, from, last }. " +
+    "A recorded call's transcript: { lines: [{ n, at (ISO), speaker, identity?, source: voice|chat|jamie, text, and on a Jamie line turn?, job?, artifacts? as stored }], done, from, last }. " +
     "`since` returns only the lines after that n. From the call job's transcript.jsonl (from: stored); for a call recorded before " +
     "lines were stored, rebuilt from the scribe turns' prompts, times to the minute (from: prompts). done: the recording stopped. " +
     "Input { job: call-…, since? }.",

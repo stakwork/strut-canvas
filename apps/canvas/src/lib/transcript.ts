@@ -21,6 +21,65 @@ export interface Line {
   actor?: string;
   source: Source;
   text: string;
+  /** Jamie's reply line: the orchestrator turn it answers (its runId). The jobs that turn started are the work this
+   *  line starts (lib/work.ts). */
+  turn?: string;
+  /** Jamie's line saying a job ended: that job. */
+  job?: string;
+  /** Jamie's reply line: what the turn ATTACHED to its reply (its own output artifacts, as the turn gave them) — a
+   *  result it found, a link. Shown as result cards like a job's deliverables (lib/work.ts). */
+  artifacts?: LineArtifact[];
+}
+
+/** An artifact on Jamie's reply line, in the shape of the orchestrator's final answer: `{ id?, kind?, title, url?,
+ *  summary?, label?, app?, version?, content? }`. `app` is the app's name, or `{ name, version }`. */
+export interface LineArtifact {
+  id?: string;
+  kind?: string;
+  title: string;
+  url?: string;
+  path?: string;
+  summary?: string;
+  label?: string;
+  app?: { name: string; version?: string };
+  content?: unknown;
+  /** The job whose file it is (a declared entry's `path` is relative to it). */
+  job?: string;
+}
+
+const strOf = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+/** A line's attached artifacts, kept to the contract's fields. A `path` with no `url` (an entry as the orchestrator declared
+ *  it) becomes its job's file, `/jobs/<job>/files/<path>`, when its job is known (its own `job`, else the line's); one
+ *  strut could not resolve (`error`), or with nothing to open (no link, words or app), is dropped. */
+export function lineArtifacts(v: unknown, lineJob?: string): LineArtifact[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: LineArtifact[] = [];
+  for (const raw of v.slice(0, 50)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const r = raw as Record<string, unknown>;
+    if (r["error"]) continue;
+    const appRaw = r["app"];
+    const job = strOf(r["job"]) ?? lineJob;
+    const path = strOf(r["path"])?.replace(/^\/+/, "");
+    const url = strOf(r["url"]) ?? (path && job ? `/jobs/${encodeURIComponent(job)}/files/${path}` : undefined);
+    const appName = typeof appRaw === "string" ? strOf(appRaw) : strOf((appRaw as { name?: unknown } | null)?.name);
+    const version = strOf(r["version"]) ?? strOf((appRaw as { version?: unknown } | null)?.version);
+    const a: LineArtifact = {
+      title: strOf(r["title"]) ?? strOf(r["id"]) ?? strOf(r["url"]) ?? appName ?? "Result",
+      ...(strOf(r["id"]) ? { id: strOf(r["id"])! } : {}),
+      ...(strOf(r["kind"]) ? { kind: strOf(r["kind"])! } : {}),
+      ...(url ? { url } : {}),
+      ...(path ? { path } : {}),
+      ...(job && (strOf(r["job"]) || path) ? { job } : {}),
+      ...(strOf(r["summary"]) ? { summary: strOf(r["summary"])! } : {}),
+      ...(strOf(r["label"]) ? { label: strOf(r["label"])! } : {}),
+      ...(appName ? { app: { name: appName, ...(version ? { version } : {}) } } : {}),
+      ...(r["content"] !== undefined && r["content"] !== null ? { content: r["content"] } : {}),
+    };
+    if (!a.url && a.content === undefined && !a.app) continue;
+    out.push(a);
+  }
+  return out.length ? out : undefined;
 }
 
 export interface Speaking {
@@ -60,21 +119,48 @@ export function toLine(raw: unknown): Line | null {
   const actorRaw = r["actor"] ?? r["actorId"] ?? r["actor_id"] ?? r["userId"] ?? r["user_id"] ?? r["participantId"];
   const actor = typeof actorRaw === "string" && actorRaw ? actorRaw : undefined;
   const speaker = (typeof r["speaker"] === "string" && r["speaker"].trim()) || (source === "jamie" ? "Jamie" : identity) || "Someone";
-  return { n, at: timeOf(r["at"]), speaker, ...(identity ? { identity } : {}), ...(actor ? { actor } : {}), source, text };
+  const idOf = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" && Number.isFinite(v) ? String(v) : undefined);
+  const turn = source === "jamie" ? idOf(r["turn"]) : undefined;
+  const job = source === "jamie" ? idOf(r["job"]) : undefined;
+  const artifacts = source === "jamie" ? lineArtifacts(r["artifacts"], job) : undefined;
+  return { n, at: timeOf(r["at"]), speaker, ...(identity ? { identity } : {}), ...(actor ? { actor } : {}), source, text, ...(turn ? { turn } : {}), ...(job ? { job } : {}), ...(artifacts ? { artifacts } : {}) };
 }
 
-/** `have` with `more` merged in: sorted by n, an n already held dropped. The same array when nothing was new. */
+/**
+ * `have` with `more` merged in: sorted by n, an n already held dropped — except that a Jamie line held with fewer
+ * artifacts than a copy now read (the live channel drops them from the end to fit its 8 KB; the store keeps them all)
+ * takes the fuller copy's, and its turn or job when it had none. The same array when nothing changed.
+ */
 export function mergeLines(have: readonly Line[], more: readonly unknown[]): Line[] {
-  const known = new Set(have.map((l) => l.n));
+  const index = new Map(have.map((l, i) => [l.n, i]));
+  const added = new Set<number>();
   const add: Line[] = [];
+  let next: Line[] | null = null;
   for (const m of more) {
     const l = toLine(m);
-    if (!l || known.has(l.n)) continue;
-    known.add(l.n);
-    add.push(l);
+    if (!l || added.has(l.n)) continue;
+    const i = index.get(l.n);
+    if (i === undefined) {
+      added.add(l.n);
+      add.push(l);
+      continue;
+    }
+    const held = (next ?? have)[i]!;
+    const fuller = fillLine(held, l);
+    if (fuller !== held) (next ??= [...have])[i] = fuller;
   }
-  if (!add.length) return have as Line[];
-  return [...have, ...add].sort((a, b) => a.n - b.n);
+  if (!add.length && !next) return have as Line[];
+  return [...(next ?? have), ...add].sort((a, b) => a.n - b.n);
+}
+
+/** A held Jamie line, filled from another copy of it: more artifacts, and a turn or job it lacked. Never fewer. */
+export function fillLine(held: Line, copy: Line): Line {
+  if (held.source !== "jamie" || copy.source !== "jamie") return held;
+  const more = (copy.artifacts?.length ?? 0) > (held.artifacts?.length ?? 0);
+  const turn = !held.turn && !!copy.turn;
+  const job = !held.job && !!copy.job;
+  if (!more && !turn && !job) return held;
+  return { ...held, ...(more ? { artifacts: copy.artifacts! } : {}), ...(turn ? { turn: copy.turn! } : {}), ...(job ? { job: copy.job! } : {}) };
 }
 
 /** A channel message's own body: the frame voice sent, wherever the host's envelope put it. */
@@ -254,6 +340,32 @@ export function simFrames(start: number, base: number): Array<{ delay: number; k
     { delay: 8000, kind: "state", key: "speaking:sim-ada", body: { type: "speaking", speaker: "Ada Park", identity: "sim-ada", on: false, at: Date.now() + 8000 } },
     { delay: 8000, kind: "state", key: "speaking:sim-ben", body: { type: "speaking", speaker: "Ben Ortiz", identity: "sim-ben", on: false, at: Date.now() + 8000 } },
     { delay: 8100, kind: "event", body: { type: "end" } },
+  ];
+}
+
+/** Channel frames for a look of a call's work (deep link `simturn=<runId>,…`): for each turn, a person asking Jamie
+ *  and Jamie's reply naming that turn, as voice sends a reply line. The work those turns really started then shows
+ *  (lib/work.ts `simWork` re-times it as if started now). `n` from `start`; `delay` is ms after the page opens. */
+export function simTurnFrames(start: number, turns: readonly string[], base: number): Array<{ delay: number; body: Record<string, unknown> }> {
+  return turns.flatMap((turn, i) => [
+    { delay: 1_000 + i * 4_000, body: { type: "line", n: start + 1 + 2 * i, at: base + 1_000 + i * 4_000, speaker: "Ada Park", identity: "sim-ada", source: "voice", text: i ? "And can you show us how the other one works?" : "Jamie, can you make that change and show us how it looks?" } },
+    { delay: 2_200 + i * 4_000, body: { type: "line", n: start + 2 + 2 * i, at: base + 2_200 + i * 4_000, speaker: "Jamie", source: "jamie", turn, text: "On it: I'm starting that now and I'll show you what it looks like." } },
+  ]);
+}
+
+/** Channel frames for a look of what Jamie ATTACHES (deep link `simattach=<link>[|title],…`): a person asking, then Jamie's
+ *  reply carrying those links as the turn's artifacts, as voice sends a reply line. Its turn is made up (it started no
+ *  work). A link's kind is read off it: a walkthrough.json, an image, an app's page, a web link. */
+export function simAttachFrames(start: number, links: readonly string[], base: number): Array<{ delay: number; body: Record<string, unknown> }> {
+  const artifacts = links.map((raw, i) => {
+    const [url, title] = raw.split("|");
+    const u = (url ?? "").trim();
+    const kind = /walkthrough\.json$/i.test(u) ? "walkthrough" : /\.(png|jpe?g|gif|webp)$/i.test(u) ? "image" : /^\/apps\//.test(u) ? "app" : /^https?:/i.test(u) ? "url" : undefined;
+    return { id: `attached-${i + 1}`, ...(kind ? { kind } : {}), title: (title ?? "").trim() || u.split("/").filter(Boolean).slice(-2).join("/") || "Result", url: u };
+  });
+  return [
+    { delay: 1_000, body: { type: "line", n: start + 1, at: base + 1_000, speaker: "Ada Park", identity: "sim-ada", source: "voice", text: "Jamie, can you pull up the screenshots from that change?" } },
+    { delay: 2_400, body: { type: "line", n: start + 2, at: base + 2_400, speaker: "Jamie", source: "jamie", turn: String(base), artifacts, text: "Here they are: I found the walkthrough from that job and attached it." } },
   ];
 }
 

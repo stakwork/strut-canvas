@@ -112,7 +112,9 @@ const PULSE_MS = 4_000;
  *  switches to the planning view on it, unless the person has used the toggle. Over both, the Calls page: every
  *  recorded call with its summary. Deep links: `present=<job>` (or `call=<job>`, a call opened without presenting),
  *  `view=plan|transcript|calls` (calls: the Calls page, on `call` when it names one), `line=<n>`; `sim=1` plays
- *  fixture channel frames (a look's check of the merge). */
+ *  fixture channel frames (a look's check of the merge); `simturn=<runId>,…` (+ `simlive=1`) plays Jamie replying to
+ *  those orchestrator turns and shows the work they started, `simattach=<link>[|title],…` a reply that attaches those
+ *  links (a look's check of results in the transcript). */
 function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void }) {
   const input = useToolInput<Record<string, string>>();
   const str = (k: string) => (typeof input?.[k] === "string" && input[k] ? String(input[k]) : null);
@@ -145,12 +147,20 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
   const [channel, setChannel] = useState<boolean | null>(null);
   const [replay, setReplay] = useState<{ playing: boolean; shown: number; speed: number; marked: number | null }>({ playing: false, shown: 0, speed: 1, marked: null });
   const sim = str("sim") === "1";
+  // `simturn=<runId>,…` plays a person asking Jamie and his reply naming each of those orchestrator turns; the work they
+  // really started then shows as if started now (`simlive=1`: its recordings growing a frame at a time).
+  const simTurns = useMemo(() => (str("simturn") ?? "").split(",").map((t) => t.trim()).filter((t) => /^\d{6,20}$/.test(t)), [input]);
+  const simWork = useMemo(() => (simTurns.length ? { turns: simTurns, live: str("simlive") === "1" } : null), [simTurns, input]);
+  // `simattach=<link>[|title],…` plays a reply of Jamie's that ATTACHES those links (a job's file, an app, a web link).
+  const simAttach = useMemo(() => (str("simattach") ?? "").split(",").map((t) => t.trim()).filter(Boolean).slice(0, 8), [input]);
   // `simcard=<ref_id>` makes that card cite line `simline` of the call (a look's check of the tags and
   // "from the call" while no live card carries a back-link).
   const simCard = str("simcard");
   const simLine = Number(str("simline") ?? "1");
   const allRefs = useMemo<CallRef[]>(() => (simCard && call ? [...refs, { id: simCard, kind: "question", job: call, lines: [simLine], title: "a fixture card (sim)" }] : refs), [refs, simCard, call, simLine]);
-  const feed = useCall(call);
+  // `simtrim=<n>`: line n of the stored call arrives as the live channel cuts a line over 8 KB (a look's check of the fill-in).
+  const simTrim = str("simtrim") !== null && Number.isInteger(Number(str("simtrim"))) ? Number(str("simtrim")) : null;
+  const feed = useCall(call, { simTrim });
   const calls = useCalls(callsOpen || !!call);
   const shownView: View = call ? view : "plan";
   const hidden: View = shownView === "plan" ? "transcript" : "plan";
@@ -250,6 +260,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
         replay,
         cited: [...cited.keys()],
         focus: focus?.n ?? null,
+        transcript: (window as unknown as { __transcriptDebug?: () => unknown }).__transcriptDebug?.() ?? null,
         board,
       };
     };
@@ -270,7 +281,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
         </div>
         {call && (
           <div className={`cv-layer ${shownView === "transcript" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "transcript"}>
-            <TranscriptView job={call} title={callTitle} call={feed} cited={cited} following={following} setFollowing={setFollowing} focus={focus} onOpenCard={openCard} active={shownView === "transcript"} onReplay={setReplay} inCall={!!present} topics={topics} onOpenTopic={(t) => openCardId(t.id)} onDeleteTopic={deleteTopic} />
+            <TranscriptView job={call} title={callTitle} call={feed} cited={cited} following={following} setFollowing={setFollowing} focus={focus} onOpenCard={openCard} active={shownView === "transcript"} onReplay={setReplay} inCall={!!present} topics={topics} onOpenTopic={(t) => openCardId(t.id)} onDeleteTopic={deleteTopic} simWork={simWork} probe={str("probe")} />
           </div>
         )}
         {call && (
@@ -304,7 +315,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
             onClose={() => setCallsOpen(false)}
           />
         )}
-        {call && <ChannelTap key={call} job={call} sim={sim} startN={feed.lines.length ? feed.lines[feed.lines.length - 1]!.n : feed.from === "none" ? 0 : null} ingest={feed.ingest} ingestStates={feed.ingestStates} onAvailable={setChannel} />}
+        {call && <ChannelTap key={call} job={call} sim={sim} simTurns={simTurns} simAttach={simAttach} startN={feed.lines.length ? feed.lines[feed.lines.length - 1]!.n : feed.from === "none" ? 0 : null} ingest={feed.ingest} ingestStates={feed.ingestStates} onAvailable={setChannel} />}
       </div>
     </CallLinksContext.Provider>
   );

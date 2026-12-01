@@ -5,7 +5,31 @@ const WHO = "stadeum/canvas/transcript-append";
 // ── inlined from the package's steps/_transcript.ts (a helper module cannot be published here) ──
 const SOURCES = ["voice", "chat", "jamie"] as const;
 type Source = (typeof SOURCES)[number];
-interface Line { n: number; at: string; speaker: string; identity?: string; source: Source; text: string }
+/** `turn` / `job` (Jamie's lines only): the orchestrator turn whose reply this is, and on a job's end line the job that ended — the link from a
+ *  call to the work Jamie started in it (the canvas's transcript shows that work's results by them). */
+interface Line { n: number; at: string; speaker: string; identity?: string; source: Source; text: string; turn?: string; job?: string; artifacts?: Array<Record<string, unknown>> }
+/** `artifacts` (Jamie's reply line): the turn's own output artifacts, as the turn gave them — what Jamie ATTACHED to the reply (a result it
+ *  found, a link), which the canvas's transcript shows as result cards. Kept to their contract's fields; at most 50 a line. */
+const ART_KEYS = ["id", "kind", "title", "url", "summary", "label", "app", "version", "content", "path", "job"] as const;
+/** A single artifact's JSON past this is kept without its inline `content` (a link or a file is never that long). */
+const ART_MAX_CHARS = 200_000;
+function artifactsOf(v: unknown): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: Array<Record<string, unknown>> = [];
+  for (const a of v.slice(0, 50)) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) continue;
+    const r = a as Record<string, unknown>;
+    // An entry strut could not resolve (`error`) opens nothing: left out, as voice leaves it out.
+    if (r["error"]) continue;
+    const kept: Record<string, unknown> = {};
+    for (const k of ART_KEYS) if (r[k] !== undefined && r[k] !== null) kept[k] = r[k];
+    if (typeof kept["title"] !== "string" || !String(kept["title"]).trim()) kept["title"] = String(kept["id"] ?? kept["url"] ?? "Result");
+    if (JSON.stringify(kept).length > ART_MAX_CHARS) delete kept["content"];
+    if (kept["url"] === undefined && kept["content"] === undefined && kept["app"] === undefined && kept["path"] === undefined) continue;
+    out.push(kept);
+  }
+  return out.length ? out : undefined;
+}
 const FILE = "transcript.jsonl";
 /** Written when voice says the recording stopped (`transcript-append { end: true }`). */
 const END_FILE = "transcript.end";
@@ -69,6 +93,9 @@ const LineIn = z.object({
   at: z.union([z.string(), z.number()]).describe("When voice received the line: ISO, or epoch ms"),
   speaker: z.string().min(1),
   identity: z.string().optional().nullable(),
+  turn: z.union([z.string(), z.number()]).transform(String).optional().nullable().describe("A Jamie reply's orchestrator turn (its runId): the jobs it started are the work this line starts"),
+  artifacts: z.array(z.record(z.string(), z.unknown())).max(50).optional().nullable().describe("A Jamie reply's own output artifacts, as the turn gave them ({ id?, kind?, title, url?, summary?, label?, app?, version?, content? }): what Jamie attached"),
+  job: z.string().optional().nullable().describe("A Jamie line saying a job ended: that job"),
   source: z.enum(SOURCES),
   text: z.string(),
 });
@@ -103,7 +130,7 @@ export default defineStep({
   effect: "write",
   description:
     "Append a recorded call's settled lines to its scribe job's transcript (<job dir>/transcript.jsonl, one JSON object a line: " +
-    "{ n, at (ISO), speaker, identity?, source: voice|chat|jamie, text }). An n already stored is skipped, so a retry is safe. " +
+    "{ n, at (ISO), speaker, identity?, source: voice|chat|jamie, text, and on a Jamie line turn?, job?, artifacts? }). An n already stored is skipped, so a retry is safe. " +
     "`end: true` marks the recording stopped and, the first time, starts the call's summary. " +
     "Input { job: call-…, lines: [...], end? }. Output { count, skipped, last, summarizing? } — count: the lines written now; summarizing: the summary's run.",
   input: z.object({
@@ -117,7 +144,7 @@ export default defineStep({
     const lines: Line[] = cfg.lines.map((l) => {
       const at = new Date(typeof l.at === "number" || /^\d+$/.test(String(l.at)) ? Number(l.at) : String(l.at));
       if (!Number.isFinite(at.getTime())) throw new Error(`${WHO}: line ${l.n}: "${l.at}" is not a time`);
-      return { n: l.n, at: at.toISOString(), speaker: l.speaker.trim(), ...(l.identity ? { identity: l.identity } : {}), source: l.source, text: l.text.replace(/\s+/g, " ").trim() };
+      return { n: l.n, at: at.toISOString(), speaker: l.speaker.trim(), ...(l.identity ? { identity: l.identity } : {}), source: l.source, text: l.text.replace(/\s+/g, " ").trim(), ...(l.turn ? { turn: l.turn } : {}), ...(l.job ? { job: l.job } : {}), ...(l.source === "jamie" && artifactsOf(l.artifacts) ? { artifacts: artifactsOf(l.artifacts) } : {}) };
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const services = (ctx as any).services as { dataDir?: string; shell?: (r: any) => Promise<{ code: number | null; stdout: string; stderr?: string }> } | undefined;
