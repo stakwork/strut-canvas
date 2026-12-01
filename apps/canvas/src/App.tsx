@@ -40,6 +40,7 @@ import { shownAs, whyPlace } from "./lib/follow";
 import type { Hit } from "./lib/search";
 import { useCall, useCalls, useSummarize } from "./lib/call";
 import { citedBy, type CallRef } from "./lib/transcript";
+import type { Topic } from "./lib/topics";
 import { CallLinksContext, ChannelTap, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
 import { CallsPage } from "./components/Calls";
 
@@ -181,10 +182,14 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     setCallsOpen(false);
     setFocus((f) => ({ n, k: (f?.k ?? 0) + 1 }));
   };
-  const openCard = (r: CallRef) => {
+  const openCardId = (id: string) => {
     setView("plan", true);
-    setJump((j) => ({ id: r.id, n: (j?.n ?? 0) + 1 }));
+    setJump((j) => ({ id, n: (j?.n ?? 0) + 1 }));
   };
+  const openCard = (r: CallRef) => openCardId(r.id);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const actOp = useOps();
+  const deleteTopic = (t: Topic) => void actOp({ op: "remove", ref_id: t.id }, `Removing "${t.title}"`);
   const onFresh = (ids: string[], goals: string[]) => {
     // The call's first initiative: the planning view, zoomed to it — unless the person chose a view themselves.
     const recording = !!call && !feed.done && (!!present || feed.live || feed.from === "stored");
@@ -218,7 +223,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
   }, [allRefs]);
   const cited = useMemo(() => (call ? citedBy(allRefs, call) : new Map<number, CallRef[]>()), [allRefs, call]);
   // The call's summary title once it has one; until then "The call": no raw date stamp (the Calls page shows when it was).
-  const callTitle = calls.data?.find((c) => c.job === call)?.title ?? "The call";
+  const callTitle = calls.data?.find((c) => c.job === call)?.title ?? "";
 
   // What a look checks that the page's text cannot say.
   useEffect(() => {
@@ -259,13 +264,13 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
 
   return (
     <CallLinksContext.Provider value={links}>
-      <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}`}>
+      <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
         <div className={`cv-layer ${shownView === "plan" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "plan"}>
-          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} />
+          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} />
         </div>
         {call && (
           <div className={`cv-layer ${shownView === "transcript" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "transcript"}>
-            <TranscriptView job={call} title={callTitle} call={feed} cited={cited} following={following} setFollowing={setFollowing} focus={focus} onOpenCard={openCard} active={shownView === "transcript"} onReplay={setReplay} />
+            <TranscriptView job={call} title={callTitle} call={feed} cited={cited} following={following} setFollowing={setFollowing} focus={focus} onOpenCard={openCard} active={shownView === "transcript"} onReplay={setReplay} inCall={!!present} topics={topics} onOpenTopic={(t) => openCardId(t.id)} onDeleteTopic={deleteTopic} />
           </div>
         )}
         {call && (
@@ -315,9 +320,11 @@ export interface BoardProps {
   onFresh: (ids: string[], goals: string[]) => void;
   /** Every card written from a call, with its lines (lib/transcript.ts). */
   onCallRefs: (refs: CallRef[]) => void;
+  /** The canvas cards a call can be about (initiatives, milestones, features), for linking the transcript to them. */
+  onTopics: (topics: Topic[]) => void;
 }
 
-function Board({ onAuthors, active, jump, onFresh, onCallRefs }: BoardProps) {
+function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: BoardProps) {
   // One graph change feed for every read (lib/feed.ts): a page has only so many connections to the server.
   const revs = useCanvasFeed();
   const { data, error, isLoading } = usePlan(revs.plan);
@@ -615,7 +622,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs }: BoardProps) {
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble")) return;
       e.preventDefault();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
@@ -840,6 +847,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs }: BoardProps) {
   // The cards written from a call, for the transcript's tags and the cards' "from the call".
   const refsKey = JSON.stringify([b?.calls ?? [], why?.calls ?? []]);
   useEffect(() => onCallRefs([...(b?.calls ?? []), ...(why?.calls ?? [])]), [refsKey]);
+
+  // The cards as topics for the transcript: written ones only (a pencil is a proposal), re-sent only when they change.
+  const topicsKey = plan ? JSON.stringify(Object.values(plan.cards).filter((c) => !c.pencil).map((c) => [c.id, c.title, c.role])) : "";
+  useEffect(() => {
+    if (!plan) return;
+    onTopics(Object.values(plan.cards).filter((c) => !c.pencil && c.title.trim()).map((c) => ({ id: c.id, title: c.title, role: c.role })));
+  }, [topicsKey]);
 
   // A deep link opens where it points: `at` (or ref / node / canvas) is a card, `roadmap` an initiative;
   // `view: brainstorm` opens that initiative's brainstorm tree, and `ask` a question on it, opened.

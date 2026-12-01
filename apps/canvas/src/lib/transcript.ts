@@ -17,6 +17,8 @@ export interface Line {
   at: number;
   speaker: string;
   identity?: string;
+  /** The user's own id (actor / participant id), when the frame carries one: stable across joins. */
+  actor?: string;
   source: Source;
   text: string;
 }
@@ -55,8 +57,10 @@ export function toLine(raw: unknown): Line | null {
   const src = r["source"];
   const source: Source = src === "chat" || src === "jamie" ? src : "voice";
   const identity = typeof r["identity"] === "string" && r["identity"] ? r["identity"] : undefined;
+  const actorRaw = r["actor"] ?? r["actorId"] ?? r["actor_id"] ?? r["userId"] ?? r["user_id"] ?? r["participantId"];
+  const actor = typeof actorRaw === "string" && actorRaw ? actorRaw : undefined;
   const speaker = (typeof r["speaker"] === "string" && r["speaker"].trim()) || (source === "jamie" ? "Jamie" : identity) || "Someone";
-  return { n, at: timeOf(r["at"]), speaker, ...(identity ? { identity } : {}), source, text };
+  return { n, at: timeOf(r["at"]), speaker, ...(identity ? { identity } : {}), ...(actor ? { actor } : {}), source, text };
 }
 
 /** `have` with `more` merged in: sorted by n, an n already held dropped. The same array when nothing was new. */
@@ -251,4 +255,16 @@ export function simFrames(start: number, base: number): Array<{ delay: number; k
     { delay: 8000, kind: "state", key: "speaking:sim-ben", body: { type: "speaking", speaker: "Ben Ortiz", identity: "sim-ben", on: false, at: Date.now() + 8000 } },
     { delay: 8100, kind: "event", body: { type: "end" } },
   ];
+}
+
+/** Identities the call mints for each join (a box's `box_<32 hex>`, a guest's `Name__abcd`): the same user joining
+ *  again gets a new one, so they say nothing of who the person is. */
+export const isSessionIdentity = (id: string): boolean => /^box_[0-9a-f]{32}$/i.test(id) || /__[a-z0-9]{4}$/i.test(id);
+
+/** Who a line's speaker is, for telling people apart: their actor id; else a stable identity; else (only a per-join
+ *  identity, or none) their name. Two people who share a name but have ids stay two. */
+export function personKey(l: { actor?: string | undefined; identity?: string | undefined; speaker: string; source: Source }): string {
+  if (l.actor) return `actor:${l.actor}`;
+  if (l.identity && !isSessionIdentity(l.identity)) return `id:${l.identity}`;
+  return `${l.source}:${l.speaker.trim().toLowerCase()}`;
 }

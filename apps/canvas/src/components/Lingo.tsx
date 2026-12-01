@@ -4,11 +4,12 @@
 // calls. Click a corrected word to see what was heard, and to remove the correction (`dictation/remove`); the Calls
 // page lists them all (<LingoList>). A server that keeps no vocabulary has none of this: `available` is false and
 // the transcript is plain text.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStrutClient } from "@strut/kit";
 import { toast } from "sonner";
 import { applyLingo, listed, toEntries, type LingoEntry } from "../lib/lingo";
+import { findMentions, type Topic, type TopicIndex } from "../lib/topics";
 
 const KEY = ["ic", "lingo"];
 interface Vocabulary {
@@ -23,7 +24,8 @@ export function useLingo() {
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: KEY,
-    staleTime: 60_000,
+    staleTime: 15_000,
+    refetchInterval: 30_000, // new corrections reach a call in progress
     retry: false,
     queryFn: async (): Promise<Vocabulary> => {
       try {
@@ -211,30 +213,52 @@ export function LingoList() {
   );
 }
 
-/** A line's text with the corrections applied; right-click anywhere in it to correct the word (or the selection)
- *  there, click a corrected word to see what was heard. */
+/** A line's text with the corrections applied: each replaced word struck through beside the right word on light
+ *  yellow, and the words that name a canvas card linked to it. Right-click anywhere in it to correct the word (or the
+ *  selection) there, click a corrected word to see what was heard. */
 export function LineText({
   text,
   entries,
+  topics,
+  onTopic,
   onPick,
   onShow,
 }: {
   text: string;
   entries: readonly LingoEntry[];
+  topics?: TopicIndex | undefined;
+  onTopic?: ((t: Topic) => void) | undefined;
   onPick: (heard: string, e: { clientX: number; clientY: number }) => void;
   onShow: (entry: LingoEntry, heard: string, e: { clientX: number; clientY: number }) => void;
 }) {
   const pieces = useMemo(() => applyLingo(text, entries), [text, entries]);
-  const words = (s: string, base: number) =>
-    s.split(/(\s+)/).map((w, i) =>
-      /^\s*$/.test(w) ? (
-        w
-      ) : (
-        <span key={`${base}-${i}`} className="lg-w" data-word={w}>
-          {w}
-        </span>
-      ),
+  // Topics are found in the text as shown (corrections in), then cut along the pieces.
+  const mentions = useMemo(() => (topics ? findMentions(pieces.map((p) => p.text).join(""), topics) : []), [pieces, topics]);
+  const topicAt = (a: number, b: number) => mentions.find((m) => a < m.end && b > m.start)?.topic;
+  const wrap = (t: Topic | undefined, key: string, kids: ReactNode) =>
+    t ? (
+      <span key={key} className="tv-topic" data-topic={t.id} role="link" tabIndex={0} title={`On the canvas: ${t.title}`} onClick={(e) => (e.stopPropagation(), onTopic?.(t))} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onTopic?.(t))}>
+        {kids}
+      </span>
+    ) : (
+      <span key={key}>{kids}</span>
     );
+  const words = (s: string, base: number, offset: number) => {
+    let at = offset;
+    return s.split(/(\s+)/).map((w, i) => {
+      const a = at;
+      at += w.length;
+      if (/^\s*$/.test(w)) return w;
+      return wrap(
+        topicAt(a, a + w.length),
+        `${base}-${i}`,
+        <span className="lg-w" data-word={w}>
+          {w}
+        </span>,
+      );
+    });
+  };
+  let offset = 0;
   return (
     <span
       className="lg-line"
@@ -247,32 +271,32 @@ export function LineText({
         onPick(sel && sel.length < 60 && el.closest(".lg-line")?.contains(window.getSelection()?.anchorNode ?? null) ? sel : (fixedFrom ?? el.dataset["word"] ?? ""), e);
       }}
     >
-      {pieces.map((p, i) =>
-        p.fixed ? (
+      {pieces.map((p, i) => {
+        const start = offset;
+        offset += p.text.length;
+        if (!p.fixed) return <span key={i}>{words(p.text, i, start)}</span>;
+        const show = (e: { clientX: number; clientY: number }) => onShow(p.fixed!, p.heard ?? p.fixed!.heard, e);
+        return wrap(
+          topicAt(start, offset),
+          String(i),
           <span
-            key={i}
-            className="lg-fixed"
+            className="lg-fix"
             data-fixed={p.heard}
             role="button"
             tabIndex={0}
-            title={`Heard “${p.heard}”`}
-            onClick={(e) => (e.stopPropagation(), onShow(p.fixed!, p.heard ?? p.fixed!.heard, e))}
+            title={`Lingo: heard “${p.heard}”, written “${p.text}”`}
+            onClick={(e) => (e.stopPropagation(), show(e))}
             onKeyDown={(e) => {
               if (e.key !== "Enter" && e.key !== " ") return;
               e.preventDefault();
               const r = e.currentTarget.getBoundingClientRect();
-              onShow(p.fixed!, p.heard ?? p.fixed!.heard, { clientX: r.left, clientY: r.bottom });
+              show({ clientX: r.left, clientY: r.bottom });
             }}
           >
-            {p.text}
-            <sup className="lg-mark" aria-label={`Corrected by lingo, heard “${p.heard}”`}>
-              ✦
-            </sup>
-          </span>
-        ) : (
-          <span key={i}>{words(p.text, i)}</span>
-        ),
-      )}
+            <ins className="lg-fixed">{p.text}</ins>
+          </span>,
+        );
+      })}
     </span>
   );
 }
