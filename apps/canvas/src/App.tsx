@@ -103,6 +103,62 @@ export default function App() {
 }
 
 type View = "plan" | "transcript";
+
+const PIP_KEY = "canvas.pip.offset";
+const PIP_FRACTION = 0.2; // keep in step with --pip in board.css
+const PIP_MARGIN = 16;
+
+/** The small window can be dragged (mouse, touch, pen) off whatever it covers. Its offset from the home corner
+ *  (bottom-left) lives in `--pip-x/--pip-y` on the canvas root, is kept inside the viewport, and is remembered. A drag
+ *  is told from a click by how far it went, so a tap still swaps the views. */
+function usePipDrag() {
+  const cvRef = useRef<HTMLDivElement>(null);
+  const off = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const drag = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+  const didMove = useRef(false);
+  const clamp = useCallback((x: number, y: number) => {
+    const r = cvRef.current?.getBoundingClientRect();
+    if (!r) return { x, y };
+    const w = r.width * PIP_FRACTION, h = r.height * PIP_FRACTION;
+    return {
+      x: Math.min(Math.max(0, x), Math.max(0, r.width - w - 2 * PIP_MARGIN)),
+      y: Math.max(Math.min(0, y), -Math.max(0, r.height - h - 2 * PIP_MARGIN)),
+    };
+  }, []);
+  const apply = useCallback((x: number, y: number) => {
+    off.current = clamp(x, y);
+    cvRef.current?.style.setProperty("--pip-x", `${off.current.x}px`);
+    cvRef.current?.style.setProperty("--pip-y", `${off.current.y}px`);
+  }, [clamp]);
+  useEffect(() => {
+    try { const s = JSON.parse(localStorage.getItem(PIP_KEY) ?? "null"); if (s && typeof s.x === "number" && typeof s.y === "number") apply(s.x, s.y); } catch { /* no saved spot */ }
+    const onResize = () => apply(off.current.x, off.current.y);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [apply]);
+  const handlers = {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      drag.current = { px: e.clientX, py: e.clientY, x: off.current.x, y: off.current.y, moved: false };
+      didMove.current = false;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const d = drag.current;
+      if (!d) return;
+      const dx = e.clientX - d.px, dy = e.clientY - d.py;
+      if (!d.moved && Math.hypot(dx, dy) < 5) return;
+      d.moved = didMove.current = true;
+      apply(d.x + dx, d.y + dy);
+    },
+    onPointerUp: () => {
+      if (drag.current?.moved) { try { localStorage.setItem(PIP_KEY, JSON.stringify(off.current)); } catch { /* storage off */ } }
+      drag.current = null;
+    },
+    onPointerCancel: () => { drag.current = null; },
+  };
+  return { cvRef, pipDrag: { handlers, moved: () => didMove.current } };
+}
 /** How long the small window pulses after the view it shows changed. */
 const PULSE_MS = 4_000;
 
@@ -273,9 +329,11 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     setView(v, true);
   };
 
+  const { cvRef, pipDrag } = usePipDrag();
+
   return (
     <CallLinksContext.Provider value={links}>
-      <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
+      <div ref={cvRef} className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
         <div className={`cv-layer ${shownView === "plan" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "plan"}>
           <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} />
         </div>
@@ -285,7 +343,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
           </div>
         )}
         {call && (
-          <button type="button" className={`cv-pip-hit${pulse ? " cv-pulse" : ""}`} key={pulse?.n ?? 0} title={`Show the ${hidden === "plan" ? "planning view" : "transcript"}`} onClick={() => setView(hidden, true)}>
+          <button type="button" className={`cv-pip-hit${pulse ? " cv-pulse" : ""}`} key={pulse?.n ?? 0} title={`Show the ${hidden === "plan" ? "planning view" : "transcript"}`} onClick={(e) => { if (!pipDrag.moved()) setView(hidden, true); else e.preventDefault(); }} {...pipDrag.handlers}>
             <span className="cv-pip-label">
               {hidden === "plan" ? "Planning" : "Transcript"}
               {pulse && <b>{pulse.why === "line" ? "new line" : pulse.why === "initiative" ? "new initiative" : "new card"}</b>}
