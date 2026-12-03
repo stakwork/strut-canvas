@@ -383,18 +383,19 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   --sb-ink: #2b241b; --sb-muted: #766f61; --sb-prog: #2563a8; --sb-done: #2f7d4f; --sb-block: #c26a09;
   --sb-shadow: 0 1px 1px rgba(74, 52, 20, 0.1), 0 6px 18px rgba(74, 52, 20, 0.14);
   --sb-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
-  --pip: 0.2;
+  --pip: 0.2; --pip-x: 0px; --pip-y: 0px;
   position: relative; height: 100vh; overflow: hidden; color: var(--sb-ink); font-size: 14px; line-height: 1.4;
 }
 .cv-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .cv-main { z-index: 0; }
 .cv-pip {
-  z-index: 20; top: auto; left: 16px; bottom: 16px; transform: scale(var(--pip)); transform-origin: 0 100%;
+  z-index: 20; top: auto; left: 16px; bottom: 16px; transform: translate(var(--pip-x), var(--pip-y)) scale(var(--pip)); transform-origin: 0 100%;
   overflow: hidden; border-radius: 60px; pointer-events: none;
 }
 .cv-pip-hit {
   position: absolute; z-index: 21; left: 16px; bottom: 16px; width: calc(100% * var(--pip)); height: calc(100% * var(--pip));
-  padding: 0; border: 2px solid var(--sb-paper); border-radius: 12px; background: transparent; cursor: pointer;
+  padding: 0; border: 2px solid var(--sb-paper); border-radius: 12px; background: transparent; cursor: grab; touch-action: none;
+  transform: translate(var(--pip-x), var(--pip-y));
   box-shadow: 0 2px 4px rgba(74, 52, 20, 0.2), 0 10px 28px rgba(74, 52, 20, 0.3);
 }
 .cv-pip-hit:hover { border-color: var(--sb-prog); }
