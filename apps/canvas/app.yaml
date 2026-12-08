@@ -7,8 +7,9 @@ icon: lightbulb
 entry: src/App.tsx
 grants:
   # ops: every change a person makes. implement: Implement on a feature. summarize: Summarize on a recorded
-  # call that has no summary. orchestrator, job, builder: strut/jamie's Thread, compiled in, launches and follows these.
-  workflows: [stadeum/canvas/ops, stadeum/canvas/implement, stadeum/canvas/summarize, orchestrator, job, builder]
+  # call that has no summary. hand-over: Ask Jamie on a call's action item marks it started.
+  # orchestrator, job, builder: strut/jamie's Thread, compiled in, launches and follows these.
+  workflows: [stadeum/canvas/ops, stadeum/canvas/implement, stadeum/canvas/summarize, stadeum/canvas/hand-over, orchestrator, job, builder]
   steps:
     # Reads: the plan, its brainstorms and why, the links among them, and the change feed.
     - graph/find

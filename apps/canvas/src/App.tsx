@@ -28,7 +28,7 @@ import { fontOf } from "./lib/font";
 import { authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory, Byline } from "./components/Byline";
 import { boundsOf, BRAINSTORM_SPOT, CARD_W, GROUP_W, goalMap, homeMap, TILE_H, TILE_W, type MapLayout } from "./lib/map";
-import { JamieDock } from "./components/Jamie";
+import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
 import { ThinkTree } from "./components/ThinkTree";
 import { asksAbove, subtreeBox, thinkTree, type Show } from "./lib/thinktree";
@@ -38,7 +38,8 @@ import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
 import { shownAs, whyPlace } from "./lib/follow";
 import type { Hit } from "./lib/search";
-import { useCall, useCalls, useSummarize } from "./lib/call";
+import { useCall, useCalls, useHandOver, useSummarize } from "./lib/call";
+import { askText, cardsFor, type Recording } from "./lib/recordings";
 import { citedBy, type CallRef } from "./lib/transcript";
 import type { Topic } from "./lib/topics";
 import { CallLinksContext, ChannelTap, FromCall, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
@@ -213,6 +214,23 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     }
     if (ids.length && call && hidden === "plan") bump(goals.length ? "initiative" : "card");
   };
+  // Ask Jamie on a call's action item: marked started (hand-over), then sent with the call's context into a new chat
+  // in the Jamie panel, which the planning view shows. An item someone else had handed over is left as the list now
+  // shows it; one the viewer had opens its chat.
+  const handOver = useHandOver();
+  const [handoff, setHandoff] = useState<{ session: string; text?: string; n: number } | null>(null);
+  const toJamie = (session: string, text?: string) => {
+    setCallsOpen(false);
+    setView("plan", true);
+    setHandoff((h) => ({ session, ...(text ? { text } : {}), n: (h?.n ?? 0) + 1 }));
+  };
+  const handToJamie = async (c: Recording, who: string, item: string) => {
+    const session = newSession();
+    const out = await handOver.run(c.job, who, item, session);
+    if (!out) return;
+    if (!out.already) toJamie(session, askText(c, item, cardsFor(item, c.job, refs)));
+    else if (out.session) toJamie(out.session);
+  };
   const pickCall = (job: string) => {
     setCall(job);
     setCallsOpen(false);
@@ -277,7 +295,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     <CallLinksContext.Provider value={links}>
       <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
         <div className={`cv-layer ${shownView === "plan" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "plan"}>
-          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} />
+          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} handoff={handoff} />
         </div>
         {call && (
           <div className={`cv-layer ${shownView === "transcript" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "transcript"}>
@@ -311,6 +329,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
             error={calls.error ? (calls.error instanceof Error ? calls.error.message : String(calls.error)) : null}
             current={call}
             summarizing={summarizing}
+            handing={{ busy: handOver.busy, failed: handOver.failed, ask: (c, who, item) => void handToJamie(c, who, item), open: (session) => toJamie(session) }}
             onOpen={pickCall}
             onClose={() => setCallsOpen(false)}
           />
@@ -333,9 +352,11 @@ export interface BoardProps {
   onCallRefs: (refs: CallRef[]) => void;
   /** The canvas cards a call can be about (initiatives, milestones, features), for linking the transcript to them. */
   onTopics: (topics: Topic[]) => void;
+  /** A chat for the Jamie panel to open, and a turn to send there (Ask Jamie on a call's action item); `n` moves on each time. */
+  handoff: { session: string; text?: string; n: number } | null;
 }
 
-function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: BoardProps) {
+function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff }: BoardProps) {
   // One graph change feed for every read (lib/feed.ts): a page has only so many connections to the server.
   const revs = useCanvasFeed();
   const { data, error, isLoading } = usePlan(revs.plan);
@@ -673,7 +694,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
 
   // The right-click menu: what a person can do by hand to the card under the pointer, or to the desk.
   const [ctx, setCtx] = useState<{ x: number; y: number; id: string | null } | null>(null);
-  const [jamieAsk, setJamieAsk] = useState<{ text: string; n: number } | null>(null);
+  const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; n: number } | null>(null);
+  useEffect(() => {
+    if (!handoff) return;
+    setSheet(false);
+    setChat(true);
+    setJamieAsk((a) => ({ session: handoff.session, ...(handoff.text ? { text: handoff.text } : {}), n: (a?.n ?? 0) + 1 }));
+  }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
     if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar")) return;

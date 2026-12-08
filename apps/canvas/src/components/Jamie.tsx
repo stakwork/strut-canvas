@@ -27,7 +27,7 @@ const NO_RUNS: TurnRuns = { byJob: new Map(), byRun: new Map() };
 const HIDDEN = ["infinite-canvas"];
 const isHidden = (s: string) => HIDDEN.some((h) => s === h || s.startsWith(`${h}-`));
 /** A new conversation's id, named as the earlier Infinite Canvas named them, so old and new list together. */
-const newSession = () => `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+export const newSession = () => `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
 /** One of the viewer's conversations held in this app, as `threads` reads them in place. */
 export interface Thread {
@@ -104,17 +104,19 @@ function useJamie(about: string, open: boolean) {
       setError(null);
       setThread(newSession());
     },
-    /** Send a turn. The message shows at once; true when the launch was taken. */
-    say: async (text: string): Promise<boolean> => {
+    /** Send a turn. The message shows at once; true when the launch was taken. `session` sends it into that
+     *  conversation (one just opened), and `about` replaces what the viewer has picked on the canvas. */
+    say: async (text: string, opts: { session?: string; about?: string } = {}): Promise<boolean> => {
       const prompt = text.trim();
       if (!prompt) return false;
       setError(null);
       const key = `${Date.now()}:${Math.random()}`;
-      const session = thread;
+      const session = opts.session ?? thread;
       setSent((all) => [...all, { key, session, prompt }]);
       try {
         const ctx = turnContext(new Date(), (host as { timeZone?: string }).timeZone);
-        const line = `${ctx.line}${aboutRef.current ? `${aboutRef.current} ` : ""}`;
+        const about = opts.about ?? aboutRef.current;
+        const line = `${ctx.line}${about ? `${about} ` : ""}`;
         const l = await client.run<{ runId: string }>("run/launch", { workflow: ASSISTANT, input: { prompt, session, context: { ...ctx, line } } });
         setSent((all) => all.map((s) => (s.key === key ? { ...s, runId: l.runId } : s)));
         return true;
@@ -204,8 +206,9 @@ interface DockProps {
   onOpen: () => void;
   onClose: () => void;
   shift: number;
-  /** A turn the canvas itself sends (its right-click menu); a new `n` is a new turn. */
-  ask?: { text: string; n: number } | null;
+  /** A turn the canvas itself sends (its right-click menu); a new `n` is a new turn. With `session`, that
+   *  conversation opens first and the turn goes there (Ask Jamie on a call's action item); with no `text`, it only opens. */
+  ask?: { text?: string; session?: string; n: number } | null;
   /** A job to show (a press on it under Working now); a new `n` is a new press. */
   focusJob?: { job: string; n: number } | null;
 }
@@ -235,7 +238,9 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob }: D
   useEffect(() => {
     if (!ask || asked.current === ask.n) return;
     asked.current = ask.n;
-    void jamie.say(ask.text);
+    if (ask.session) jamie.open(ask.session);
+    // A turn from elsewhere than the canvas (the Calls page) carries its own context, not what is picked here.
+    if (ask.text) void jamie.say(ask.text, ask.session ? { session: ask.session, about: "" } : {});
   }, [ask, jamie]);
   // As the Jamie app opens a job: the conversation that started it, scrolled to its card. A job no conversation
   // of this app's started (one begun elsewhere) shows as its own card at the top of the chat.

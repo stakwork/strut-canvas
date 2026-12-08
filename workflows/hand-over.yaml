@@ -1,0 +1,20 @@
+description: >-
+  Mark a recorded call's action item as handed to Jamie: the Calls page's Ask Jamie launches it as the viewer, with
+  the conversation the item went to, before it sends the item to Jamie there. An item already handed over is not
+  marked again: the output is the earlier start (`already`). Jamie's turn decides whether there is a job.
+  Input { job: call-…, who, item, session: canvas-… }. Output { job, who, item, at, name?, session?, already? }.
+input:
+  job: { type: string, description: "The recorded call's job, call-…" }
+  who: { type: string, description: "Whose action item, as the call's summary names them" }
+  item: { type: string, description: "The action item, as the call's summary words it" }
+  session: { type: string, description: "The canvas conversation the item goes to, canvas-…" }
+steps:
+  # A file beside the call's summary (started.json), written with the shell: a workflow the page launches, since a
+  # step a page calls never carries the shell for a visitor.
+  - id: mark
+    type: stadeum/canvas/call-started
+    config:
+      job: "{{ input.job }}"
+      who: "{{ input.who }}"
+      item: "{{ input.item }}"
+      session: "{{ input.session }}"

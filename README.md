@@ -36,6 +36,7 @@ Canvas job, which writes the cards). Beside it, in that job's files:
 | `transcript.end` | `transcript-append { end: true }` | the recording stopped |
 | `call.json` | `transcript-append`, with each batch | who spoke (never Jamie), from when to when, how many lines |
 | `summary.json` | `call-summary`, the last step of `summarize` | title, discussed, decided, action items by person, open questions |
+| `started.json` | `call-started`, the step of `hand-over` | the action items handed to Jamie: whose, what, the conversation, who sent it and when |
 
 - **`summarize`** (`workflows/summarize.yaml`): one model call over the
   transcript. It starts by itself when a recording stops (the first
@@ -51,8 +52,21 @@ Canvas job, which writes the cards). Beside it, in that job's files:
 - **The Calls page** (the app's Calls button, or `view=calls` in its
   link, with `call=<job>` to open on one): every recorded call, newest
   first, with who spoke and how long, its summary, and its transcript one
-  click away. It reads `calls`, which reads the two small files per call
+  click away. It reads `calls`, which reads the small files per call
   and never a transcript.
+- **For you and Ask Jamie** (stakwork/strut `plans/synthesis.md` §5): the
+  action items stay as the summary writes them, since not every one is a
+  job ("ask Peter about the budget"). The viewer's own items carry **Ask
+  Jamie**, and For you, above the calls, lists the ones from the last 14
+  days that nobody has handed over. An item is the viewer's when the summary
+  names them by their first name (`people/names`) and no two people on the
+  call share it: a speaker's identity is minted per join, so it cannot say
+  who they are. Ask Jamie launches **`hand-over`** as the viewer, which
+  marks the item started (`started.json`, so a second summary keeps it),
+  then sends the item, what the call decided, the call's cards the item
+  names and the call's job into a new chat in the Jamie panel. Jamie's turn
+  decides whether there is a job. The item then reads Started for
+  everyone, with Open chat for the one who sent it.
 
 ### Lingo: correcting a word in a transcript
 
