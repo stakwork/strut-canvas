@@ -598,13 +598,12 @@ describe("stadeum/canvas", () => {
       assert.doesNotMatch(text, /\bHive\b|org_id|HiveInitiative|InitiativeFeature/);
     }
   });
-  describe("keeps itself in step: near matches, tidy and link", () => {
-    const TIDY = "stadeum/canvas/tidy";
-    const LINK = "stadeum/canvas/link";
+  describe("keeps itself in step: near matches, and upkeep in passes", () => {
+    const UPKEEP = "stadeum/canvas/upkeep";
     const t: Record<string, string> = {};
-    /** A write with no person: `on:` starts nothing from it, so what tidy does is only what a test runs. */
-    const quiet = async (input: Record<string, unknown>) => {
-      const r = await strut.run(CANVAS, { job: JOB, ...input }, {});
+    /** A write as the planning job makes one. Nothing starts from it: upkeep runs in passes. */
+    const quiet = async (input: Record<string, unknown>, job = JOB) => {
+      const r = await strut.run(CANVAS, { job, ...input }, { actor: "ada", principal: "ada", job });
       if (r.status !== "success") throw new Error(String(r.error?.message ?? JSON.stringify(r.error)));
       return r.output.result ?? r.output;
     };
@@ -616,9 +615,18 @@ describe("stadeum/canvas", () => {
     const prompts: string[] = [];
     let scripted: { same: Set<string>; built: Set<string> } | null = null;
     const answer = (prompt: string) => {
-      const refs = [...prompt.matchAll(/^- (\S+): /gm)].map((m) => m[1]!);
-      if (prompt.includes("<job>")) return { features: refs.map((ref_id) => ({ ref_id, built: scripted!.built.has(ref_id), why: "scripted" })) };
-      return { cards: refs.map((ref_id) => ({ ref_id, same: scripted!.same.has(ref_id), why: "scripted: the same need in other words" })) };
+      // A call's summary (summarize): a title and nothing else to say.
+      if (prompt.includes("<transcript>")) return { title: "Team billing", discussed: [], decided: [], actions: [], open: [] };
+      // The pass's judges: every pair shown, by the ids it was given.
+      const pairs: Array<Record<string, unknown>> = [];
+      let head = "";
+      for (const line of prompt.split("\n")) {
+        const h = /^## (?:Card|Job) (\S+?):? /.exec(line);
+        if (h) head = h[1]!;
+        const c = /^- (\S+): /.exec(line);
+        if (c && head) pairs.push(prompt.includes("<jobs>") ? { job: head, ref_id: c[1], built: scripted!.built.has(c[1]!), why: "scripted" } : { card: head, ref_id: c[1], same: scripted!.same.has(c[1]!), why: "scripted: the same need in other words" });
+      }
+      return { pairs };
     };
     const stub = {
       specificationVersion: "v3",
@@ -752,41 +760,7 @@ describe("stadeum/canvas", () => {
       assert.equal((await node(t["near"])).properties.removed_at ?? null, null);
     });
 
-    it("has a model judge the candidates with the Canvas Upkeep page, and calls none without them", async () => {
-      scripted = { same: new Set([t["invoice"]]), built: new Set() };
-      const before = prompts.length;
-      const none = await run(TIDY, { ref_id: t["cards"], type: "Feature", op: "created" });
-      assert.equal(none.judged, false);
-      assert.equal(prompts.length, before, "no model call without a candidate");
-      const out = await run(TIDY, { ref_id: t["exact"], type: "Requirement", op: "created" });
-      assert.equal(out.judged, true, JSON.stringify(out));
-      assert.equal(out.removed?.ref_id, t["exact"], JSON.stringify(out));
-      assert.equal(out.kept, t["invoice"]);
-      const prompt = prompts[prompts.length - 1]!;
-      assert.match(prompt, /When two cards are the same card/);
-      assert.match(prompt, /<cards>[\s\S]*Owners see one invoice for the whole team[\s\S]*<\/cards>/);
-      // Judged not the same: left.
-      scripted = { same: new Set(), built: new Set() };
-      const kept = await run(TIDY, { ref_id: t["near"], type: "Requirement", op: "created" });
-      assert.deepEqual([kept.judged, kept.removed], [true, null]);
-    });
-
-    it("tidies a model's card a second after it is written", async () => {
-      scripted = { same: new Set([t["pdf"]]), built: new Set() };
-      const out = await canvas({ about: t["initiative"], plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: ["Invoices can be downloaded as a PDF file"] }] } });
-      const ref = out.similar?.[0]?.ref_id;
-      assert.ok(ref, JSON.stringify(out));
-      let gone: unknown = null;
-      for (let i = 0; i < 150 && !gone; i++) {
-        gone = (await node(ref)).properties.removed_at ?? null;
-        if (!gone) await new Promise((ok) => setTimeout(ok, 200));
-      }
-      assert.ok(gone, "tidy removed the repeat");
-      assert.equal((await node(t["pdf"])).properties.removed_at ?? null, null);
-      scripted = null;
-    });
-
-    it("links a job to the features it built, once, and stops early otherwise", async () => {
+    it("checks a job's turn for features, and links a job once", async () => {
       const end = (job: string, over: Record<string, unknown> = {}) => ({ event: "job.ended", job, run: "r1", workflow: "job", status: "success", title: "Build the team invoice page", artifacts: [{ title: "stakwork/app#12 Team invoice page", kind: "pull_request", url: "https://github.com/stakwork/app/pull/12" }], ...over });
       const cand = (input: Record<string, unknown>) => server("stadeum/canvas/link-candidates", input);
       assert.match((await cand(end("job-b1", { status: "error" }))).reason, /error/);
@@ -801,24 +775,104 @@ describe("stadeum/canvas", () => {
       const on = await cand(end("job-b0"));
       assert.equal(on.stop, true);
       assert.match(on.reason, /already on the feature "Card payments"/);
+      // Applied: only a candidate the judge said it built; twice changes nothing.
+      const apply = () => server("stadeum/canvas/link-apply", { job: "job-b1", candidates: found.candidates, verdicts: [{ ref_id: t["page"], built: true, why: "x" }, { ref_id: t["pdf"], built: true, why: "not a candidate" }] });
+      assert.deepEqual((await apply()).linked.map((l: { feature: string }) => l.feature), [t["page"]]);
+      await apply();
+      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
+    });
 
-      // The judge says which it built part of; job-started puts the job on each, once.
-      scripted = { same: new Set(), built: new Set([t["page"]]) };
+    it("makes no model call on a pass with nothing to do", async () => {
+      scripted = { same: new Set([t["invoice"]]), built: new Set([t["page"]]) };
       const before = prompts.length;
-      const out = await run(LINK, end("job-b1"));
+      const later = await run(UPKEEP, { since: new Date(Date.now() + 3_600_000).toISOString() });
+      assert.deepEqual([later.judged, later.merged, later.linked], [false, 0, 0], JSON.stringify(later));
+      const quietCall = await run(UPKEEP, { call: "call-nothing" });
+      assert.equal(quietCall.judged, false);
+      assert.equal(prompts.length, before, "no model call");
+      await assert.rejects(run(UPKEEP, {}), /a pass is over \{ call: call-… \} or \{ since: a time \}/);
+      await assert.rejects(run(UPKEEP, { since: "yesterday-ish" }), /is not a time/);
+      scripted = null;
+    });
+
+    it("tidies only that call's cards in the call's pass, after its summary, and keeps what it did for the Calls page", async () => {
+      const CALL = "call-bill1";
+      const chunk = "1 [10:00] Ada Park: Owners should see one bill for the whole team.\n2 [10:01] Ben Ortiz: And invoices as a PDF download.";
+      // The call's scribe writes its cards, citing its lines: one repeats an older card, one is new.
+      const out = await quiet({ about: t["initiative"], prompt: chunk, plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: [{ text: "Owners see one bill for the whole team", lines: [1], speaker: "Ada Park" }, { text: "Teams pay by card or bank transfer", lines: [2] }] }] } }, CALL);
+      const fromCall = out.similar?.find((m: { like: { ref_id: string } }) => m.like.ref_id === t["invoice"])?.ref_id;
+      assert.ok(fromCall, JSON.stringify(out));
+      assert.equal((await node(fromCall)).properties.call_job, CALL);
+      // The recording stops: the summary, then the call's pass.
+      scripted = { same: new Set([t["invoice"]]), built: new Set() };
+      const before = prompts.length;
+      const line = (n: number, speaker: string, text: string) => ({ n, at: new Date(Date.parse("2026-12-08T10:00:00Z") + n * 60_000).toISOString(), speaker, source: "voice", text });
+      const last = await server("stadeum/canvas/transcript-append", { job: CALL, lines: [line(1, "Ada Park", "Owners should see one bill for the whole team."), line(2, "Ben Ortiz", "And invoices as a PDF download.")], end: true });
+      const events = await ended("stadeum/canvas/summarize", last.summarizing);
+      const done = events.find((e) => e.type === "run.end");
+      assert.ok(done && !done.error, JSON.stringify(events.filter((e) => e.error)).slice(0, 1500));
+      // The summary and one judge of the call's close pairs: two model calls, no more.
+      assert.equal(prompts.length, before + 2);
+      assert.match(prompts[prompts.length - 1]!, /When two cards are the same card/);
+      // The call's repeat is merged, restorably; the repeats written outside the call are not this pass's.
+      const gone = (await node(fromCall)).properties;
+      assert.ok(gone.removed_at, "the call's repeat is removed");
+      assert.match(gone.removed_reason, new RegExp(`\\(${t["invoice"]}\\), which was kept`));
+      for (const other of [t["near"], t["exact"]]) assert.equal((await node(other)).properties.removed_at ?? null, null);
+      // Kept beside the summary, and on the Calls page under it.
+      const listed = (await page("stadeum/canvas/calls", {})).result?.calls.find((c: { job: string }) => c.job === CALL);
+      assert.equal(listed?.summary?.title, "Team billing", JSON.stringify(listed));
+      assert.deepEqual([listed.upkeep?.merged, listed.upkeep?.linked], [1, 0]);
+      // Merged cards keep Restore.
+      await ops({ op: "restore", ref_id: fromCall });
+      assert.equal((await node(fromCall)).properties.removed_at ?? null, null);
+      scripted = null;
+    });
+
+    it("picks up only what changed since the last pass, hourly, cards and jobs", async () => {
+      // The package's schedule: every hour, since the last successful pass began, or today.
+      const key = `key-${randomBytes(8).toString("hex")}`;
+      process.env["STRUT_API_KEY"] = key;
+      try {
+        const res = await strut.app.request(`/automations?workflow=${encodeURIComponent(UPKEEP)}`, { headers: { authorization: `Bearer ${key}`, "x-strut-actor": "root" } });
+        const body = await res.json();
+        const list = (Array.isArray(body) ? body : body.automations ?? []) as Array<{ trigger?: { every?: string; minutes?: number }; input?: Record<string, unknown> }>;
+        assert.equal(list.length, 1, JSON.stringify(body));
+        assert.deepEqual([list[0]!.trigger?.every, list[0]!.trigger?.minutes, list[0]!.input?.["since"]], ["interval", 60, "{{ last.startedAt || today }}"]);
+        // A job that delivered a pull request, as a job's turn does.
+        const pub = await strut.app.request("/workflows", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-strut-actor": "root" },
+          body: JSON.stringify({ name: "test-deliver", yaml: 'steps:\n  - id: out\n    type: pack\n    config:\n      text: "The team invoice page is up for review."\n      artifacts:\n        - { title: "stakwork/app#12 Team invoice page", kind: pull_request, url: "https://github.com/stakwork/app/pull/12" }\n' }),
+        });
+        assert.ok(pub.status < 300, await pub.text());
+      } finally {
+        delete process.env["STRUT_API_KEY"];
+      }
+      const t0 = new Date().toISOString();
+      await new Promise((ok) => setTimeout(ok, 20));
+      const pdf = await quiet({ about: t["initiative"], plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: ["Invoices can be downloaded as a PDF file"] }] } });
+      const fresh = pdf.similar?.[0]?.ref_id;
+      assert.ok(fresh, JSON.stringify(pdf));
+      const job = await strut.run("test-deliver", {}, { actor: "ada", principal: "ada", job: "job-billing-pr", title: "Build the team invoice page" });
+      assert.equal(job.status, "success");
+
+      scripted = { same: new Set([t["invoice"], t["pdf"]]), built: new Set([t["page"]]) };
+      const before = prompts.length;
+      const out = await run(UPKEEP, { since: t0 });
       assert.equal(out.judged, true, JSON.stringify(out));
-      assert.deepEqual(out.linked.map((l: { feature: string }) => l.feature), [t["page"]]);
-      assert.match(prompts[prompts.length - 1]!, /When a job's work is for a feature/);
-      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
-      const again = await run(LINK, end("job-b1"));
-      assert.equal(again.judged, false);
-      assert.match(again.text, /already on/);
-      assert.equal(prompts.length, before + 1);
-      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
-      // Judged to have built none of them: linked to nothing.
-      scripted = { same: new Set(), built: new Set() };
-      const nothing = await run(LINK, end("job-b2", { title: "Plan the team invoice page" }));
-      assert.deepEqual([nothing.judged, nothing.linked], [true, []]);
+      // One judge for the cards, one for the jobs.
+      assert.equal(prompts.length, before + 2);
+      // Only the card written since: the older repeats of "Owners see one invoice…" are left to no one.
+      assert.deepEqual(out.removed.map((r: { ref_id: string }) => r.ref_id), [fresh]);
+      for (const other of [t["near"], t["exact"]]) assert.equal((await node(other)).properties.removed_at ?? null, null);
+      assert.deepEqual(out.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-billing-pr", t["page"]]]);
+      assert.deepEqual([out.merged, out.linked], [1, 1]);
+      assert.ok(JSON.parse((await node(t["page"])).properties.jobs).includes("job-billing-pr"));
+      // The next pass, from when this one began: nothing new, no model call.
+      const next = await run(UPKEEP, { since: new Date().toISOString() });
+      assert.equal(next.judged, false, JSON.stringify(next));
+      assert.equal(prompts.length, before + 2);
       scripted = null;
     });
   });

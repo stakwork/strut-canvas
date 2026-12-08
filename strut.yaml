@@ -5,13 +5,13 @@ description: The Infinite Canvas app where a team plans initiatives (milestones,
 calls:
   kind: Call Canvas
   app: canvas
-# The canvas keeps itself tidy as it is written (plans/synthesis.md §4 in stakwork/strut): each new card is
-# checked against the older cards of its type, and a model-written repeat is removed, restorably.
-# `- { event: job.ended, workflow: link }` joins these once strut's job.ended (stakwork/strut#1136) is on
-# strut's stable: a strut without that event refuses the whole manifest.
-on:
-  - { created: Initiative, workflow: tidy }
-  - { created: UserStory, workflow: tidy }
-  - { created: Requirement, workflow: tidy }
-  - { created: Milestone, workflow: tidy }
-  - { created: Feature, workflow: tidy }
+# The canvas keeps itself in step in passes (plans/synthesis.md §4 in stakwork/strut), never per card or per job
+# turn: a call's pass runs after its summary (summarize), and this one every hour for what changed outside calls.
+# `last` is the schedule's last successful run: the pass covers everything since the previous successful pass
+# began (the first, since today began), so a failed pass is covered by the next.
+schedules:
+  - workflow: upkeep
+    name: upkeep
+    trigger: { every: interval, minutes: 60 }
+    input:
+      since: "{{ last.startedAt || today }}"

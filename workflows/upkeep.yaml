@@ -1,0 +1,122 @@
+description: >-
+  Keep the canvas in step, in passes rather than per card or per job turn. Over a scope: { call } (that call's
+  cards, by call_job, and the jobs started from it), run once a recording stops, after its summary; or { since }
+  (the cards a model wrote, and the jobs used, since then), run every hour by the package's schedule. Tidy: each
+  model-written card in scope against the older live cards of its type in its initiative; one model call, reading
+  the Canvas Upkeep page, judges every close pair, and the newer card of a pair judged the same is removed
+  (Restore puts it back) when a model wrote it and nothing links to it but its parent. Link: each job in scope
+  against the live features; one model call says which it built part of, and the job is put on each. Nothing in
+  scope, or nothing close: no model call. A call's pass is kept beside its summary (upkeep.json) and shown on the
+  Calls page. Output { scope, merged, linked, removed, links, text }.
+input:
+  call: { type: string, required: false, description: "A recorded call's job, call-…: that call's pass" }
+  since: { type: string, required: false, description: "A time (ISO, or a day YYYY-MM-DD): what changed since" }
+steps:
+  - id: scope
+    type: upkeep-scope
+    config:
+      call: "{{ input.call }}"
+      since: "{{ input.since }}"
+  - id: any
+    type: if
+    config:
+      cond: "{{ scope.any }}"
+  # The judgment is the page's, so a person or the dream changes it with no release.
+  - id: page
+    type: context/concept
+    depends: any
+    when: true
+    config:
+      name: Canvas Upkeep
+      tool: ""
+  - id: has_tidy
+    type: if
+    depends: page
+    config:
+      cond: "{{ scope.tidy.groups.length > 0 }}"
+  - id: judge_tidy
+    type: llm
+    depends: has_tidy
+    when: true
+    config:
+      prompt: |
+        {{ page.text }}
+
+        <cards>
+        {{ scope.tidy.cards }}
+        </cards>
+      schema:
+        type: object
+        properties:
+          pairs:
+            type: array
+            items:
+              type: object
+              properties:
+                card: { type: string }
+                ref_id: { type: string }
+                same: { type: boolean }
+                why: { type: string }
+              required: [card, ref_id, same, why]
+        required: [pairs]
+  - id: tidy
+    type: tidy-apply
+    depends: judge_tidy
+    config:
+      groups: "{{ scope.tidy.groups }}"
+      pairs: "{{ judge_tidy.pairs }}"
+  - id: has_link
+    type: if
+    depends: page
+    config:
+      cond: "{{ scope.link.groups.length > 0 }}"
+  - id: judge_link
+    type: llm
+    depends: has_link
+    when: true
+    config:
+      prompt: |
+        {{ page.text }}
+
+        <jobs>
+        {{ scope.link.cards }}
+        </jobs>
+      schema:
+        type: object
+        properties:
+          pairs:
+            type: array
+            items:
+              type: object
+              properties:
+                job: { type: string }
+                ref_id: { type: string }
+                built: { type: boolean }
+                why: { type: string }
+              required: [job, ref_id, built, why]
+        required: [pairs]
+  - id: link
+    type: link-apply
+    depends: judge_link
+    config:
+      groups: "{{ scope.link.groups }}"
+      pairs: "{{ judge_link.pairs }}"
+  - id: keep
+    type: call-upkeep
+    depends: [any, tidy, link]
+    config:
+      job: "{{ input.call }}"
+      removed: "{{ tidy?.removed }}"
+      linked: "{{ link?.linked }}"
+  - id: result
+    type: pack
+    depends: [keep]
+    config:
+      scope: "{{ scope.scope }}"
+      judged: "{{ scope.any }}"
+      merged: "{{ tidy?.merged || 0 }}"
+      linked: "{{ link?.jobs || 0 }}"
+      removed: "{{ tidy?.removed }}"
+      left: "{{ tidy?.left }}"
+      links: "{{ link?.linked }}"
+      text: "{{ scope.text + (tidy ? '\\n' + tidy.text : '') + (link ? '\\n' + link.text : '') }}"

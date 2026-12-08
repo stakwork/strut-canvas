@@ -6,6 +6,8 @@ const CALL_JOB = /^call-[A-Za-z0-9_-]{1,64}$/;
 /** Kept beside a call's transcript: its facts (transcript-append) and its summary (call-summary). */
 const FACTS_FILE = "call.json";
 const SUMMARY_FILE = "summary.json";
+/** What the call's upkeep pass did (steps/call-upkeep.ts): cards merged, jobs linked. */
+const UPKEEP_FILE = "upkeep.json";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function call(ctx: any, type: string, cfg: Record<string, unknown>): Promise<any> {
@@ -102,7 +104,7 @@ export default defineStep({
   effect: "read",
   description:
     "The calls recorded on the canvas: every call-… job here, newest first — { calls: [{ job, title, createdAt?, usedAt?, busy, " +
-    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items, mine?, started?: { <item>: { at, name?, session? } } }], open, at? } }] }. " +
+    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items, mine?, started?: { <item>: { at, name?, session? } } }], open, at? }, upkeep?: { merged, linked, at? } }] }. upkeep: what the call's upkeep pass did — cards merged into the card they repeat, jobs put on features. " +
     "title is the summary's once the call has one. done: the recording stopped. people: who spoke, never Jamie. " +
     "mine: the items are the reader's (the summary names them by the reader's first name). started: the items handed to Jamie (stadeum/canvas/call-started), with the conversation when the reader handed it.",
   input: z.object({
@@ -122,6 +124,7 @@ export default defineStep({
         lines: z.number().optional(),
         people: z.array(PersonOut).optional(),
         summary: SummaryOut.optional(),
+        upkeep: z.object({ merged: z.number(), linked: z.number(), at: z.string().optional() }).optional(),
       }),
     ),
   }),
@@ -136,7 +139,9 @@ export default defineStep({
     const named = actor ? await call(ctx, "people/names", { actors: [actor] }).catch(() => null) : null;
     const viewer: Viewer = { ...(actor ? { actor } : {}), ...(str(named?.people?.[actor ?? ""]?.name) ? { first: firstOf(named.people[actor!].name) } : {}) };
     const calls = await pool(listed, 8, async (j) => {
-      const [facts, kept, handed] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE), readJson(ctx, j.job, STARTED_FILE)]);
+      const [facts, kept, handed, upkept] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE), readJson(ctx, j.job, STARTED_FILE), readJson(ctx, j.job, UPKEEP_FILE)]);
+      const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+      const upkeep = upkept ? { merged: count(upkept["merged"]), linked: count(upkept["linked"]), ...(str(upkept["at"]) ? { at: str(upkept["at"])! } : {}) } : null;
       const known = factsOf(facts, kept);
       const summary = summaryOf(kept, startedItems(handed), viewer, known.people ?? []);
       return {
@@ -147,6 +152,7 @@ export default defineStep({
         busy: !!j.busy,
         ...known,
         ...(summary ? { summary } : {}),
+        ...(upkeep ? { upkeep } : {}),
       };
     });
     return { calls };
