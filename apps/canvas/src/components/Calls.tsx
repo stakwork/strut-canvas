@@ -179,7 +179,7 @@ function Call({ call, summarizing, handing, onOpen, onBack }: { call: Recording;
         </div>
       )}
       {upkeepLine(call.upkeep) && (
-        <p className="cp-note cp-upkeep" data-testid="upkeep" title="The canvas tidied this call's cards and put the jobs it started on features. A merged card is restorable on the canvas.">
+        <p className="cp-note cp-upkeep" data-testid="upkeep">
           {upkeepLine(call.upkeep)}
         </p>
       )}

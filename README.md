@@ -22,11 +22,14 @@ initiatives and brainstorms the decisions in them, with Jamie beside it.
 - **`upkeep`**: the canvas keeps itself in step, in passes (stakwork/strut
   `plans/synthesis.md` §4), never one run per card or per job turn: a call
   can write hundreds of cards. A pass is over `{ call }` (that call's
-  cards, by `call_job`, and the jobs started from it: by a turn of its
-  Jamie lines, or from a conversation one of its action items was handed
-  to), run by `summarize` once a recording stops and its summary is kept;
-  or over `{ since }` (the cards a model wrote and the jobs used since
-  then), run every hour by the package's schedule with `since: "{{
+  cards — those citing its lines by `call_job`, and every tidied card made
+  while it ran, a minute either side — and the jobs started from it: by a
+  turn of its Jamie lines, or from a conversation one of its action items
+  was handed to), started by `summarize` once a recording stops and its
+  summary is kept, and not waited for: the summary never depends on it;
+  or over `{ since }` (the cards a model wrote, and the jobs whose newest
+  turn ENDED, since then: a job still running at one pass is the first
+  pass's after it ends), run every hour by the package's schedule with `since: "{{
   last.startedAt || today }}"`, so each pass covers everything since the
   previous successful one began and a failed pass is covered by the next.
   Code finds candidates by the words two texts share

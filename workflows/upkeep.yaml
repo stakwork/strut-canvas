@@ -1,7 +1,8 @@
 description: >-
   Keep the canvas in step, in passes rather than per card or per job turn. Over a scope: { call } (that call's
-  cards, by call_job, and the jobs started from it), run once a recording stops, after its summary; or { since }
-  (the cards a model wrote, and the jobs used, since then), run every hour by the package's schedule. Tidy: each
+  cards, by call_job and every tidied card made while it ran, and the jobs started from it), started once a
+  recording stops, after its summary; or { since } (the cards a model wrote, and the jobs whose newest turn ended,
+  since then), run every hour by the package's schedule. Tidy: each
   model-written card in scope against the older live cards of its type in its initiative; one model call, reading
   the Canvas Upkeep page, judges every close pair, and the newer card of a pair judged the same is removed
   (Restore puts it back) when a model wrote it and nothing links to it but its parent. Link: each job in scope

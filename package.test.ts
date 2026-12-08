@@ -613,11 +613,12 @@ describe("stadeum/canvas", () => {
 
     // A stand-in for the model: it answers the judge from the cards it is shown, as these tests script it.
     const prompts: string[] = [];
-    let scripted: { same: Set<string>; built: Set<string> } | null = null;
+    let scripted: { same: Set<string>; built: Set<string>; failJudge?: boolean } | null = null;
     const answer = (prompt: string) => {
       // A call's summary (summarize): a title and nothing else to say.
       if (prompt.includes("<transcript>")) return { title: "Team billing", discussed: [], decided: [], actions: [], open: [] };
-      // The pass's judges: every pair shown, by the ids it was given.
+      // The pass's judges: every pair shown, by the ids it was given (or a judge that fails, when scripted so).
+      if (scripted!.failJudge) throw new Error("the scripted judge failed");
       const pairs: Array<Record<string, unknown>> = [];
       let head = "";
       for (const line of prompt.split("\n")) {
@@ -795,37 +796,71 @@ describe("stadeum/canvas", () => {
       scripted = null;
     });
 
-    it("tidies only that call's cards in the call's pass, after its summary, and keeps what it did for the Calls page", async () => {
+    /** The pass a summarize run started (its `upkeep` step's runId), followed to its end. */
+    const passOf = async (summarizeRun: string) => {
+      const events = await ended("stadeum/canvas/summarize", summarizeRun);
+      const done = events.find((e) => e.type === "run.end");
+      assert.ok(done && !done.error, JSON.stringify(events.filter((e) => e.error)).slice(0, 1500));
+      const started = events.find((e) => e.type === "step.end" && /\/upkeep$/.test(String(e.path)))?.output;
+      assert.match(String(started?.runId), /\S/, JSON.stringify(started));
+      await ended(UPKEEP, started.runId);
+      return { runId: String(started.runId), summary: await store.getRunSummary(UPKEEP, started.runId) };
+    };
+    /** A call's lines, timed from `from` (epoch ms), a few seconds apart. */
+    const lines = (from: number, said: Array<[string, string]>) => said.map(([speaker, text], i) => ({ n: i + 1, at: new Date(from + i * 5_000).toISOString(), speaker, source: "voice", text }));
+
+    it("tidies only that call's cards in the call's pass, its initiatives too, and keeps what it did for the Calls page", async () => {
       const CALL = "call-bill1";
+      // The call runs from 70 s from now: the cards written before it (more than a minute before) are not its own.
+      const T = Date.now() + 70_000;
       const chunk = "1 [10:00] Ada Park: Owners should see one bill for the whole team.\n2 [10:01] Ben Ortiz: And invoices as a PDF download.";
       // The call's scribe writes its cards, citing its lines: one repeats an older card, one is new.
       const out = await quiet({ about: t["initiative"], prompt: chunk, plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: [{ text: "Owners see one bill for the whole team", lines: [1], speaker: "Ada Park" }, { text: "Teams pay by card or bank transfer", lines: [2] }] }] } }, CALL);
       const fromCall = out.similar?.find((m: { like: { ref_id: string } }) => m.like.ref_id === t["invoice"])?.ref_id;
       assert.ok(fromCall, JSON.stringify(out));
       assert.equal((await node(fromCall)).properties.call_job, CALL);
-      // The recording stops: the summary, then the call's pass.
-      scripted = { same: new Set([t["invoice"]]), built: new Set() };
+      // An initiative written while the call ran cites no line: the call's pass takes it by when it was made.
+      await new Promise((ok) => setTimeout(ok, Math.max(0, T - 60_000 - Date.now()) + 1_000));
+      const ini = await quiet({ plan: { new_initiative: { name: "Billing for teams" } } }, CALL);
+      const callInitiative = ini.initiative_ref;
+      // The recording stops: the summary, then the call's pass, started and not waited for.
+      scripted = { same: new Set([t["invoice"], t["initiative"]]), built: new Set() };
       const before = prompts.length;
-      const line = (n: number, speaker: string, text: string) => ({ n, at: new Date(Date.parse("2026-12-08T10:00:00Z") + n * 60_000).toISOString(), speaker, source: "voice", text });
-      const last = await server("stadeum/canvas/transcript-append", { job: CALL, lines: [line(1, "Ada Park", "Owners should see one bill for the whole team."), line(2, "Ben Ortiz", "And invoices as a PDF download.")], end: true });
-      const events = await ended("stadeum/canvas/summarize", last.summarizing);
-      const done = events.find((e) => e.type === "run.end");
-      assert.ok(done && !done.error, JSON.stringify(events.filter((e) => e.error)).slice(0, 1500));
+      const last = await server("stadeum/canvas/transcript-append", { job: CALL, lines: lines(T, [["Ada Park", "Owners should see one bill for the whole team."], ["Ben Ortiz", "And invoices as a PDF download."]]), end: true });
+      const pass = await passOf(last.summarizing);
+      assert.equal(pass.summary?.status, "success");
       // The summary and one judge of the call's close pairs: two model calls, no more.
       assert.equal(prompts.length, before + 2);
       assert.match(prompts[prompts.length - 1]!, /When two cards are the same card/);
-      // The call's repeat is merged, restorably; the repeats written outside the call are not this pass's.
-      const gone = (await node(fromCall)).properties;
-      assert.ok(gone.removed_at, "the call's repeat is removed");
-      assert.match(gone.removed_reason, new RegExp(`\\(${t["invoice"]}\\), which was kept`));
+      // The call's repeats are merged, restorably — its requirement and its initiative; the repeats written before the call are not this pass's.
+      for (const ref of [fromCall, callInitiative]) {
+        const gone = (await node(ref)).properties;
+        assert.ok(gone.removed_at, `the call's repeat ${ref} is removed`);
+      }
+      assert.match((await node(fromCall)).properties.removed_reason, new RegExp(`\\(${t["invoice"]}\\), which was kept`));
+      assert.match((await node(callInitiative)).properties.removed_reason, new RegExp(`"Team billing" \\(${t["initiative"]}\\), which was kept`));
       for (const other of [t["near"], t["exact"]]) assert.equal((await node(other)).properties.removed_at ?? null, null);
       // Kept beside the summary, and on the Calls page under it.
       const listed = (await page("stadeum/canvas/calls", {})).result?.calls.find((c: { job: string }) => c.job === CALL);
       assert.equal(listed?.summary?.title, "Team billing", JSON.stringify(listed));
-      assert.deepEqual([listed.upkeep?.merged, listed.upkeep?.linked], [1, 0]);
+      assert.deepEqual([listed.upkeep?.merged, listed.upkeep?.linked], [2, 0]);
       // Merged cards keep Restore.
       await ops({ op: "restore", ref_id: fromCall });
       assert.equal((await node(fromCall)).properties.removed_at ?? null, null);
+      scripted = null;
+    });
+
+    it("writes the summary and succeeds when the call's pass fails", async () => {
+      const CALL = "call-bill2";
+      const chunk = "1 [11:00] Ada Park: Owners see one bill for all the team.";
+      await quiet({ about: t["initiative"], prompt: chunk, plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: [{ text: "Owners see one bill for all the team", lines: [1] }] }] } }, CALL);
+      scripted = { same: new Set([t["invoice"]]), built: new Set(), failJudge: true };
+      const last = await server("stadeum/canvas/transcript-append", { job: CALL, lines: lines(Date.now(), [["Ada Park", "Owners see one bill for all the team."]]), end: true });
+      const pass = await passOf(last.summarizing);
+      assert.equal(pass.summary?.status, "error", "the pass failed");
+      const listed = (await page("stadeum/canvas/calls", {})).result?.calls.find((c: { job: string }) => c.job === CALL);
+      assert.equal(listed?.summary?.title, "Team billing", JSON.stringify(listed));
+      assert.equal(listed.upkeep, undefined);
       scripted = null;
     });
 
@@ -873,6 +908,36 @@ describe("stadeum/canvas", () => {
       const next = await run(UPKEEP, { since: new Date().toISOString() });
       assert.equal(next.judged, false, JSON.stringify(next));
       assert.equal(prompts.length, before + 2);
+      scripted = null;
+    });
+
+    it("links a job that ends after a pass began in the next pass", async () => {
+      const key = `key-${randomBytes(8).toString("hex")}`;
+      process.env["STRUT_API_KEY"] = key;
+      try {
+        const pub = await strut.app.request("/workflows", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-strut-actor": "root" },
+          body: JSON.stringify({ name: "test-slow", yaml: 'steps:\n  - id: work\n    type: wait\n    config:\n      durationMs: 2000\n  - id: out\n    type: pack\n    depends: work\n    config:\n      text: "The team invoice page export is up."\n      artifacts:\n        - { title: "stakwork/app#14 Team invoice page export", kind: pull_request, url: "https://github.com/stakwork/app/pull/14" }\n' }),
+        });
+        assert.ok(pub.status < 300, await pub.text());
+      } finally {
+        delete process.env["STRUT_API_KEY"];
+      }
+      scripted = { same: new Set(), built: new Set([t["page"]]) };
+      const previous = new Date().toISOString();
+      // The job starts before a pass and is still working when it runs: that pass leaves it.
+      const working = strut.run("test-slow", {}, { actor: "ada", principal: "ada", job: "job-late", title: "Build the team invoice page export" });
+      await new Promise((ok) => setTimeout(ok, 400));
+      const passBegan = new Date().toISOString();
+      const first = await run(UPKEEP, { since: previous });
+      assert.deepEqual(first.links ?? [], [], JSON.stringify(first));
+      assert.ok(!JSON.parse((await node(t["page"])).properties.jobs).includes("job-late"));
+      assert.equal((await working).status, "success");
+      // Its turn ended after that pass began: the next pass, from then, links it — though it was last used before.
+      const next = await run(UPKEEP, { since: passBegan });
+      assert.deepEqual(next.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-late", t["page"]]], JSON.stringify(next));
+      assert.ok(JSON.parse((await node(t["page"])).properties.jobs).includes("job-late"));
       scripted = null;
     });
   });
