@@ -19,9 +19,24 @@ initiatives and brainstorms the decisions in them, with Jamie beside it.
 - **`implement`**: starts a Code Change job on a feature that has an
   architecture, and records the job on the feature so its card shows the
   build.
+- **`tidy`** and **`link`**: the canvas keeps itself in step (stakwork/strut
+  `plans/synthesis.md` §4). Code finds candidates by the words two texts
+  share (`steps/_similar.ts`); a model decides, reading the **Canvas
+  Upkeep** page, and only when there are some. `tidy` runs by `on:` on
+  every new initiative, story, requirement, milestone and feature: the
+  newer of two cards judged the same is removed (Restore puts it back),
+  only when a model wrote it and nothing links to it but its parent; a
+  person's card is never touched, and brainstorms are not tidied. `link`
+  runs at a job turn's end (strut's `job.ended`) and puts the job on the
+  features it built part of (`Feature.jobs`), so their cards show its pull
+  requests; nothing is created from a job. Its `on:` entry, `{ event:
+  job.ended, workflow: link }`, lands once strut's `job.ended`
+  (stakwork/strut#1136) is on strut's `stable`: a strut without it refuses
+  the whole manifest. `write` also says, in its output's `similar` and a
+  line of its text, which new card is close to one already there.
 - **The pages** (`concepts/`): Canvas Planning (a job kind, under Job),
-  Brainstorm, Brainstorm Method, Brainstorm Framing, Call Canvas (the
-  scribe of a recorded call) and Call Summary under it. They are what the
+  Canvas Upkeep, Brainstorm, Brainstorm Method, Brainstorm Framing, Call
+  Canvas (the scribe of a recorded call) and Call Summary under it. They are what the
   job agent, Jamie and the summary's model read; change how they plan and
   write there, not in code.
 

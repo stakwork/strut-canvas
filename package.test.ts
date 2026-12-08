@@ -592,10 +592,234 @@ describe("stadeum/canvas", () => {
   });
 
   it("ships its pages", async () => {
-    for (const name of ["Canvas Planning", "Brainstorm", "Brainstorm Method", "Brainstorm Framing", "Call Canvas", "Call Summary"]) {
+    for (const name of ["Canvas Planning", "Brainstorm", "Brainstorm Method", "Brainstorm Framing", "Call Canvas", "Call Summary", "Canvas Upkeep"]) {
       const text = await readFile(join(HERE, "concepts", `${name}.md`), "utf8");
       assert.match(text, new RegExp(`^---\\nname: ${name}\\n`));
       assert.doesNotMatch(text, /\bHive\b|org_id|HiveInitiative|InitiativeFeature/);
     }
+  });
+  describe("keeps itself in step: near matches, tidy and link", () => {
+    const TIDY = "stadeum/canvas/tidy";
+    const LINK = "stadeum/canvas/link";
+    const t: Record<string, string> = {};
+    /** A write with no person: `on:` starts nothing from it, so what tidy does is only what a test runs. */
+    const quiet = async (input: Record<string, unknown>) => {
+      const r = await strut.run(CANVAS, { job: JOB, ...input }, {});
+      if (r.status !== "success") throw new Error(String(r.error?.message ?? JSON.stringify(r.error)));
+      return r.output.result ?? r.output;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const node = async (ref: string): Promise<any> => (await server("graph/graph-get-batched", { ref_ids: [ref] })).nodes[0];
+    const reqOf = (read: { requirements: Array<{ text: string; ref_id: string }> }, text: string) => read.requirements.find((r) => r.text === text)!.ref_id;
+
+    // A stand-in for the model: it answers the judge from the cards it is shown, as these tests script it.
+    const prompts: string[] = [];
+    let scripted: { same: Set<string>; built: Set<string> } | null = null;
+    const answer = (prompt: string) => {
+      const refs = [...prompt.matchAll(/^- (\S+): /gm)].map((m) => m[1]!);
+      if (prompt.includes("<job>")) return { features: refs.map((ref_id) => ({ ref_id, built: scripted!.built.has(ref_id), why: "scripted" })) };
+      return { cards: refs.map((ref_id) => ({ ref_id, same: scripted!.same.has(ref_id), why: "scripted: the same need in other words" })) };
+    };
+    const stub = {
+      specificationVersion: "v3",
+      provider: "stub",
+      modelId: "stub",
+      supportedUrls: {},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      doGenerate: async (options: any) => {
+        const prompt = (options.prompt as Array<{ content: unknown }>).map((m) => (typeof m.content === "string" ? m.content : (m.content as Array<{ text?: string }>).map((c) => c.text ?? "").join(""))).join("\n");
+        prompts.push(prompt);
+        return {
+          content: [{ type: "text", text: JSON.stringify(answer(prompt)) }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
+          warnings: [],
+        };
+      },
+      doStream: async () => {
+        throw new Error("not streamed");
+      },
+    };
+    const hadKey = process.env["ANTHROPIC_API_KEY"];
+    before(async () => {
+      process.env["ANTHROPIC_API_KEY"] ??= "test-key";
+      const { registerModelWrapper } = await from("extensions.ts");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      registerModelWrapper((model: any) => (scripted ? stub : model));
+      const out = await quiet({
+        plan: {
+          new_initiative: { name: "Team billing" },
+          stories: [{ text: "As an owner I pay for my team in one place", requirements: ["Owners see one invoice for the whole team", "Invoices can be downloaded as PDF"] }],
+          milestones: ["Billing basics"],
+          features: [
+            { milestone: "Billing basics", name: "Team invoice page", satisfies: ["Owners see one invoice for the whole team"] },
+            { milestone: "Billing basics", name: "Card payments" },
+          ],
+        },
+      });
+      t["initiative"] = out.initiative_ref;
+      const read = await canvas({ mode: "read", about: t["initiative"] });
+      t["story"] = read.initiative.stories[0].ref_id;
+      t["invoice"] = reqOf(read, "Owners see one invoice for the whole team");
+      t["pdf"] = reqOf(read, "Invoices can be downloaded as PDF");
+      t["milestone"] = read.initiative.milestones[0].ref_id;
+      t["page"] = read.initiative.milestones[0].features.find((f: { name: string }) => f.name === "Team invoice page").ref_id;
+      t["cards"] = read.initiative.milestones[0].features.find((f: { name: string }) => f.name === "Card payments").ref_id;
+    });
+    after(() => {
+      scripted = null;
+      if (hadKey === undefined) delete process.env["ANTHROPIC_API_KEY"];
+    });
+
+    it("scores two texts by the words they share", async () => {
+      const { similarity, SIMILAR } = await import(pathToFileURL(join(HERE, "steps", "_similar.ts")).href);
+      assert.equal(similarity("Owners see one invoice", "owners  SEE one Invoice."), 1);
+      assert.ok(similarity("Setup takes under ten minutes", "Setting up takes less than ten minutes") < 1);
+      assert.ok(similarity("Owners see one invoice for the whole team", "Owners see a single invoice for the whole team") >= SIMILAR);
+      assert.ok(similarity("Invite teammates by email", "Invites go to teammates by email") >= SIMILAR);
+      assert.ok(similarity("Owners see one invoice for the whole team", "Card payments") < SIMILAR);
+      assert.equal(similarity("the and of", "the and of"), 0);
+    });
+
+    it("says what a write is close to, and refuses nothing", async () => {
+      const out = await quiet({ about: t["initiative"], plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: ["Owners see a single invoice for the whole team"] }] } });
+      assert.equal(out.action, "write", JSON.stringify(out));
+      assert.equal(out.similar?.length, 1, JSON.stringify(out));
+      const m = out.similar[0];
+      assert.deepEqual([m.text, m.like.ref_id, m.like.text], ["Owners see a single invoice for the whole team", t["invoice"], "Owners see one invoice for the whole team"]);
+      assert.ok(["strut", "jamie"].includes(m.like.by));
+      assert.ok(out.text.includes(`requirement "Owners see a single invoice for the whole team" is close to "Owners see one invoice for the whole team" (${t["invoice"]}): if they are one, edit "Owners see one invoice for the whole team" and delete "Owners see a single invoice for the whole team".`), out.text);
+      t["near"] = m.ref_id;
+      // The same text under another story is written too (only the same story skips it): tidy finds it.
+      const dup = await quiet({ about: t["initiative"], plan: { stories: [{ text: "As a finance lead I get the team's bill", requirements: ["Owners see one invoice for the whole team"] }] } });
+      assert.equal(dup.similar?.[0]?.like.ref_id, t["invoice"], JSON.stringify(dup));
+      t["exact"] = dup.similar[0].ref_id;
+      // Nothing close: no similar, no line.
+      const none = await quiet({ about: t["initiative"], plan: { milestones: ["Refunds"] } });
+      assert.equal(none.similar, undefined);
+      assert.doesNotMatch(none.text, /is close to/);
+    });
+
+    it("finds a near duplicate, an exact one, and none, older cards only", async () => {
+      const near = await server("stadeum/canvas/tidy-candidates", { ref_id: t["near"] });
+      assert.equal(near.stop, false, JSON.stringify(near));
+      assert.deepEqual(near.candidates.map((c: { ref_id: string }) => c.ref_id), [t["invoice"]]);
+      assert.ok(near.candidates[0].score >= 0.5 && near.candidates[0].score < 1);
+      assert.match(near.cards, /Owners see one invoice for the whole team/);
+      const exact = await server("stadeum/canvas/tidy-candidates", { ref_id: t["exact"] });
+      assert.equal(exact.candidates[0].ref_id, t["invoice"]);
+      assert.equal(exact.candidates[0].score, 1);
+      // The older card of a pair has nothing older to repeat: of two cards only the newer is ever tidied.
+      const older = await server("stadeum/canvas/tidy-candidates", { ref_id: t["invoice"] });
+      assert.equal(older.stop, true);
+      assert.match(older.reason, /no older Requirement/);
+      const none = await server("stadeum/canvas/tidy-candidates", { ref_id: t["cards"] });
+      assert.deepEqual([none.stop, none.candidates], [true, []]);
+    });
+
+    it("leaves a person's card alone", async () => {
+      const added = await ops({ op: "add", kind: "requirement", parent: t["story"], text: "Owners see one invoice for all of the team" });
+      t["person"] = added.ref_id;
+      const found = await server("stadeum/canvas/tidy-candidates", { ref_id: t["person"] });
+      assert.equal(found.stop, true);
+      assert.match(found.reason, /written by a person/);
+      const applied = await server("stadeum/canvas/tidy-apply", { card: { ref_id: t["person"] }, candidates: [{ ref_id: t["invoice"], score: 0.9 }], verdicts: [{ ref_id: t["invoice"], same: true, why: "x" }] });
+      assert.equal(applied.removed, null);
+      assert.match(applied.left[0].reason, /written by a person/);
+      assert.equal((await node(t["person"])).properties.removed_at ?? null, null);
+    });
+
+    it("leaves a card with something under it, and removes a repeat restorably", async () => {
+      // A story that repeats the first, with a requirement of its own under it.
+      const out = await quiet({ about: t["initiative"], plan: { stories: [{ text: "As an owner I pay for my whole team in one place", requirements: ["Owners get receipts by email"] }] } });
+      const story = out.similar.find((m: { like: { ref_id: string } }) => m.like.ref_id === t["story"]).ref_id;
+      const kept = await server("stadeum/canvas/tidy-apply", { card: { ref_id: story }, candidates: [{ ref_id: t["story"], score: 0.9 }], verdicts: [{ ref_id: t["story"], same: true, why: "x" }] });
+      assert.equal(kept.removed, null);
+      assert.match(kept.left[0].reason, /linked to it besides its parent/);
+      assert.equal((await node(story)).properties.removed_at ?? null, null);
+      // A verdict about a card that was no candidate is ignored; a "not the same" changes nothing.
+      const ignored = await server("stadeum/canvas/tidy-apply", { card: { ref_id: t["near"] }, candidates: [{ ref_id: t["invoice"], score: 0.8 }], verdicts: [{ ref_id: t["pdf"], same: true, why: "x" }, { ref_id: t["invoice"], same: false, why: "x" }] });
+      assert.equal(ignored.removed, null);
+      assert.equal((await node(t["near"])).properties.removed_at ?? null, null);
+      // The model's repeat, nothing under it: removed, naming the card kept, and Restore puts it back.
+      const removed = await server("stadeum/canvas/tidy-apply", { card: { ref_id: t["near"] }, candidates: [{ ref_id: t["invoice"], score: 0.8 }], verdicts: [{ ref_id: t["invoice"], same: true, why: "the same need" }] });
+      assert.equal(removed.removed?.ref_id, t["near"], JSON.stringify(removed));
+      assert.equal(removed.kept, t["invoice"]);
+      const gone = (await node(t["near"])).properties;
+      assert.ok(gone.removed_at);
+      assert.match(gone.removed_reason, new RegExp(`"Owners see one invoice for the whole team" \\(${t["invoice"]}\\), which was kept`));
+      await ops({ op: "restore", ref_id: t["near"] });
+      assert.equal((await node(t["near"])).properties.removed_at ?? null, null);
+    });
+
+    it("has a model judge the candidates with the Canvas Upkeep page, and calls none without them", async () => {
+      scripted = { same: new Set([t["invoice"]]), built: new Set() };
+      const before = prompts.length;
+      const none = await run(TIDY, { ref_id: t["cards"], type: "Feature", op: "created" });
+      assert.equal(none.judged, false);
+      assert.equal(prompts.length, before, "no model call without a candidate");
+      const out = await run(TIDY, { ref_id: t["exact"], type: "Requirement", op: "created" });
+      assert.equal(out.judged, true, JSON.stringify(out));
+      assert.equal(out.removed?.ref_id, t["exact"], JSON.stringify(out));
+      assert.equal(out.kept, t["invoice"]);
+      const prompt = prompts[prompts.length - 1]!;
+      assert.match(prompt, /When two cards are the same card/);
+      assert.match(prompt, /<cards>[\s\S]*Owners see one invoice for the whole team[\s\S]*<\/cards>/);
+      // Judged not the same: left.
+      scripted = { same: new Set(), built: new Set() };
+      const kept = await run(TIDY, { ref_id: t["near"], type: "Requirement", op: "created" });
+      assert.deepEqual([kept.judged, kept.removed], [true, null]);
+    });
+
+    it("tidies a model's card a second after it is written", async () => {
+      scripted = { same: new Set([t["pdf"]]), built: new Set() };
+      const out = await canvas({ about: t["initiative"], plan: { stories: [{ text: "As an owner I pay for my team in one place", requirements: ["Invoices can be downloaded as a PDF file"] }] } });
+      const ref = out.similar?.[0]?.ref_id;
+      assert.ok(ref, JSON.stringify(out));
+      let gone: unknown = null;
+      for (let i = 0; i < 150 && !gone; i++) {
+        gone = (await node(ref)).properties.removed_at ?? null;
+        if (!gone) await new Promise((ok) => setTimeout(ok, 200));
+      }
+      assert.ok(gone, "tidy removed the repeat");
+      assert.equal((await node(t["pdf"])).properties.removed_at ?? null, null);
+      scripted = null;
+    });
+
+    it("links a job to the features it built, once, and stops early otherwise", async () => {
+      const end = (job: string, over: Record<string, unknown> = {}) => ({ event: "job.ended", job, run: "r1", workflow: "job", status: "success", title: "Build the team invoice page", artifacts: [{ title: "stakwork/app#12 Team invoice page", kind: "pull_request", url: "https://github.com/stakwork/app/pull/12" }], ...over });
+      const cand = (input: Record<string, unknown>) => server("stadeum/canvas/link-candidates", input);
+      assert.match((await cand(end("job-b1", { status: "error" }))).reason, /error/);
+      assert.match((await cand(end("job-b1", { artifacts: [{ title: "Feature: Team invoice page", kind: "graph" }] }))).reason, /nothing but canvas cards/);
+      assert.match((await cand(end("job-b1", { title: "Fix the login colours", artifacts: [{ title: "stakwork/app#13 Login colours", kind: "pull_request" }] }))).reason, /no feature/);
+      const found = await cand(end("job-b1"));
+      assert.equal(found.stop, false, JSON.stringify(found));
+      assert.equal(found.candidates[0].ref_id, t["page"]);
+      assert.ok(found.candidates.length <= 5);
+      // A job already on a feature (implement put it there) is skipped.
+      await server("stadeum/canvas/job-started", { feature: t["cards"], job: "job-b0" });
+      const on = await cand(end("job-b0"));
+      assert.equal(on.stop, true);
+      assert.match(on.reason, /already on the feature "Card payments"/);
+
+      // The judge says which it built part of; job-started puts the job on each, once.
+      scripted = { same: new Set(), built: new Set([t["page"]]) };
+      const before = prompts.length;
+      const out = await run(LINK, end("job-b1"));
+      assert.equal(out.judged, true, JSON.stringify(out));
+      assert.deepEqual(out.linked.map((l: { feature: string }) => l.feature), [t["page"]]);
+      assert.match(prompts[prompts.length - 1]!, /When a job's work is for a feature/);
+      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
+      const again = await run(LINK, end("job-b1"));
+      assert.equal(again.judged, false);
+      assert.match(again.text, /already on/);
+      assert.equal(prompts.length, before + 1);
+      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
+      // Judged to have built none of them: linked to nothing.
+      scripted = { same: new Set(), built: new Set() };
+      const nothing = await run(LINK, end("job-b2", { title: "Plan the team invoice page" }));
+      assert.deepEqual([nothing.judged, nothing.linked], [true, []]);
+      scripted = null;
+    });
   });
 });

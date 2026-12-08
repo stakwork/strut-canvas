@@ -1,0 +1,76 @@
+description: >-
+  Put a job on the features it built part of, when its turn ends (strut's job.ended event). Code stops when the turn
+  failed, when it delivered nothing but canvas cards, when the job is already on a feature, or when no live feature's
+  name or description shares most of the words of the job's title and its deliverables' titles; then no model is
+  called. Otherwise a model, reading the Canvas Upkeep page, says which of the top 5 the job built part of, and
+  job-started appends the job to each one's `jobs`, so its card shows the job's pull requests. Nothing is created from
+  a job. Input { event, job, run, workflow, status, title?, text?, artifacts: [{ title, kind?, url?, summary? }] }.
+  Output { job, judged, linked, text }.
+input:
+  event: { type: string, required: false }
+  job: { type: string, description: "The job whose turn ended" }
+  run: { type: string, required: false }
+  workflow: { type: string, required: false }
+  status: { type: string, description: "How the turn ended: success, error, cancelled" }
+  title: { type: string, required: false }
+  text: { type: string, required: false }
+  artifacts: { type: json, required: false, description: "What the turn delivered: [{ title, kind?, url?, summary? }]" }
+steps:
+  - id: find
+    type: link-candidates
+    config:
+      job: "{{ input.job }}"
+      status: "{{ input.status }}"
+      title: "{{ input.title }}"
+      text: "{{ input.text }}"
+      artifacts: "{{ input.artifacts }}"
+  - id: gate
+    type: if
+    config:
+      cond: "{{ !find.stop }}"
+  - id: page
+    type: context/concept
+    depends: gate
+    when: true
+    config:
+      name: Canvas Upkeep
+      tool: ""
+  - id: judge
+    type: llm
+    depends: page
+    config:
+      prompt: |
+        {{ page.text }}
+
+        <job>
+        {{ find.cards }}
+        </job>
+      schema:
+        type: object
+        properties:
+          features:
+            type: array
+            items:
+              type: object
+              properties:
+                ref_id: { type: string }
+                built: { type: boolean }
+                why: { type: string }
+              required: [ref_id, built, why]
+        required: [features]
+  - id: apply
+    type: link-apply
+    depends: judge
+    config:
+      job: "{{ input.job }}"
+      candidates: "{{ find.candidates }}"
+      verdicts: "{{ judge.features }}"
+  - id: result
+    type: pack
+    depends: [gate, apply]
+    config:
+      job: "{{ input.job }}"
+      judged: "{{ !find.stop }}"
+      candidates: "{{ find.candidates }}"
+      linked: "{{ apply?.linked }}"
+      text: "{{ apply?.text || ('link: ' + find.reason) }}"

@@ -1,0 +1,72 @@
+description: >-
+  Keep the canvas tidy as it is written: run by `on:` a second after a new initiative, story, requirement, milestone
+  or feature. Code finds the older live cards of its type in its initiative (an initiative: the other initiatives)
+  that share most of its words; with none, the run ends with no model call. Then a model, reading the Canvas Upkeep
+  page, says of each whether it is the same card, and the newer card of a pair judged the same is removed (Restore
+  puts it back), only when a model wrote it and nothing links to it but its parent. A person's card is never changed
+  or removed. Input { ref_id, type?, op?, by?, job? } (what `on:` gives). Output { ref_id, judged, removed, kept, left, text }.
+input:
+  ref_id: { type: string, description: "The new card's ref_id" }
+  type: { type: string, required: false }
+  op: { type: string, required: false }
+  by: { type: string, required: false }
+  job: { type: string, required: false }
+steps:
+  - id: find
+    type: tidy-candidates
+    config:
+      ref_id: "{{ input.ref_id }}"
+  - id: gate
+    type: if
+    config:
+      cond: "{{ !find.stop }}"
+  # The judgment is the page's, so a person or the dream changes it with no release.
+  - id: page
+    type: context/concept
+    depends: gate
+    when: true
+    config:
+      name: Canvas Upkeep
+      tool: ""
+  - id: judge
+    type: llm
+    depends: page
+    config:
+      prompt: |
+        {{ page.text }}
+
+        <cards>
+        {{ find.cards }}
+        </cards>
+      schema:
+        type: object
+        properties:
+          cards:
+            type: array
+            items:
+              type: object
+              properties:
+                ref_id: { type: string }
+                same: { type: boolean }
+                why: { type: string }
+              required: [ref_id, same, why]
+        required: [cards]
+  - id: apply
+    type: tidy-apply
+    depends: judge
+    config:
+      card: "{{ find.card }}"
+      candidates: "{{ find.candidates }}"
+      verdicts: "{{ judge.cards }}"
+  - id: result
+    type: pack
+    depends: [gate, apply]
+    config:
+      ref_id: "{{ input.ref_id }}"
+      judged: "{{ !find.stop }}"
+      candidates: "{{ find.candidates }}"
+      verdicts: "{{ apply?.verdicts }}"
+      removed: "{{ apply?.removed }}"
+      kept: "{{ apply?.kept }}"
+      left: "{{ apply?.left }}"
+      text: "{{ apply?.text || ('tidy: ' + find.reason) }}"
