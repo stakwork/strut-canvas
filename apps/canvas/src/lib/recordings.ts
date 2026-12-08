@@ -7,12 +7,27 @@ export interface Person {
   identity?: string;
 }
 
+/** An action item handed to Jamie (steps/call-started.ts): when, by whom, and the conversation when it was the viewer. */
+export interface Started {
+  at: string;
+  name?: string;
+  session?: string;
+}
+
+/** One person's action items: the viewer's own (`mine`), and the ones handed to Jamie by item. */
+export interface Actions {
+  who: string;
+  items: string[];
+  mine?: true;
+  started?: Record<string, Started>;
+}
+
 /** A call's summary, as the summarize workflow kept it (steps/call-summary.ts). */
 export interface Summary {
   title: string;
   discussed: string[];
   decided: string[];
-  actions: { who: string; items: string[] }[];
+  actions: Actions[];
   open: string[];
 }
 
@@ -44,10 +59,22 @@ function toSummary(v: unknown): Summary | null {
   const s = v as Record<string, unknown>;
   const title = text(s["title"]);
   if (!title) return null;
-  const actions = (Array.isArray(s["actions"]) ? s["actions"] : []).flatMap((a) => {
-    const who = text((a as { who?: unknown } | null)?.who);
-    const items = texts((a as { items?: unknown } | null)?.items);
-    return who && items.length ? [{ who, items }] : [];
+  const actions = (Array.isArray(s["actions"]) ? s["actions"] : []).flatMap((a): Actions[] => {
+    const g = (a ?? {}) as { who?: unknown; items?: unknown; mine?: unknown; started?: unknown };
+    const who = text(g.who);
+    const items = texts(g.items);
+    if (!who || !items.length) return [];
+    const started = Object.fromEntries(
+      Object.entries(g.started && typeof g.started === "object" ? (g.started as Record<string, unknown>) : {}).flatMap(([item, v]) => {
+        const r = (v ?? {}) as Record<string, unknown>;
+        const at = text(r["at"]);
+        if (!items.includes(item) || !at) return [];
+        const name = text(r["name"]);
+        const session = text(r["session"]);
+        return [[item, { at, ...(name ? { name } : {}), ...(session ? { session } : {}) }]];
+      }),
+    );
+    return [{ who, items, ...(g.mine === true ? { mine: true as const } : {}), ...(Object.keys(started).length ? { started } : {}) }];
   });
   return { title, discussed: texts(s["discussed"]), decided: texts(s["decided"]), actions, open: texts(s["open"]) };
 }
@@ -121,4 +148,53 @@ export function sectionsOf(s: Summary): { key: "discussed" | "decided" | "open";
 export function unsettled(c: Recording, now: number, graceMs = 5 * 60_000): boolean {
   if (!c.done) return true;
   return !c.summary && !!c.endedAt && now - c.endedAt < graceMs;
+}
+
+/** One of the viewer's own action items that nobody has handed to Jamie yet. */
+export interface Next {
+  call: Recording;
+  who: string;
+  item: string;
+}
+
+/** For you: the viewer's own action items from the calls of the last `days`, not yet handed to Jamie, newest call first. */
+export function forYou(calls: readonly Recording[], now: number, days = 14): Next[] {
+  const since = now - days * 24 * 60 * 60_000;
+  return [...calls]
+    .filter((c) => c.summary && (!c.at || c.at >= since))
+    .sort((a, b) => b.at - a.at)
+    .flatMap((call) => call.summary!.actions.filter((a) => a.mine).flatMap((a) => a.items.filter((item) => !a.started?.[item]).map((item) => ({ call, who: a.who, item }))));
+}
+
+/** A card written from a call (lib/transcript.ts `CallRef`), as much as the message needs. */
+export interface CallCard {
+  id: string;
+  job: string;
+  title: string;
+}
+
+const SMALL = new Set(["about", "after", "again", "before", "from", "have", "into", "make", "more", "that", "them", "then", "they", "this", "what", "when", "with", "will", "your"]);
+const words = (s: string) => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !SMALL.has(w)));
+
+/** The cards the call wrote that an item names: ones sharing a word with it, at most `most`. */
+export function cardsFor(item: string, job: string, cards: readonly CallCard[], most = 5): CallCard[] {
+  const said = words(item);
+  const seen = new Set<string>();
+  return cards
+    .filter((c) => c.job === job && c.title && !seen.has(c.id) && seen.add(c.id) && [...words(c.title)].some((w) => said.has(w)))
+    .slice(0, most);
+}
+
+/** What Ask Jamie sends, as the viewer: the item, and what Jamie needs of the call to decide whether it is a job. */
+export function askText(call: Pick<Recording, "job" | "title" | "at" | "summary">, item: string, cards: readonly CallCard[] = []): string {
+  const day = call.at ? ` (${new Date(call.at).toISOString().slice(0, 10)})` : "";
+  const decided = call.summary?.decided ?? [];
+  return [
+    `From our call "${call.title}"${day}, I took this on: ${item}`,
+    decided.length ? `What the call decided:\n${decided.map((d) => `- ${d}`).join("\n")}` : "",
+    cards.length ? `Cards from the call it may be about: ${cards.map((c) => `${c.title} (\`${c.id}\`)`).join(", ")}` : "",
+    `The call is the job ${call.job}: its transcript and summary are among its files.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

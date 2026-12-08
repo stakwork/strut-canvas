@@ -1,4 +1,5 @@
 import { z, defineStep } from "strut";
+import { STARTED_FILE, firstOf, same, startedItems, type StartedItem } from "./_calls.js";
 
 const WHO = "stadeum/canvas/calls";
 const CALL_JOB = /^call-[A-Za-z0-9_-]{1,64}$/;
@@ -51,24 +52,39 @@ function factsOf(facts: Record<string, unknown> | null, summary: Record<string, 
   const done = typeof facts?.["done"] === "boolean" ? (facts["done"] as boolean) : summary ? true : undefined;
   return { ...(done !== undefined ? { done } : {}), ...(startedAt ? { startedAt } : {}), ...(endedAt ? { endedAt } : {}), ...(lines !== undefined ? { lines } : {}), ...(people.length ? { people } : {}) };
 }
-function summaryOf(s: Record<string, unknown> | null) {
+/** Who is reading, for telling their own action items: their actor, and their first name when one is kept. */
+interface Viewer { actor?: string; first?: string }
+/** A person's action items are the viewer's when the summary names them by the viewer's first name and no two people
+ *  on the call share it (a speaker's identity is minted per join, so it says nothing of who they are). */
+const isViewers = (who: string, viewer: Viewer, people: Person[]): boolean =>
+  !!viewer.first && firstOf(who) === viewer.first && people.filter((p) => firstOf(p.name) === viewer.first).length <= 1;
+function summaryOf(s: Record<string, unknown> | null, started: StartedItem[] = [], viewer: Viewer = {}, people: Person[] = []) {
   const title = str(s?.["title"]);
   if (!s || !title) return undefined;
   const actions = (Array.isArray(s["actions"]) ? s["actions"] : []).flatMap((a) => {
     const who = str((a as { who?: unknown } | null)?.who);
     const items = strs((a as { items?: unknown } | null)?.items);
-    return who && items.length ? [{ who, items }] : [];
+    if (!who || !items.length) return [];
+    // Each item handed to Jamie: when, by whom, and the conversation when it was the viewer who did.
+    const handed = Object.fromEntries(
+      items.flatMap((item) => {
+        const h = started.find((x) => same(x.who, who) && same(x.item, item));
+        return h ? [[item, { at: h.at, ...(h.name ? { name: h.name } : {}), ...(h.by === viewer.actor ? { session: h.session } : {}) }]] : [];
+      }),
+    );
+    return [{ who, items, ...(isViewers(who, viewer, people) ? { mine: true } : {}), ...(Object.keys(handed).length ? { started: handed } : {}) }];
   });
   const at = str(s["at"]);
   return { title, discussed: strs(s["discussed"]), decided: strs(s["decided"]), actions, open: strs(s["open"]), ...(at ? { at } : {}) };
 }
 
 const PersonOut = z.object({ name: z.string(), identity: z.string().optional() });
+const StartedOut = z.object({ at: z.string(), name: z.string().optional(), session: z.string().optional() });
 const SummaryOut = z.object({
   title: z.string(),
   discussed: z.array(z.string()),
   decided: z.array(z.string()),
-  actions: z.array(z.object({ who: z.string(), items: z.array(z.string()) })),
+  actions: z.array(z.object({ who: z.string(), items: z.array(z.string()), mine: z.boolean().optional(), started: z.record(z.string(), StartedOut).optional() })),
   open: z.array(z.string()),
   at: z.string().optional(),
 });
@@ -77,7 +93,8 @@ const SummaryOut = z.object({
  * The recorded calls, for the canvas's Calls page: each call's scribe job (`call-…`). Read from a page, `job/list`
  * sees only the app's own jobs (`app/<app>/…`); a call's job is the server's, and its transcript is readable by anyone
  * who can open the canvas (plan.md, Decided 3), so the list is too. With each call, what the files beside its
- * transcript say: who spoke and from when to when (call.json), and its summary once one was written (summary.json).
+ * transcript say: who spoke and from when to when (call.json), its summary once one was written (summary.json), and
+ * which of its action items were handed to Jamie (started.json). Each person's items say whether they are the reader's.
  * What was said is read with `stadeum/canvas/transcript`.
  */
 export default defineStep({
@@ -85,8 +102,9 @@ export default defineStep({
   effect: "read",
   description:
     "The calls recorded on the canvas: every call-… job here, newest first — { calls: [{ job, title, createdAt?, usedAt?, busy, " +
-    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items }], open, at? } }] }. " +
-    "title is the summary's once the call has one. done: the recording stopped. people: who spoke, never Jamie.",
+    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items, mine?, started?: { <item>: { at, name?, session? } } }], open, at? } }] }. " +
+    "title is the summary's once the call has one. done: the recording stopped. people: who spoke, never Jamie. " +
+    "mine: the items are the reader's (the summary names them by the reader's first name). started: the items handed to Jamie (stadeum/canvas/call-started), with the conversation when the reader handed it.",
   input: z.object({
     limit: z.number().int().min(1).max(500).default(100).describe("At most this many, newest first"),
   }),
@@ -113,16 +131,21 @@ export default defineStep({
     const listed = jobs
       .filter((j) => CALL_JOB.test(String(j.job)))
       .sort((a, b) => Date.parse(String(b.createdAt ?? b.usedAt ?? "")) - Date.parse(String(a.createdAt ?? a.usedAt ?? "")) || 0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (ctx as any)?.actor as string | undefined;
+    const named = actor ? await call(ctx, "people/names", { actors: [actor] }).catch(() => null) : null;
+    const viewer: Viewer = { ...(actor ? { actor } : {}), ...(str(named?.people?.[actor ?? ""]?.name) ? { first: firstOf(named.people[actor!].name) } : {}) };
     const calls = await pool(listed, 8, async (j) => {
-      const [facts, kept] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE)]);
-      const summary = summaryOf(kept);
+      const [facts, kept, handed] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE), readJson(ctx, j.job, STARTED_FILE)]);
+      const known = factsOf(facts, kept);
+      const summary = summaryOf(kept, startedItems(handed), viewer, known.people ?? []);
       return {
         job: j.job,
         title: summary?.title ?? ((j.title ?? "").trim() || "A call"),
         ...(j.createdAt ? { createdAt: String(j.createdAt) } : {}),
         ...(j.usedAt ? { usedAt: String(j.usedAt) } : {}),
         busy: !!j.busy,
-        ...factsOf(facts, kept),
+        ...known,
         ...(summary ? { summary } : {}),
       };
     });

@@ -434,6 +434,66 @@ describe("stadeum/canvas", () => {
     await ended(SUMMARIZE, launched.result.runId);
   });
 
+  it("hands a call's action item to Jamie once, and shows each reader their own items and what was started", async () => {
+    const CALL = "call-ask1";
+    const HAND_OVER = "stadeum/canvas/hand-over";
+    const line = (n: number, speaker: string, text: string, identity: string) => ({ n, at: new Date(Date.parse("2026-12-08T10:00:00Z") + n * 1000).toISOString(), speaker, source: "voice", text, identity });
+    // The call's scribe job, as voice starts it.
+    assert.equal((await strut.run(CANVAS, { mode: "read" }, { actor: "ada", principal: "ada", job: CALL, title: "Call, 8 Dec 10:00" })).status, "success");
+    await server("stadeum/canvas/transcript-append", { job: CALL, lines: [line(1, "Ada Park", "I'll draft the pricing page.", "box_a1"), line(2, "Ben Ortiz", "I'll write the invites.", "box_b1")] });
+    const summary = {
+      job: CALL,
+      title: "Pricing and invites",
+      decided: ["Pricing goes out before the invites"],
+      actions: [{ who: "Ada", items: ["Draft the pricing page", "Ask Peter about the budget"] }, { who: "Ben", items: ["Write the invite emails"] }],
+      facts: (await server("stadeum/canvas/call-facts", { job: CALL })).facts,
+    };
+    await server("stadeum/canvas/call-summary", summary);
+    await strut.people.setName("ada", "Ada Park", "self");
+    await strut.people.setName("ben", "Ben Ortiz", "self");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actions = async (actor = "ada"): Promise<any[]> => {
+      const out = actor === "ada" ? (await page("stadeum/canvas/calls", {})).result : await server("stadeum/canvas/calls", {}, actor);
+      return out.calls.find((c: { job: string }) => c.job === CALL).summary.actions;
+    };
+
+    // The reader's own items are the ones the summary names by their first name.
+    let [ada, ben] = await actions();
+    assert.deepEqual([ada.mine, ben.mine, ada.started, ben.started], [true, undefined, undefined, undefined]);
+    [ada, ben] = await actions("ben");
+    assert.deepEqual([ada.mine, ben.mine], [undefined, true]);
+
+    // Ask Jamie: the page launches hand-over as the viewer, and the item is marked with the conversation it went to.
+    const launched = await page("run/launch", { workflow: HAND_OVER, input: { job: CALL, who: "Ada", item: "Draft the pricing page", session: "canvas-mh1-abcde" } });
+    assert.match(String(launched.result?.runId), /\S/, JSON.stringify(launched));
+    await ended(HAND_OVER, launched.result.runId);
+    [ada] = await actions();
+    assert.deepEqual(Object.keys(ada.started), ["Draft the pricing page"]);
+    assert.deepEqual([ada.started["Draft the pricing page"].name, ada.started["Draft the pricing page"].session], ["Ada Park", "canvas-mh1-abcde"]);
+    // A second press starts nothing new: the answer is the first start.
+    const hand = (item: string, session: string, actor = "ada") => run(HAND_OVER, { job: CALL, who: "Ada", item, session }, actor);
+    const second = await hand("Draft the pricing page", "canvas-mh2-fghij");
+    assert.deepEqual([second.session, second.already], ["canvas-mh1-abcde", true]);
+    // Another reader sees that it was started and by whom, not the conversation, which is Ada's.
+    [ada] = await actions("ben");
+    assert.deepEqual([ada.started["Draft the pricing page"].name, ada.started["Draft the pricing page"].session], ["Ada Park", undefined]);
+    assert.deepEqual(Object.keys(await hand("Draft the pricing page", "canvas-mh4-pqrst", "ben")), ["job", "who", "item", "at", "name", "already"]);
+
+    // Only an item the summary lists, and only into a canvas conversation.
+    await assert.rejects(hand("Rewrite everything", "canvas-mh3-klmno"), /lists no action item/);
+    await assert.rejects(hand("Ask Peter about the budget", "../x"), /not a canvas conversation/);
+
+    // A second summary of the call keeps what was started (it is beside the summary, not in it).
+    await server("stadeum/canvas/call-summary", summary);
+    [ada] = await actions();
+    assert.equal(ada.started["Draft the pricing page"].session, "canvas-mh1-abcde");
+
+    // Two people on the call share a first name: their items are nobody's own.
+    await server("stadeum/canvas/transcript-append", { job: CALL, lines: [line(3, "Ben Lee", "Me too.", "box_b2")] });
+    [, ben] = await actions("ben");
+    assert.equal(ben.mine, undefined);
+  });
+
   it("keeps a word corrected in a transcript in the server's vocabulary, the one dictation uses", async () => {
     // The vocabulary is strut's own (memory/lexicon, dictation/*), on a LadybugDB file and on Neo4j alike.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

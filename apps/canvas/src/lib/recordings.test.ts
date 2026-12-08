@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { firstName, lengthOf, namesOf, sectionsOf, toRecording, toRecordings, unsettled } from "./recordings";
+import { askText, cardsFor, firstName, forYou, lengthOf, namesOf, sectionsOf, toRecording, toRecordings, unsettled } from "./recordings";
 
 const T = Date.parse("2026-11-27T15:02:00Z");
 const iso = (min: number) => new Date(T + min * 60_000).toISOString();
@@ -71,5 +71,43 @@ describe("a recorded call, as the Calls page lists it", () => {
     assert.equal(unsettled(base, T + 11 * 60_000), true);
     assert.equal(unsettled(base, T + 20 * 60_000), false);
     assert.equal(unsettled({ ...base, summary: { title: "T", discussed: [], decided: [], actions: [], open: [] } }, T + 11 * 60_000), false);
+  });
+});
+
+describe("a call's action items, handed to Jamie", () => {
+  const call = (job: string, min: number, actions: unknown[], decided: string[] = []) =>
+    toRecording({ job, startedAt: iso(min), done: true, busy: false, summary: { title: `Call ${job}`, discussed: [], decided, actions, open: [] } })!;
+
+  it("keeps whose items are the viewer's and which were started, dropping a start for an item the summary no longer lists", () => {
+    const c = call("call-a", 0, [{ who: "Ada", items: ["Draft it", "Ask Peter"], mine: true, started: { "Draft it": { at: iso(5), name: "Ada Park", session: "canvas-x" }, Gone: { at: iso(6) } } }]);
+    assert.deepEqual(c.summary!.actions, [{ who: "Ada", items: ["Draft it", "Ask Peter"], mine: true, started: { "Draft it": { at: iso(5), name: "Ada Park", session: "canvas-x" } } }]);
+  });
+
+  it("For you: the viewer's own items not yet started, from recent calls, newest call first", () => {
+    const now = T + 60_000;
+    const calls = [
+      call("call-old", -20 * 24 * 60, [{ who: "Ada", items: ["Too old"], mine: true }]),
+      call("call-1", -60, [{ who: "Ada", items: ["Draft it", "Ask Peter"], mine: true, started: { "Draft it": { at: iso(0) } } }, { who: "Ben", items: ["Not mine"] }]),
+      call("call-2", -10, [{ who: "Ada", items: ["Ship it"], mine: true }]),
+    ];
+    assert.deepEqual(forYou(calls, now).map((n) => [n.call.job, n.item]), [["call-2", "Ship it"], ["call-1", "Ask Peter"]]);
+  });
+
+  it("names the call's cards the item shares a word with, and the call's job, in what it sends", () => {
+    const cards = [
+      { id: "r1", job: "call-1", title: "The pricing page shows three plans" },
+      { id: "r2", job: "call-1", title: "Invite emails" },
+      { id: "r3", job: "call-other", title: "Pricing for teams" },
+    ];
+    assert.deepEqual(cardsFor("Draft the pricing page", "call-1", cards).map((c) => c.id), ["r1"]);
+    const c = call("call-1", 0, [], ["Pricing goes out first"]);
+    assert.equal(
+      askText(c, "Draft the pricing page", cardsFor("Draft the pricing page", "call-1", cards)),
+      `From our call "Call call-1" (2026-11-27), I took this on: Draft the pricing page\n\n` +
+        `What the call decided:\n- Pricing goes out first\n\n` +
+        "Cards from the call it may be about: The pricing page shows three plans (`r1`)\n\n" +
+        "The call is the job call-1: its transcript and summary are among its files.",
+    );
+    assert.doesNotMatch(askText(call("call-2", 0, []), "Ask Peter"), /decided|Cards/);
   });
 });

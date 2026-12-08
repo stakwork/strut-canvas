@@ -235,3 +235,36 @@ export function useSummarize() {
   );
   return { busy, failed, run };
 }
+
+/** Which action item a hand-over is of: one key per call, person and item. */
+export const handKey = (job: string, who: string, item: string): string => `${job}\n${who}\n${item}`;
+
+/** Ask Jamie on a call's action item, the first half: the `hand-over` workflow, as the viewer, marks it started with
+ *  the conversation it goes to. The answer is that conversation (or the earlier one, when the viewer had already
+ *  handed it over) and whether someone had; null when it failed, and `failed` says why. `busy` holds the items on
+ *  their way. */
+export function useHandOver() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
+  const run = useCallback(
+    async (job: string, who: string, item: string, session: string): Promise<{ session?: string; already: boolean } | null> => {
+      const key = handKey(job, who, item);
+      setBusy((b) => new Set(b).add(key));
+      setFailed((f) => new Map([...f].filter(([k]) => k !== key)));
+      try {
+        const out = await runToEnd(client, "stadeum/canvas/hand-over", { job, who, item, session });
+        await qc.invalidateQueries({ queryKey: CALLS_KEY });
+        return { ...(typeof out["session"] === "string" ? { session: out["session"] } : {}), already: out["already"] === true };
+      } catch (e) {
+        setFailed((f) => new Map(f).set(key, `Not sent to Jamie: ${e instanceof Error ? e.message : String(e)}`));
+        return null;
+      } finally {
+        setBusy((b) => new Set([...b].filter((k) => k !== key)));
+      }
+    },
+    [client, qc],
+  );
+  return { busy, failed, run };
+}
