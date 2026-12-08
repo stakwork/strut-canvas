@@ -1,7 +1,8 @@
 // The Calls page: every recorded call, newest first, and beside the list the
 // one picked: its title, when and how long, who spoke, and its summary
 // (discussed, decided, action items, open questions), with the transcript one
-// click away. Under the list, the lingo: every word corrected in a transcript,
+// click away. Under the summary, one line on what the call's upkeep pass did:
+// cards merged into the card they repeat (each restorable) and jobs linked. Under the list, the lingo: every word corrected in a transcript,
 // with Remove. A call that stopped without a summary offers Summarize; one
 // still recording says so. On a narrow page the list and the call take turns.
 //
@@ -11,7 +12,7 @@
 // panel, and Jamie decides whether there is a job. An item handed over says
 // so, for everyone, and opens its chat for the one who sent it.
 import { useEffect, useMemo, useState } from "react";
-import { firstName, forYou, lengthOf, namesOf, sectionsOf, type Actions, type Recording } from "../lib/recordings";
+import { firstName, forYou, lengthOf, namesOf, sectionsOf, upkeepLine, type Actions, type Recording } from "../lib/recordings";
 import { handKey } from "../lib/call";
 import { Avatar } from "./Transcript";
 import { LingoList } from "./Lingo";
@@ -176,6 +177,11 @@ function Call({ call, summarizing, handing, onOpen, onBack }: { call: Recording;
           )}
           {s.open.length > 0 && <Points title="Open questions" points={s.open} />}
         </div>
+      )}
+      {upkeepLine(call.upkeep) && (
+        <p className="cp-note cp-upkeep" data-testid="upkeep">
+          {upkeepLine(call.upkeep)}
+        </p>
       )}
     </article>
   );

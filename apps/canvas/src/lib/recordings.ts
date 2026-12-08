@@ -45,6 +45,8 @@ export interface Recording {
   lines: number | null;
   people: Person[];
   summary: Summary | null;
+  /** What the call's upkeep pass did (upkeep.json): cards merged into the card they repeat, jobs put on features. */
+  upkeep: { merged: number; linked: number } | null;
 }
 
 const time = (v: unknown): number => {
@@ -104,7 +106,22 @@ export function toRecording(raw: unknown): Recording | null {
     lines: typeof r["lines"] === "number" ? r["lines"] : null,
     people,
     summary,
+    upkeep: upkeepOf(r["upkeep"]),
   };
+}
+
+function upkeepOf(v: unknown): { merged: number; linked: number } | null {
+  if (!v || typeof v !== "object") return null;
+  const u = v as Record<string, unknown>;
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.floor(x) : 0);
+  return { merged: n(u["merged"]), linked: n(u["linked"]) };
+}
+
+/** A call's upkeep pass in one line: "2 cards merged · 1 job linked"; "" when it did nothing or has not run. */
+export function upkeepLine(u: { merged: number; linked: number } | null): string {
+  if (!u || (!u.merged && !u.linked)) return "";
+  const parts = [u.merged ? `${u.merged} card${u.merged === 1 ? "" : "s"} merged` : "", u.linked ? `${u.linked} job${u.linked === 1 ? "" : "s"} linked` : ""].filter(Boolean);
+  return parts.join(" · ");
 }
 
 /** The step's answer as the page lists it: recorded calls only, newest first. */

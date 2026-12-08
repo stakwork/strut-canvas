@@ -2,6 +2,7 @@ import { z, defineStep } from "strut";
 import { initiativeNamed, live, normBuildsIn, normStatus as canvasStatus, reposOf } from "./_canvas.js";
 import { removeCard } from "./_remove.js";
 import { norm as canvasNorm } from "./_canvas.js";
+import { SIMILAR, scoreOf, similarity } from "./_similar.js";
 
 // ── a call's chunk lines and a card's back-link (inlined from the package's steps/_transcript.ts: a helper module cannot be published here) ──
 const NUMBERED = /^\s*(\d+)\s+\[(\d{1,2}):(\d{2})\]\s+([^:\n]{1,80}?):\s?(.*)$/;
@@ -690,8 +691,36 @@ export default defineStep({
       x.data.blocked !== undefined ? `- ${x.type} "${clip(String(x.label), 60)}" is ${x.data.blocked ? `now blocked${x.data.blocked_reason ? `: ${x.data.blocked_reason}` : ""}` : "no longer blocked"}` : "",
     ].filter(Boolean).join("\n"));
     const sk = skipped.map((s) => `- skipped ${s.what}: ${s.reason}`);
+
+    // NEAR MATCHES: each new card against the live cards of its type the initiative already had (read before the write).
+    // Nothing is refused: the caller decides, and `tidy` has a model look after every write.
+    const ini = newInit ? null : c.initiative;
+    const card = (x: any, text: unknown) => ({ ref_id: String(x.ref_id ?? ""), text: String(text ?? ""), by: (x.created_by_kind ?? null) as string | null });
+    const pools: Record<string, Array<{ ref_id: string; text: string; by: string | null }>> = {
+      UserStory: arr(ini?.stories).map((x: any) => card(x, x.text ?? x.name)),
+      Requirement: arr(ini?.stories).flatMap((x: any) => arr(x.requirements)).map((x: any) => card(x, x.text ?? x.name)),
+      Milestone: arr(ini?.milestones).map((x: any) => card(x, x.name)),
+      Feature: [...arr(ini?.milestones).flatMap((m: any) => arr(m.features)), ...arr(ini?.features)].map((x: any) => card(x, x.name)),
+    };
+    const LABEL: Record<string, string> = { UserStory: "story", Requirement: "requirement", Milestone: "milestone", Feature: "feature" };
+    const similar: Array<{ ref_id: string; text: string; like: { ref_id: string; text: string; by: string | null }; score: number }> = [];
+    const near: string[] = [];
+    for (const cmd of cmds) {
+      if (cmd.k !== "create" || !pools[cmd.type]) continue;
+      const ref = refs[cmd.ph];
+      const text = String(cmd.data.text ?? cmd.data.name ?? "");
+      let best: { x: { ref_id: string; text: string; by: string | null }; s: number } | null = null;
+      for (const x of pools[cmd.type]!) {
+        if (!x.ref_id || x.ref_id === ref || delAll.has(x.ref_id)) continue;
+        const s = similarity(text, x.text);
+        if (s >= SIMILAR && (!best || s > best.s)) best = { x, s };
+      }
+      if (!ref || !best) continue;
+      similar.push({ ref_id: ref, text, like: { ref_id: best.x.ref_id, text: best.x.text, by: best.x.by }, score: scoreOf(best.s) });
+      near.push(`${LABEL[cmd.type]} "${clip(text, 80)}" is close to "${clip(best.x.text, 80)}" (${best.x.ref_id}): if they are one, edit "${clip(best.x.text, 80)}" and delete "${clip(text, 80)}".`);
+    }
     const text = [
-      `canvas: ${summary || "nothing written"}.`, ...lines, ...statusLines, ...sk,
+      `canvas: ${summary || "nothing written"}.`, ...lines, ...statusLines, ...sk, ...near,
       touched.length ? `- touched (updated_at refreshed): ${touched.length} existing node(s)` : "",
       ...notes.filter((n) => /^Milestone sequence/.test(n)).map((n) => `NOTE ${n}`),
       ignoredStamps.length ? `WARNING ignored caller-provided stamp fields (code sets them): ${ignoredStamps.join(", ")}` : "",
@@ -703,6 +732,7 @@ export default defineStep({
       ignored_stamp_fields: ignoredStamps, notes,
       stamped: { by_kind: by, created_at: "ISO-8601 UTC ms from the step clock at write time", updated_at: sendUpdated ? "sent (send_updated_at: true)" : "not sent (system-owned)", first_stamp: firstStamp },
       stamp_log: stampLog, artifacts, text, summary, next,
+      ...(similar.length ? { similar } : {}),
     };
   },
 });

@@ -19,9 +19,37 @@ initiatives and brainstorms the decisions in them, with Jamie beside it.
 - **`implement`**: starts a Code Change job on a feature that has an
   architecture, and records the job on the feature so its card shows the
   build.
+- **`upkeep`**: the canvas keeps itself in step, in passes (stakwork/strut
+  `plans/synthesis.md` §4), never one run per card or per job turn: a call
+  can write hundreds of cards. A pass is over `{ call }` (that call's
+  cards — those citing its lines by `call_job`, and every tidied card made
+  while it ran, a minute either side — and the jobs started from it: by a
+  turn of its Jamie lines, or from a conversation one of its action items
+  was handed to), started by `summarize` once a recording stops and its
+  summary is kept, and not waited for: the summary never depends on it;
+  or over `{ since }` (the cards a model wrote, and the jobs whose newest
+  turn ENDED, since then: a job still running at one pass is the first
+  pass's after it ends), run every hour by the package's schedule with `since: "{{
+  last.startedAt || today }}"`, so each pass covers everything since the
+  previous successful one began and a failed pass is covered by the next.
+  Code finds candidates by the words two texts share
+  (`steps/_similar.ts`, `steps/upkeep-scope.ts`); one model call judges
+  every close pair of cards, one more every job and feature, reading the
+  **Canvas Upkeep** page; a pass with nothing close asks no model. Tidy
+  removes the newer card of a pair judged the same (Restore puts it back),
+  only when a model wrote it and nothing links to it but its parent; a
+  person's card is never touched, and brainstorms are not tidied. Link
+  puts a job on the features it built part of (`Feature.jobs`); nothing is
+  created from a job. A call's pass is kept beside its summary
+  (`upkeep.json`) and the Calls page says how many cards it merged and
+  jobs it linked. `write` also says, in its output's `similar` and a line
+  of its text, which new card is close to one already there: that is what
+  keeps duplicates down while a call is writing. The single-card and
+  single-job steps (`tidy-candidates`, `tidy-apply`, `link-candidates`,
+  `link-apply`) are what a pass runs for each.
 - **The pages** (`concepts/`): Canvas Planning (a job kind, under Job),
-  Brainstorm, Brainstorm Method, Brainstorm Framing, Call Canvas (the
-  scribe of a recorded call) and Call Summary under it. They are what the
+  Canvas Upkeep, Brainstorm, Brainstorm Method, Brainstorm Framing, Call
+  Canvas (the scribe of a recorded call) and Call Summary under it. They are what the
   job agent, Jamie and the summary's model read; change how they plan and
   write there, not in code.
 
@@ -37,6 +65,7 @@ Canvas job, which writes the cards). Beside it, in that job's files:
 | `call.json` | `transcript-append`, with each batch | who spoke (never Jamie), from when to when, how many lines |
 | `summary.json` | `call-summary`, the last step of `summarize` | title, discussed, decided, action items by person, open questions |
 | `started.json` | `call-started`, the step of `hand-over` | the action items handed to Jamie: whose, what, the conversation, who sent it and when |
+| `upkeep.json` | `call-upkeep`, the last step of the call's `upkeep` pass | the cards merged into the card they repeat and the jobs put on features, added to with each pass |
 
 - **`summarize`** (`workflows/summarize.yaml`): one model call over the
   transcript. It starts by itself when a recording stops (the first

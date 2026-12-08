@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { askText, cardsFor, firstName, forYou, lengthOf, namesOf, sectionsOf, toRecording, toRecordings, unsettled } from "./recordings";
+import { askText, cardsFor, firstName, forYou, lengthOf, namesOf, sectionsOf, toRecording, toRecordings, unsettled, upkeepLine } from "./recordings";
 
 const T = Date.parse("2026-11-27T15:02:00Z");
 const iso = (min: number) => new Date(T + min * 60_000).toISOString();
@@ -24,6 +24,15 @@ describe("a recorded call, as the Calls page lists it", () => {
     assert.equal(c.endedAt, T + 12 * 60_000);
     assert.deepEqual(c.people, [{ name: "Ada Park", identity: "box_ada" }, { name: "Ben Ortiz" }]);
     assert.deepEqual(c.summary, { title: "Checklist first", discussed: ["A"], decided: [], actions: [{ who: "Ben", items: ["Emails"] }], open: ["Pricing?"] });
+  });
+
+  it("says in one line what the call's upkeep pass did, and nothing when it did nothing", () => {
+    const c = toRecording({ job: "call-u1", busy: false, upkeep: { merged: 3, linked: 1, at: iso(1) } })!;
+    assert.deepEqual(c.upkeep, { merged: 3, linked: 1 });
+    assert.equal(upkeepLine(c.upkeep), "3 cards merged · 1 job linked");
+    assert.equal(upkeepLine({ merged: 1, linked: 0 }), "1 card merged");
+    assert.equal(upkeepLine({ merged: 0, linked: 0 }), "");
+    assert.equal(toRecording({ job: "call-u2", busy: false })!.upkeep, null);
   });
 
   it("reads a call recorded before its facts were kept: over unless a scribe turn runs, timed by its job", () => {

@@ -187,6 +187,7 @@ steps:
       brainstorms: "{{ read_out?.brainstorms }}"
       written: "{{ bs_result?.written || write?.written }}"
       skipped: "{{ write?.skipped }}"
+      similar: "{{ write?.similar }}"
       touched: "{{ write?.touched }}"
       next: "{{ write?.next }}"
       summary: "{{ write?.summary }}"
