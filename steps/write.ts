@@ -69,7 +69,7 @@ const FLAGS = ["status", "blocked", "blocked_reason"];
 const EDITABLE: Record<string, string[]> = {
   Initiative: ["name", "description", ...FLAGS],
   Brief: ["text", "name"], UserStory: ["text", "name"], Requirement: ["text", "name"],
-  Milestone: ["name", "description", "sequence", ...FLAGS], Feature: ["name", "description", ...FLAGS], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
+  Milestone: ["name", "description", "sequence", ...FLAGS], Feature: ["name", "description", "sequence", ...FLAGS], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
 };
 /** A status as the canvas writes it (planned, active, done, dropped). BLOCKED is the `blocked` flag, never a status. */
 function normStatus(_type: string, raw: any): string {
@@ -441,7 +441,7 @@ export default defineStep({
         if (STAMP_KEY.test(k0)) throw new Error(`canvas: "${k0}" is a stamp field; created_at, updated_at, created_by and created_by_kind are set by code/system only. Nothing was written.`);
         const k = n.type === "Architecture" ? (FIELD_ALIAS[k0] ?? k0) : n.type === "Brief" && k0 === "title" ? "name" : isFlag ? k0.toLowerCase() : k0;
         if (!allowed.includes(k)) throw new Error(`canvas: field "${k0}" cannot be edited on ${n.type} (allowed: ${allowed.join(", ")}). Requirement status is a person's act (accept/drop). Nothing was written.`);
-        if (k === "sequence" && !Number.isFinite(Number(e.value))) throw new Error(`canvas: sequence must be a number, got "${e.value}". Nothing was written.`);
+        if (k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(Number(e.value)))) throw new Error(`canvas: sequence must be a number, got "${e.value}". Nothing was written.`);
         (byRef[ref] ??= {})[k] = k === "status" ? normStatus(n.type, e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
       }
       for (const [ref, fields] of Object.entries(byRef)) {

@@ -64,3 +64,12 @@ test("a road on the home map ends at its card's edge, not under it", () => {
     assert.ok(spot, `road end ${JSON.stringify(r.b)} is on a card's edge`);
   }
 });
+
+test("features: sequence first, then started/done before pending", () => {
+  const f = (id: string, status: string, extra: Record<string, unknown> = {}): RawNode => ({ ref_id: id, name: id, properties: { status, ...extra } });
+  const p = buildPlan(
+    { goal: [goal("g", "G", "ACTIVE", T0)], group: [{ ref_id: "ms", name: "MS", properties: { status: "active" } }], work: [f("a-pending", "planned"), f("b-done", "done"), f("c-prog", "active"), f("d-seq2", "planned", { sequence: 2 }), f("e-seq1", "planned", { sequence: 1 })] },
+    [{ source: "g", target: "ms", edge_type: "HAS_MILESTONE" }, ...["a-pending", "b-done", "c-prog", "d-seq2", "e-seq1"].map((t) => ({ source: "ms", target: t, edge_type: "HAS_FEATURE" }))],
+  );
+  assert.deepEqual(p.kids["ms"], ["e-seq1", "d-seq2", "b-done", "c-prog", "a-pending"]);
+});

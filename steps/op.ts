@@ -40,13 +40,15 @@ const EDITABLE: Record<string, string[]> = {
   [STORY]: ["text", "name"],
   [REQUIREMENT]: ["text", "name"],
   [MILESTONE]: ["name", "sequence", "status", "description", "due_date"],
-  [FEATURE]: ["name", "status", "description"],
+  [FEATURE]: ["name", "status", "description", "sequence"],
   [ARCHITECTURE]: ["name", "description", "diagram", "builds_in", "repos"],
   [QUESTION]: ["text", "name"],
   [OPTION]: ["text", "name"],
 };
 /** Fields a person may empty; the rest need a value. */
 const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos"]);
+// A feature's sequence is optional (unset by default), so a person may clear it; a milestone's is required.
+const clearable = (type: string, field: string) => CLEARABLE.has(field) || (type === FEATURE && field === "sequence");
 const TEXT_NAMED = new Set([STORY, REQUIREMENT, QUESTION, OPTION]);
 const ADD: Record<string, { edge: string; type: string; parent: string }> = {
   brief: { edge: HAS_BRIEF, type: BRIEF, parent: INITIATIVE },
@@ -164,7 +166,7 @@ export default defineStep({
         const field = need(cfg.field, "field");
         if (!allowed.includes(field)) throw new Error(`${WHO}: ${field} is not editable on a ${n.node_type} (${allowed.join(", ")})`);
         if (field === "status") return setStatus(n.ref_id, need(cfg.value, "value"));
-        const raw = CLEARABLE.has(field) ? String(cfg.value ?? "").trim() : need(cfg.value, "value");
+        const raw = clearable(n.node_type, field) ? String(cfg.value ?? "").trim() : need(cfg.value, "value");
         if ((field === "target_date" || field === "due_date") && raw && (!/^\d{4}-\d{2}-\d{2}/.test(raw) || Number.isNaN(Date.parse(raw)))) {
           throw new Error(`${WHO}: ${field} is a date (YYYY-MM-DD), not "${raw}". Nothing was written.`);
         }

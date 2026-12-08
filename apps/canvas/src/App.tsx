@@ -41,7 +41,7 @@ import type { Hit } from "./lib/search";
 import { useCall, useCalls, useSummarize } from "./lib/call";
 import { citedBy, type CallRef } from "./lib/transcript";
 import type { Topic } from "./lib/topics";
-import { CallLinksContext, ChannelTap, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
+import { CallLinksContext, ChannelTap, FromCall, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
 import { CallsPage } from "./components/Calls";
 
 const STATE_WORD: Record<State, string> = { idle: "Not started", prog: "In progress", done: "Done", block: "Blocked" };
@@ -754,6 +754,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
   };
   /** Go to any card: open the board it is on, then bring it to the middle. */
   const pending = useRef<string | null>(null);
+  /** Where a person came from when a link took them to another card: Back returns there. */
+  const [trail, setTrail] = useState<string[]>([]);
+  const nav = (id: string) => {
+    const here = picked ?? goal;
+    if (here && here !== id) setTrail((t) => [...t.slice(-19), here]);
+    goTo(id);
+  };
+  const goBack = () => {
+    const t = trail;
+    const to = t[t.length - 1];
+    if (!to) return;
+    setTrail(t.slice(0, -1));
+    goTo(to);
+  };
   const goTo = (id: string) => {
     if (!plan) return;
     // A question opens on its initiative's brainstorm tree, opened, with the questions above it.
@@ -1048,6 +1062,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
               askJamie(text);
             }}
             onSizes={(s) => setSizes((was) => ({ ...was, ...s }))}
+            onGo={nav}
           />
         ) : plan && layout && (
           <>
@@ -1408,6 +1423,26 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
       {pickedCard && plan && !pickedCard.pencil && (
         <div className="sb-detail">
           <span className="sb-meta">{metaOf(plan, pickedCard)}</span>
+          {(trail.length > 0 || plan.parent[pickedCard.id]) && (
+            <span className="sb-row-btns cv-nav">
+              {trail.length > 0 && (
+                <button type="button" className="sb-btn sb-small" onClick={goBack}>
+                  ← Back{plan.cards[trail[trail.length - 1]!] ? ` to ${plan.cards[trail[trail.length - 1]!]!.title}` : b?.asks[trail[trail.length - 1]!] ? " to the question" : ""}
+                </button>
+              )}
+              {goalOf(plan, pickedCard.id) && goalOf(plan, pickedCard.id) !== pickedCard.id && (
+                <button type="button" className="sb-btn sb-small" onClick={() => nav(goalOf(plan, pickedCard.id)!)}>
+                  ↑ Initiative: {plan.cards[goalOf(plan, pickedCard.id)!]!.title}
+                </button>
+              )}
+              {plan.parent[pickedCard.id] && plan.parent[pickedCard.id] !== goalOf(plan, pickedCard.id) && plan.cards[plan.parent[pickedCard.id]!] && (
+                <button type="button" className="sb-btn sb-small" onClick={() => nav(plan.parent[pickedCard.id]!)}>
+                  ↑ {plan.cards[plan.parent[pickedCard.id]!]!.title}
+                </button>
+              )}
+            </span>
+          )}
+          <FromCall id={pickedCard.id} />
           {pickedCard.pencilEdit && (
             <div className="sb-pencil-box">
               <p>{pickedCard.pencilEdit.title}</p>
@@ -1452,13 +1487,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
                 {plan.kids[pickedCard.id]!.map((k) => (
                   <li key={k}>
                     <i className={`sb-dot sb-s-${plan.cards[k]!.state}`} title={STATE_WORD[plan.cards[k]!.state]} />
-                    {layout?.spots[k] ? (
-                      <button type="button" className="sb-link" onClick={() => show(k)}>
-                        {plan.cards[k]!.title}
-                      </button>
-                    ) : (
-                      <span>{plan.cards[k]!.title}</span>
-                    )}
+                    <button type="button" className="sb-link" onClick={() => (layout?.spots[k] ? show(k) : nav(k))}>
+                      {plan.cards[k]!.title}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -1486,7 +1517,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics }: Board
             <>
               <span className="sb-meta">Questions about it</span>
               {b.byCard[pickedCard.id]!.map((q) => (
-                <button key={q} type="button" className="sb-link" onClick={() => goTo(q)}>
+                <button key={q} type="button" className="sb-link" onClick={() => nav(q)}>
                   {b.asks[q]!.open ? "" : "✓ "}
                   {b.asks[q]!.text}
                 </button>

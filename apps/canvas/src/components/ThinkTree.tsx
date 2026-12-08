@@ -6,7 +6,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 type Sty = { n: TNode; style: CSSProperties };
 import type { Brainstorms } from "../lib/brainstorm";
-import type { Plan } from "../lib/plan";
+import { goalOf, type Plan } from "../lib/plan";
 import type { ThinkLayout, TNode } from "../lib/thinktree";
 import { Editable, type Act } from "./Details";
 import { Byline } from "./Byline";
@@ -27,6 +27,8 @@ interface Props {
   onToggleFold: (id: string) => void;
   onAsk: (id: string, text: string) => void;
   onSizes: (sizes: Record<string, number>) => void;
+  /** Go to a card (or question) on the canvas, remembering where we were. */
+  onGo?: (id: string) => void;
 }
 
 /** An elbow from the right of one node to the left of another: siblings share one trunk, as in an outline. */
@@ -135,7 +137,7 @@ function PlanNode({ n, style, plan, t, folded, onToggleFold }: Props & Sty) {
 const under = (options: number, subs: number) =>
   [options ? `${options} option${options === 1 ? "" : "s"}` : "", subs ? `${subs} question${subs === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ");
 
-function AskNode({ n, style, b, picked, expanded, act, onToggleAsk, onAsk }: Props & Sty) {
+function AskNode({ n, style, b, plan, picked, expanded, act, onToggleAsk, onAsk, onGo }: Props & Sty) {
   const q = b.asks[n.id]!;
   const open = expanded.has(n.id);
   const [adding, setAdding] = useState(false);
@@ -170,6 +172,18 @@ function AskNode({ n, style, b, picked, expanded, act, onToggleAsk, onAsk }: Pro
         </span>
       </button>
       <FromCall id={n.id} />
+      {q.root && q.about && plan.cards[q.about] && onGo && (
+        <span className="cv-from">
+          <button type="button" className="cv-from-btn" title="Go to the card this question is about" onClick={(e) => (e.stopPropagation(), onGo(q.about!))}>
+            About: {plan.cards[q.about]!.title} ›
+          </button>
+          {goalOf(plan, q.about) && goalOf(plan, q.about) !== q.about && (
+            <button type="button" className="cv-from-btn" onClick={(e) => (e.stopPropagation(), onGo(goalOf(plan, q.about!)!))}>
+              Initiative: {plan.cards[goalOf(plan, q.about)!]!.title} ›
+            </button>
+          )}
+        </span>
+      )}
       {editing && <Editable hand={q.hand} long className="sb-edit-title" label="Question" value={q.text} placeholder="Untitled question" onSave={(text) => (setEditing(false), text && text !== q.text && void act({ op: "edit", ref_id: q.id, field: "text", value: text }, "Saving the question"))} />}
       {open && (
         <div className="bt-tools">

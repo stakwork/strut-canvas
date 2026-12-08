@@ -162,7 +162,23 @@ export function buildPlan(nodes: Record<Role, RawNode[]>, edges: RawEdge[], role
     parent[b.id] = a.id;
     (kids[a.id] ??= []).push(b.id);
   }
-  for (const id of Object.keys(kids)) kids[id]!.sort(orderOf(cards));
+  for (const id of Object.keys(kids)) {
+    // Features (work): an explicit `sequence` first and winning; the rest by status, started or done before pending.
+    // Array.sort is stable, so equal ones keep the existing (title) order.
+    const base = orderOf(cards);
+    kids[id]!.sort((x, y) => {
+      const a = cards[x]!, b = cards[y]!;
+      if (a.role !== "work" || b.role !== "work") return base(x, y);
+      const sa = typeof a.props["sequence"] === "number", sb = typeof b.props["sequence"] === "number";
+      if (sa !== sb) return sa ? -1 : 1;
+      if (sa && sb && a.seq !== b.seq) return a.seq - b.seq;
+      if (!sa) {
+        const pa = stateOf(a.status) === "idle" ? 1 : 0, pb = stateOf(b.status) === "idle" ? 1 : 0;
+        if (pa !== pb) return pa - pb;
+      }
+      return base(x, y);
+    });
+  }
   return { cards, kids, parent, goals: goalsOf(cards, kids) };
 }
 
