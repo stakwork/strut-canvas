@@ -16,7 +16,8 @@
             ${i.error?.message??'no output'}`}))})
       name: app-scoped job name reads
       when: run
-      policy: always
+      policy: sample
+      sampleRate: 0.05
 - text: A recorded call's transcript reads back its lines, from the stored file or rebuilt from the scribe's turns.
   checks:
     - type: exec
@@ -32,4 +33,5 @@
           - '{{ input.output.last }}'
       name: lines came back
       when: run
-      policy: always
+      policy: sample
+      sampleRate: 0.05

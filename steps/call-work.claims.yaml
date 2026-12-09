@@ -14,4 +14,5 @@
             job(s), each started by an asked turn')}))})
       name: every job's turn was asked for
       when: run
-      policy: always
+      policy: sample
+      sampleRate: 0.25

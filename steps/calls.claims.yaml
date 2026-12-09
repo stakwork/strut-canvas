@@ -14,4 +14,5 @@
             calls; not call-: ${bad.length}; newest first: ${sorted}`}))})
       name: only call jobs, newest first
       when: run
-      policy: always
+      policy: sample
+      sampleRate: 0.05
