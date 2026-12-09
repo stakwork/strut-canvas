@@ -13,4 +13,5 @@
             '+o.updates.length+' update(s) of '+o.job):('refused: '+((i.error&&i.error.message)||'no output'))}))})
       name: updates or a refusal
       when: run
-      policy: always
+      policy: sample
+      sampleRate: 0.25
