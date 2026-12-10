@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardsOn, chosenOn, shownAs, whyPlace } from "./follow.ts";
+import { cardsOn, chosenOn, shouldFollow, shownAs, whyPlace } from "./follow.ts";
 import type { Why } from "./why.ts";
 import type { Plan } from "./plan.ts";
 import type { Brainstorms } from "./brainstorm.ts";
@@ -47,4 +47,15 @@ test("a brief, story or requirement a call writes is shown on its initiative's W
   assert.deepEqual(whyPlace("s", why), { goal: "g", story: "s", requirement: null });
   assert.deepEqual(whyPlace("br", why), { goal: "g", story: null, requirement: null });
   assert.equal(whyPlace("f", why), null);
+});
+
+test("autopilot follows new targets when on, ignores them when off, and catches up when turned back on", () => {
+  assert.equal(shouldFollow(true, null, 0), false);
+  assert.equal(shouldFollow(true, { id: "f", n: 1 }, 0), true);
+  assert.equal(shouldFollow(true, { id: "f", n: 1 }, 1), false);
+  // Human took over: Jamie writes offscreen (n advances to 2), view must not move.
+  assert.equal(shouldFollow(false, { id: "g", n: 2 }, 1), false);
+  // Human re-enables Autopilot: catches up to the newest target, but not if nothing changed.
+  assert.equal(shouldFollow(true, { id: "g", n: 2 }, 1), true);
+  assert.equal(shouldFollow(true, { id: "g", n: 2 }, 2), false);
 });

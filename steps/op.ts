@@ -156,7 +156,9 @@ export default defineStep({
         const n = await get(need(cfg.ref_id, "ref_id"));
         if (n.node_type !== REQUIREMENT) throw new Error(`${WHO}: ${cfg.op} is for a requirement, not a ${n.node_type}`);
         const status = cfg.op === "accept" ? "accepted" : cfg.op === "drop" ? "dropped" : "proposed";
-        await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: { status } }, WHO);
+        // A keep or drop sent from the Requirements card carried who and their line (the prd step): a change here replaces it.
+        const fromCard = ["status_by", "status_at", "status_run", "status_quote"].filter((k) => n.properties[k] !== undefined && n.properties[k] !== null);
+        await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: { status }, ...(fromCard.length ? { properties_to_be_deleted: fromCard } : {}) }, WHO);
         return { op: cfg.op, ref_id: n.ref_id, status, text: `Requirement "${label(n.properties)}" is ${status}.` };
       }
       case "edit": {

@@ -36,7 +36,7 @@ import { BuildPanel } from "./components/Build";
 import { Palette } from "./components/Palette";
 import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
-import { shownAs, whyPlace } from "./lib/follow";
+import { shouldFollow, shownAs, whyPlace } from "./lib/follow";
 import type { Hit } from "./lib/search";
 import { useCall, useCalls, useHandOver, useSummarize } from "./lib/call";
 import { askText, cardsFor, type Recording } from "./lib/recordings";
@@ -137,6 +137,12 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
   }, [input]);
   /** The person used the toggle (or the small window): the first initiative no longer switches the view. */
   const [toggled, setToggled] = useState(false);
+  /** In a presented call (`present=<job>`), Autopilot lets Jamie steer the Planning view to new updates;
+   *  defaults on, and turns off automatically as soon as a person pans or navigates the view. */
+  const [autopilot, setAutopilot] = useState(true);
+  useEffect(() => {
+    if (present) setAutopilot(true);
+  }, [present]);
   const switched = useRef(false);
   const [following, setFollowing] = useState(linkLine === null);
   const [focus, setFocus] = useState<Focus | null>(linkLine !== null ? { n: linkLine, k: 1 } : null);
@@ -194,6 +200,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     setFocus((f) => ({ n, k: (f?.k ?? 0) + 1 }));
   };
   const openCardId = (id: string) => {
+    if (present) setAutopilot(false);
     setView("plan", true);
     setJump((j) => ({ id, n: (j?.n ?? 0) + 1 }));
   };
@@ -202,11 +209,11 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
   const actOp = useOps();
   const deleteTopic = (t: Topic) => void actOp({ op: "remove", ref_id: t.id }, `Removing "${t.title}"`);
   const onFresh = (ids: string[], goals: string[]) => {
-    // The call's first initiative: the planning view, zoomed to it — unless the person chose a view themselves.
+    // The call's first initiative: the planning view, zoomed to it — unless the person chose a view themselves or turned Autopilot off.
     const recording = !!call && !feed.done && (!!present || feed.live || feed.from === "stored");
     if (goals.length && recording && !switched.current) {
       switched.current = true;
-      if (!toggled && shownView === "transcript") {
+      if (autopilot && !toggled && shownView === "transcript") {
         setViewRaw("plan");
         setJump((j) => ({ id: goals[0]!, n: (j?.n ?? 0) + 1 }));
         return;
@@ -262,6 +269,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
         calls: callsOpen,
         call,
         present,
+        autopilot,
         toggled,
         autoSwitched: switched.current,
         following,
@@ -295,7 +303,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     <CallLinksContext.Provider value={links}>
       <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
         <div className={`cv-layer ${shownView === "plan" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "plan"}>
-          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} handoff={handoff} />
+          <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} handoff={handoff} autopilot={autopilot} onAutopilot={setAutopilot} />
         </div>
         {call && (
           <div className={`cv-layer ${shownView === "transcript" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "transcript"}>
@@ -354,9 +362,12 @@ export interface BoardProps {
   onTopics: (topics: Topic[]) => void;
   /** A chat for the Jamie panel to open, and a turn to send there (Ask Jamie on a call's action item); `n` moves on each time. */
   handoff: { session: string; text?: string; n: number } | null;
+  /** In a presented call, whether Jamie automatically steers the Planning view to new updates. */
+  autopilot: boolean;
+  onAutopilot: (on: boolean) => void;
 }
 
-function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff }: BoardProps) {
+function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff, autopilot, onAutopilot }: BoardProps) {
   // One graph change feed for every read (lib/feed.ts): a page has only so many connections to the server.
   const revs = useCanvasFeed();
   const { data, error, isLoading } = usePlan(revs.plan);
@@ -382,8 +393,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const act = useOps();
   const decide = useDecide();
   const toolInput = useToolInput<Record<string, string>>();
-  // Presented (`present: <job>`): what Jamie shows a call. It follows that job's writes (lib/present.ts).
+  // Presented (`present: <job>`): what Jamie shows a call. It follows that job's writes (lib/present.ts) while Autopilot is on.
   const present = typeof toolInput?.["present"] === "string" && toolInput["present"] ? toolInput["present"] : null;
+  /** Human took over navigation or panning: turn Autopilot off so Jamie never moves the view until re-enabled. */
+  const takeControl = useCallback(() => {
+    if (present) onAutopilot(false);
+  }, [present, onAutopilot]);
   const host = useHost();
   // The canvas always opens on the home map (the Board's rule): where the viewer was is not restored.
   // Earlier versions kept it in app state ("board", "camera"); an open clears those keys.
@@ -506,7 +521,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // A panel docked on the left (the Why sheet, or Jamie) covers that much of the desk; a picked card's details,
   // docked on the right, this much. The camera keeps what it frames clear of both.
   const inset = sheet || chat ? 444 : 0;
-  const right = !present && plan && picked && plan.cards[picked] ? 344 : 0;
+  const right = plan && picked && plan.cards[picked] ? 344 : 0;
 
   const fit = useCallback(
     (fly = false) => {
@@ -525,14 +540,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     },
     [layout, goal, apply, inset, right, think, tree],
   );
-  // A new board, or more of it shown: frame it. Brainstorms arriving on the shelf do not move the camera.
+  // A new board, or more of it shown: frame it. New cards landing offscreen (e.g. from Jamie while Autopilot is off) do not move the camera.
   const framed = useRef("");
+  const hasPlan = !!(plan && Object.keys(plan.cards).length);
   useLayoutEffect(() => {
-    const key = `${goal ?? HOME}/${shown.length}/${plan ? Object.keys(plan.cards).length : 0}/${inset}/${think}/${think && !!tree}`;
+    const key = `${goal ?? HOME}/${everything}/${hasPlan}/${inset}/${think}/${think && !!tree}`;
     if (framed.current === key) return;
     framed.current = key;
     fit();
-  }, [fit, goal, shown.length, plan, think, tree]);
+  }, [fit, goal, everything, hasPlan, inset, think, tree]);
 
   /** Bring a box of the world into view, moving the camera as little as it can; it never zooms out below 0.5. */
   const reveal = useCallback(
@@ -591,6 +607,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     revealAsk.current = id;
   };
   const toggleAsk = (id: string) => {
+    takeControl();
     setPicked(id);
     setExpanded((e) => {
       const n = new Set(e);
@@ -610,11 +627,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       const r = desk.current ? sizeOf(desk.current) : null;
       if (!s || !r) return;
       const z = Math.max(cam.current.z, 0.75);
-      const clear = present ? 0 : 344;
+      const clear = 344;
       cam.current = { z, x: inset + (r.width - inset - clear) / 2 - (s.x + 120) * z, y: r.height / 2 - (s.y + 50) * z };
       apply(true);
     },
-    [layout, apply, inset, present],
+    [layout, apply, inset],
   );
   /** Where a card sits on the map, as a box of the world. */
   const spotBox = (id: string) => {
@@ -656,11 +673,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const onWheel = (e: WheelEvent) => {
       if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble")) return;
       e.preventDefault();
+      takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     };
     d.addEventListener("wheel", onWheel, { passive: false });
     return () => d.removeEventListener("wheel", onWheel);
-  }, [zoomAt]);
+  }, [zoomAt, takeControl]);
 
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
@@ -670,6 +688,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
       if (!g.moved && Math.hypot(ev.clientX - g.x, ev.clientY - g.y) < 4) return;
+      if (!g.moved) takeControl();
       g.moved = true;
       d.classList.add("sb-drag");
       cam.current = { ...cam.current, x: g.cx + ev.clientX - g.x, y: g.cy + ev.clientY - g.y };
@@ -705,6 +724,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const t = e.target as HTMLElement;
     if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar")) return;
     e.preventDefault();
+    takeControl();
     const r = e.currentTarget.getBoundingClientRect();
     const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
     setMenu(null);
@@ -719,6 +739,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [ctx]);
   /** Add a card by hand under `under` (or an initiative, under nothing), and pick it so it can be named. */
   const addCard = async (role: Role, under?: Card) => {
+    takeControl();
     setCtx(null);
     const out = await act(addRequest(PLAN, role, `New ${ROLE_WORD[role].toLowerCase()}`, under), `Adding a ${ROLE_WORD[role].toLowerCase()}`);
     const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
@@ -729,12 +750,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   /** Put a sticky note on a card: the viewer's own open question about it, picked so it can be written. */
   const addNote = async (about: Card) => {
+    takeControl();
     setCtx(null);
     const out = await act({ op: "add_question", about: about.id, text: "New note" }, "Adding a sticky note");
     const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
-    if (id) setPicked(id);
+    if (id) {
+      setPicked(id);
+      if (think) {
+        setExpanded((e) => new Set(e).add(id));
+        revealAsk.current = id;
+      }
+    }
   };
   const deleteCard = (c: Card) => {
+    takeControl();
     setCtx(null);
     setPicked(null);
     void act({ op: "remove", ref_id: c.id }, `Removing ${ROLE_WORD[c.role].toLowerCase()} "${c.title}"`);
@@ -744,6 +773,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const nextAt = useRef(-1);
   const goNext = () => {
     if (!plan) return;
+    takeControl();
     const list = goal ? openHere : plan.goals.filter((g) => openAsks[g]);
     if (!list.length) return;
     nextAt.current = (nextAt.current + 1) % list.length;
@@ -754,6 +784,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     else open(id);
   };
   const askJamie = (text: string) => {
+    takeControl();
     setCtx(null);
     setSheet(false);
     setChat(true);
@@ -761,6 +792,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   /** A job opened from Working now: its card, in the conversation that started it, in the docked chat — as the Jamie app opens one. */
   const openJob = (job: string) => {
+    takeControl();
     setMenu(null);
     setSheet(false);
     setChat(true);
@@ -784,6 +816,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   /** Where a person came from when a link took them to another card: Back returns there. */
   const [trail, setTrail] = useState<string[]>([]);
   const nav = (id: string) => {
+    takeControl();
     const here = picked ?? goal;
     if (here && here !== id) setTrail((t) => [...t.slice(-19), here]);
     goTo(id);
@@ -792,6 +825,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const t = trail;
     const to = t[t.length - 1];
     if (!to) return;
+    takeControl();
     setTrail(t.slice(0, -1));
     goTo(to);
   };
@@ -828,6 +862,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     }
   }, [layout]);
   const pick = (h: Hit) => {
+    takeControl();
     setPalette(false);
     if (h.kind === "story" || h.kind === "requirement") {
       if (h.card) {
@@ -842,12 +877,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     goTo(h.id);
   };
   const presenter = usePresenter(present, base, b, why);
+  const followedTarget = useRef(0);
   useEffect(() => {
     const t = presenter.target;
-    if (!t) return;
+    if (!shouldFollow(autopilot, t, followedTarget.current)) return;
+    followedTarget.current = t!.n;
     // A brief, story or requirement shows on its initiative's Why sheet, its story opened; anything else on the map
     // or the brainstorm tree.
-    const w = why ? whyPlace(t.id, why) : null;
+    const w = why ? whyPlace(t!.id, why) : null;
     if (w) {
       if (w.goal !== goal) open(w.goal);
       setMode("map");
@@ -856,10 +893,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       return;
     }
     setSheet(false);
-    goTo(t.id);
+    goTo(t!.id);
     // Every question the job just wrote is shown open: the call sees the options people named.
-    if (b?.asks[t.id]) setExpanded((e) => new Set([...e, ...[...presenter.fresh].filter((id) => b.asks[id])]));
-  }, [presenter.target]);
+    if (b?.asks[t!.id]) setExpanded((e) => new Set([...e, ...[...presenter.fresh].filter((id) => b.asks[id])]));
+  }, [presenter.target, autopilot]);
 
   /** Go to a card from the transcript: a story or requirement on its initiative's Why sheet, an option on its
    *  question, anything else where goTo takes it. */
@@ -907,20 +944,23 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     onTopics(Object.values(plan.cards).filter((c) => !c.pencil && c.title.trim()).map((c) => ({ id: c.id, title: c.title, role: c.role })));
   }, [topicsKey]);
 
-  // A deep link opens where it points: `at` (or ref / node / canvas) is a card, `roadmap` an initiative;
+  // A deep link opens where it points: `at` (or focus / ref / node / canvas) is a card, `roadmap` an initiative;
   // `view: brainstorm` opens that initiative's brainstorm tree, and `ask` a question on it, opened.
-  const linked = useRef(false);
+  // Tracks the last navigated target so a new deep link sent into an already-open side panel focuses the new card.
+  const linked = useRef<string | null>(null);
   useEffect(() => {
-    const ref = toolInput?.["ask"] ?? toolInput?.["at"] ?? toolInput?.["ref"] ?? toolInput?.["node"] ?? toolInput?.["canvas"] ?? toolInput?.["roadmap"];
-    if (!ref || linked.current || !plan) return;
+    const ref = toolInput?.["ask"] ?? toolInput?.["at"] ?? toolInput?.["focus"] ?? toolInput?.["ref"] ?? toolInput?.["node"] ?? toolInput?.["canvas"] ?? toolInput?.["roadmap"];
+    const view = toolInput?.["view"] ?? "";
+    const key = ref ? `${ref}|${view}` : null;
+    if (!ref || !key || linked.current === key || !plan) return;
     const byName = Object.values(plan.cards).find((c) => c.role === "goal" && c.title.toLowerCase() === String(ref).toLowerCase());
-    // A link to a brainstorm waits for the brainstorms to be read.
-    if (!plan.cards[ref] && !byName && !b) return;
-    if (toolInput?.["view"] === "brainstorm" && !b) return;
-    linked.current = true;
-    goTo(plan.cards[ref] ? ref : (byName?.id ?? ref));
-    if (toolInput?.["view"] === "brainstorm") setMode("think");
-  }, [toolInput, plan, b]);
+    // A link to a brainstorm or Why card (brief, story, requirement) waits for those reads to land.
+    if (!plan.cards[ref] && !byName && (!b || !why)) return;
+    if (view === "brainstorm" && !b) return;
+    linked.current = key;
+    jumpTo(plan.cards[ref] ? ref : (byName?.id ?? ref));
+    if (view === "brainstorm") setMode("think");
+  }, [toolInput, plan, b, why]);
 
   // New cards a job (or anyone else) wrote: a toast says so, with a way to go there. The first read is what was already there.
   // A burst of writes (a job writing a whole plan) is one toast that counts up, not one per read.
@@ -931,7 +971,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const ids = [...Object.keys(base.cards), ...Object.values(b.asks).filter((q) => q.root && q.about).map((q) => q.id)];
     const was = seen.current;
     seen.current = new Set(ids);
-    if (!was || present) return;
+    if (!was || (present && autopilot)) return;
     const fresh = ids.filter((id) => !was.has(id) && id !== picked);
     const fresh2 = fresh.filter((id) => (base.cards[id]?.by ?? b.asks[id]?.by) !== "person");
     if (!fresh2.length) return;
@@ -946,7 +986,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       id: "new-cards",
       duration: 15_000,
       description: theirs.slice(0, 3).map(name).filter(Boolean).join(" · "),
-      action: { label: "Show me", onClick: () => goTo(first) },
+      action: { label: "Show me", onClick: () => (takeControl(), goTo(first)) },
     });
   }, [base, b]);
 
@@ -955,6 +995,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       if (!active) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        takeControl();
         setPalette((o) => !o);
         return;
       }
@@ -964,7 +1005,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       if (palette) setPalette(false);
       else if (menu) setMenu(null);
       else if (picked) setPicked(null);
-      else if (goal) open(HOME);
+      else if (goal) {
+        takeControl();
+        open(HOME);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -974,6 +1018,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     (window as unknown as { __boardDebug?: unknown }).__boardDebug = () => ({
       board: boardKey,
       mode,
+      autopilot,
       camera: cam.current,
       cards: layout ? Object.keys(layout.spots).length : 0,
       roads: layout?.roads.length ?? 0,
@@ -1012,6 +1057,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const dimmed = tracing && (serving !== null || !!trace.story);
   const storyCount = goal && why ? (why.byGoal[goal]?.length ?? 0) : 0;
   const toggleWhy = () => {
+    takeControl();
     setChat(false);
     setMenu(null);
     setPicked(sheet ? null : goal);
@@ -1064,7 +1110,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         e.currentTarget.scrollLeft = 0;
       }}
     >
-      {present && <div className="sb-present-line">{presenter.line ?? "Taking notes"}</div>}
+      {present && chat && <div className="sb-present-line" style={{ left: `calc(50% + ${inset / 2}px)` }}>{presenter.line ?? "Taking notes"}</div>}
       <div className={`sb-world${dimmed ? " sb-trace" : ""}`} ref={world} onTransitionEnd={drawThreads}>
         {think && tree && plan && b ? (
           <ThinkTree
@@ -1076,14 +1122,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             picked={picked}
             act={act}
             onToggleAsk={toggleAsk}
-            onToggleFold={(id) =>
+            onToggleFold={(id) => {
+              takeControl();
               setFolded((f) => {
                 const n = new Set(f);
                 if (n.has(id)) n.delete(id);
                 else n.add(id);
                 return n;
-              })
-            }
+              });
+            }}
             onAsk={(id, text) => {
               setPicked(id);
               askJamie(text);
@@ -1117,7 +1164,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 </div>
                 {all.length > opening.length && (
                   <div className="sb-more-row">
-                    <button type="button" className="sb-btn sb-more" onClick={() => setEverything((v) => !v)}>
+                    <button type="button" className="sb-btn sb-more" onClick={() => (takeControl(), setEverything((v) => !v))}>
                       {everything ? "Collapse" : `Show all ${all.length}`}
                     </button>
                   </div>
@@ -1131,7 +1178,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 const decided = shelf.length - open;
                 const groups = new Set(shelf.map((q) => b.asks[q]!.about)).size;
                 return (
-                  <button key={id} type="button" data-id={id} className="sb-sticky bt-entry" style={{ left: s.x, top: s.y }} onClick={() => setMode("think")}>
+                  <button key={id} type="button" data-id={id} className="sb-sticky bt-entry" style={{ left: s.x, top: s.y }} onClick={() => (takeControl(), setMode("think"))}>
                     <span className="sb-meta">Brainstorm · {shelf.length} question{shelf.length === 1 ? "" : "s"} about {groups} card{groups === 1 ? "" : "s"}</span>
                     <span className="bt-tally">
                       {open > 0 && <b className="bt-chip bt-chip-open">{open} open</b>}
@@ -1145,7 +1192,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               if (ask) {
                 const person = ask.hand;
                 return (
-                  <button key={id} type="button" data-id={id} className={`sb-sticky${ask.open ? " sb-asking" : " sb-decided"}${person ? " ic-person" : ""}${on}`} style={{ left: s.x, top: s.y }} onClick={() => setPicked(id)}>
+                  <button key={id} type="button" data-id={id} className={`sb-sticky${ask.open ? " sb-asking" : " sb-decided"}${person ? " ic-person" : ""}${on}`} style={{ left: s.x, top: s.y }} onClick={() => (takeControl(), setPicked(id))}>
                     <span className="sb-meta">{person && !ask.options.length ? `Note · ${ask.open ? "Open" : "Decided"}` : `Question · ${ask.open ? "Open" : "Decided"} · ${ask.options.length} option${ask.options.length === 1 ? "" : "s"}`}</span>
                     <span className={`sb-title${person ? " ic-hand" : ""}`}>{ask.text}</span>
                     <span className="sb-meta sb-sticky-by">
@@ -1162,7 +1209,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const hand = fontOf("plan", c.by) === "hand" ? " ic-hand" : "";
               if (c.role === "work") {
                 return (
-                  <button key={id} type="button" data-id={id} className={`sb-tile sb-s-${c.state}${busy}${pencil}${on}`} style={{ left: s.x, top: s.y }} title={`${c.title} · ${c.pencil ? "proposed" : STATE_WORD[c.state]}${linkedN ? ` · ${linkedN} linked` : ""}`} onClick={() => setPicked(id)}>
+                  <button key={id} type="button" data-id={id} className={`sb-tile sb-s-${c.state}${busy}${pencil}${on}`} style={{ left: s.x, top: s.y }} title={`${c.title} · ${c.pencil ? "proposed" : STATE_WORD[c.state]}${linkedN ? ` · ${linkedN} linked` : ""}`} onClick={() => (takeControl(), setPicked(id))}>
                     <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
                     {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{jobsOf(id).length || linkedN}</span>}
                   </button>
@@ -1180,9 +1227,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   style={{ left: s.x, top: s.y }}
                   aria-pressed={id === goal ? sheet : undefined}
                   // On its own map, the initiative opens why it exists: its brief, stories and requirements.
-                  onClick={() => (id === goal && why ? toggleWhy() : setPicked(id))}
+                  onClick={() => (id === goal && why ? toggleWhy() : (takeControl(), setPicked(id)))}
                   // On the home map an initiative opens on a second press: the first shows what it is.
-                  onDoubleClick={() => c.role === "goal" && !goal && !c.pencil && open(id)}
+                  onDoubleClick={() => c.role === "goal" && !goal && !c.pencil && (takeControl(), open(id))}
                 >
                   <span className="sb-meta">
                     {c.role === "group" && <i className={`sb-dot sb-s-${c.state}`} />}
@@ -1235,14 +1282,28 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             Working now · {Math.max(live.length, working.size)}
           </button>
         )}
-        <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => setPalette(true)}>
+        <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => (takeControl(), setPalette(true))}>
           Find ⌘K
         </button>
+        {plan && (
+          <>
+            <i className="sb-sep" />
+            {goal && plan.cards[goal] ? (
+              <button type="button" className="sb-btn sb-addbtn" title="Add a milestone to this initiative" onClick={() => void addCard("group", plan.cards[goal])}>
+                + Milestone
+              </button>
+            ) : (
+              <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
+                + Initiative
+              </button>
+            )}
+          </>
+        )}
       </div>
 
       {menu === "boards" && plan && (
         <div className="sb-menu">
-          <button type="button" onClick={() => open(HOME)}>
+          <button type="button" onClick={() => (takeControl(), open(HOME))}>
             <span>All initiatives</span>
             <b>{plan.goals.length}</b>
           </button>
@@ -1253,7 +1314,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               <div key={part} className="sb-group-list">
                 <h4>{part === "prog" ? "In progress" : "Everything else"}</h4>
                 {list.map((g) => (
-                  <button key={g} type="button" onClick={() => open(g)}>
+                  <button key={g} type="button" onClick={() => (takeControl(), open(g))}>
                     <span>{plan.cards[g]!.title}</span>
                     <b>{plan.kids[g]?.length || ""}</b>
                   </button>
@@ -1290,7 +1351,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             <div className="sb-group-list">
               <h4>Open questions here · {openHere.length}</h4>
               {openHere.map((id) => (
-                <button key={id} type="button" onClick={() => showAsk(id)}>
+                <button key={id} type="button" onClick={() => (takeControl(), showAsk(id))}>
                   <span>{b!.asks[id]!.text}</span>
                   <b>{b!.asks[id]!.options.length || ""}</b>
                 </button>
@@ -1304,7 +1365,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 .filter((g) => openAsks[g])
                 .sort((x, y) => openAsks[y]! - openAsks[x]!)
                 .map((g) => (
-                  <button key={g} type="button" onClick={() => open(g)}>
+                  <button key={g} type="button" onClick={() => (takeControl(), open(g))}>
                     <span>{plan.cards[g]!.title}</span>
                     <b>{openAsks[g]}</b>
                   </button>
@@ -1343,24 +1404,40 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       )}
 
       <div className="sb-bar sb-bar-right">
+        {present && (
+          <>
+            <button
+              type="button"
+              className="sb-btn sb-autopilot"
+              data-testid="ic-autopilot"
+              aria-pressed={autopilot}
+              title={autopilot ? "Autopilot is on — Jamie steers the view as updates land. Pan or navigate to take over." : "Autopilot is off — you're in control. Jamie's updates still land offscreen. Click to follow Jamie again."}
+              onClick={() => onAutopilot(!autopilot)}
+            >
+              <i className="sb-autopilot-dot" aria-hidden="true" />
+              Autopilot
+            </button>
+            <i className="sb-sep" />
+          </>
+        )}
         <div className="sb-seg" role="group" aria-label="How the cards are laid out">
-          <button type="button" className="sb-btn" aria-pressed={!think} title="Laid out for you from the plan" onClick={() => setMode("map")}>
+          <button type="button" className="sb-btn" aria-pressed={!think} title="Laid out for you from the plan" onClick={() => (takeControl(), setMode("map"))}>
             Map
           </button>
           {goal && (
-            <button type="button" className="sb-btn" aria-pressed={think} title="The questions and their options as a tree of decisions" onClick={() => setMode("think")}>
+            <button type="button" className="sb-btn" aria-pressed={think} title="The questions and their options as a tree of decisions" onClick={() => (takeControl(), setMode("think"))}>
               Brainstorm{shelf.length > 0 && <b className="bt-segcount">{shelf.length}</b>}
             </button>
           )}
         </div>
         <i className="sb-sep" />
-        <button type="button" className="sb-btn" aria-label="Zoom in" onClick={() => zoomAt(1.25, center().x, center().y)}>
+        <button type="button" className="sb-btn" aria-label="Zoom in" onClick={() => (takeControl(), zoomAt(1.25, center().x, center().y))}>
           +
         </button>
-        <button type="button" className="sb-btn" aria-label="Zoom out" onClick={() => zoomAt(0.8, center().x, center().y)}>
+        <button type="button" className="sb-btn" aria-label="Zoom out" onClick={() => (takeControl(), zoomAt(0.8, center().x, center().y))}>
           −
         </button>
-        <button type="button" className="sb-btn" onClick={() => fit(true)}>
+        <button type="button" className="sb-btn" onClick={() => (takeControl(), fit(true))}>
           Fit
         </button>
       </div>
@@ -1377,13 +1454,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           <i className="sb-sep" />
           <div className="sb-seg" role="group" aria-label="Which questions">
             {(["all", "open", "decided"] as const).map((s) => (
-              <button key={s} type="button" className="sb-btn" aria-pressed={showAsks === s} onClick={() => setShowAsks(s)}>
+              <button key={s} type="button" className="sb-btn" aria-pressed={showAsks === s} onClick={() => (takeControl(), setShowAsks(s))}>
                 {s === "all" ? "All" : s === "open" ? "Open" : "Decided"}
               </button>
             ))}
           </div>
           <i className="sb-sep" />
-          <button type="button" className="sb-btn" title="Open every question shown, with its options" onClick={() => setExpanded(new Set(tree.everyAsk))}>
+          <button type="button" className="sb-btn" title="Open every question shown, with its options" onClick={() => (takeControl(), setExpanded(new Set(tree.everyAsk)))}>
             Open all
           </button>
           <button
@@ -1391,12 +1468,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             className="sb-btn"
             title="Close every question; with none open, fold every milestone too"
             onClick={() => {
+              takeControl();
               if (expanded.size) setExpanded(new Set());
               else setFolded((f) => (f.size ? new Set() : new Set(Object.keys(tree.tally).filter((id) => id !== goal))));
             }}
           >
             {expanded.size ? "Close all" : folded.size ? "Unfold all" : "Fold all"}
           </button>
+          {goal && plan?.cards[goal] && (
+            <>
+              <i className="sb-sep" />
+              <button type="button" className="sb-btn sb-addbtn" title="Add a question to this brainstorm" onClick={() => void addNote(plan.cards[goal]!)}>
+                + Question
+              </button>
+            </>
+          )}
         </div>
       )}
       <svg className="sb-threads" ref={threads} aria-hidden="true" />
@@ -1410,21 +1496,24 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           fresh={presenter.fresh}
           act={act}
           onTrace={(t) => {
+            takeControl();
             setTrace(t);
             setPicked(null);
           }}
-          onClose={() => setSheet(false)}
+          onClose={() => (takeControl(), setSheet(false))}
           onScroll={drawThreads}
         />
       )}
       <JamieDock
         about={about}
         subject={subjectTitle && subjectTitle.length > 48 ? `${subjectTitle.slice(0, 48)}…` : subjectTitle}
+        status={present ? (presenter.line ?? "Taking notes") : null}
         open={chat}
         ask={jamieAsk}
         focusJob={focusJob}
         shift={inset}
         onOpen={() => {
+          takeControl();
           setSheet(false);
           setChat(true);
         }}
@@ -1496,12 +1585,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </button>
           )}
           {pickedCard.role === "goal" && !goal && (
-            <button type="button" className="sb-btn sb-primary" onClick={() => open(pickedCard.id)}>
+            <button type="button" className="sb-btn sb-primary" onClick={() => (takeControl(), open(pickedCard.id))}>
               Open its map
             </button>
           )}
           {pickedCard.role !== "goal" && !goal && goalOf(plan, pickedCard.id) && (
-            <button type="button" className="sb-btn" onClick={() => open(goalOf(plan, pickedCard.id)!)}>
+            <button type="button" className="sb-btn" onClick={() => (takeControl(), open(goalOf(plan, pickedCard.id)!))}>
               Open its initiative
             </button>
           )}
@@ -1514,7 +1603,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 {plan.kids[pickedCard.id]!.map((k) => (
                   <li key={k}>
                     <i className={`sb-dot sb-s-${plan.cards[k]!.state}`} title={STATE_WORD[plan.cards[k]!.state]} />
-                    <button type="button" className="sb-link" onClick={() => (layout?.spots[k] ? show(k) : nav(k))}>
+                    <button type="button" className="sb-link" onClick={() => (takeControl(), layout?.spots[k] ? show(k) : nav(k))}>
                       {plan.cards[k]!.title}
                     </button>
                   </li>
@@ -1552,6 +1641,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </>
           )}
           <span className="sb-row-btns">
+            {pickedCard.role === "goal" && (
+              <button type="button" className="sb-btn sb-small" onClick={() => void addCard("group", pickedCard)}>
+                + Milestone
+              </button>
+            )}
+            {pickedCard.role === "group" && (
+              <button type="button" className="sb-btn sb-small" onClick={() => void addCard("work", pickedCard)}>
+                + Feature
+              </button>
+            )}
             <button type="button" className="sb-btn sb-small" onClick={() => void addNote(pickedCard)}>
               + Sticky note
             </button>

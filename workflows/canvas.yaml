@@ -1,20 +1,24 @@
 description: >-
   The canvas's planning tool: the one workflow a Canvas Planning job calls. No model runs in it: the job agent
-  decides, this checks, stamps and writes. Three modes. read: `about` and its initiative (brief, stories and
+  decides, this checks, stamps and writes. Four modes. read: `about` and its initiative (brief, stories and
   requirements, milestones and features, architecture, brainstorms), and the outline of a brainstorm when `about`
   is one. write: a typed `plan` (new_initiative, brief, stories, milestones, features, architectures, edits,
   deletes, moves). brainstorm: `{ actions: [...] }`, adds (and, from a call's transcript, a choice a person said
-  aloud), checked before anything is written.
+  aloud), checked before anything is written. prd: the initiative's Requirements card (prd.json in the job's
+  directory, kind prd) straight from the graph; a `[prd] Go on "…" (prd vN):` block in `prompt` is applied first,
+  each line as the person's own act quoting it word for word (keep, drop, add under the story `add_under` names,
+  choose an option, answer a question).
 input:
   prompt: { type: string, default: "", description: "The person's words, or the call's transcript chunk, unchanged. A brainstorm's made_by user options and its chooses quote them verbatim" }
   job: { type: string, required: false, description: "The job's id" }
-  mode: { type: string, required: false, description: "read | write | brainstorm. Default: brainstorm when `brainstorm` is given, write when `plan` is" }
+  mode: { type: string, required: false, description: "read | write | brainstorm | prd. Default: brainstorm when `brainstorm` is given, write when `plan` is" }
   about: { type: string, required: false, description: "The ref_id of the most specific card (initiative, milestone, feature, brief, story, requirement, brainstorm question or option). Left out: the top level, where a new initiative may be created" }
   plan: { type: json, required: false, description: "write: the typed plan the agent decided (deletes can be restored). From a call, a story or requirement ({ text, ... }) may carry lines (the chunk's line numbers it came from), speaker and quote" }
   brainstorm: { type: json, required: false, description: "brainstorm: { actions: [...] }, the draft the agent decided: adds, and chooses { op: choose, option, speaker, quote } only from a speaker's own transcript line; from a call, each may carry lines (the chunk's line numbers)" }
   root: { type: string, required: false, description: "brainstorm: the root question's ref_id, to continue a tree" }
   created_by_kind: { type: string, default: jamie, description: "jamie | strut" }
   allow_human: { type: boolean, default: false, description: "Only when the person asked to change or delete their own cards" }
+  add_under: { type: json, required: false, description: "prd, with a Go: for each `- add:` line, [{ text: its words as written, story: the ref_id (or exact text) of the story it fits best }]" }
 steps:
   - id: route
     type: pack
@@ -25,13 +29,13 @@ steps:
     type: if
     depends: route
     config:
-      cond: "{{ route.mode === 'read' || route.mode === 'write' || route.mode === 'brainstorm' }}"
+      cond: "{{ route.mode === 'read' || route.mode === 'write' || route.mode === 'brainstorm' || route.mode === 'prd' }}"
   - id: refuse
     type: fail
     depends: known
     when: false
     config:
-      message: "canvas: nothing to do. The job agent decides and passes exactly what to write: `plan` (brief, stories, milestones, features, architectures, edits, deletes, new_initiative) to write, `brainstorm` ({ actions: [...] }) to brainstorm, or mode: read to read a card and its initiative. Nothing was written."
+      message: "canvas: nothing to do. The job agent decides and passes exactly what to write: `plan` (brief, stories, milestones, features, architectures, edits, deletes, new_initiative) to write, `brainstorm` ({ actions: [...] }) to brainstorm, mode: read to read a card and its initiative, or mode: prd for its Requirements card. Nothing was written."
   - id: st_read
     type: job/status
     depends: known
@@ -67,6 +71,26 @@ steps:
     depends: before
     config:
       cond: "{{ route.mode === 'write' }}"
+  - id: g_prd
+    type: if
+    depends: before
+    config:
+      cond: "{{ route.mode === 'prd' }}"
+  - id: st_prd
+    type: job/status
+    depends: g_prd
+    when: true
+    config:
+      title: "Reading the Requirements card"
+  - id: card
+    type: prd
+    depends: g_prd
+    when: true
+    config:
+      initiative: "{{ ctx.initiative_ref }}"
+      job: "{{ input.job || $job }}"
+      prompt: "{{ input.prompt }}"
+      add_under: "{{ input.add_under }}"
   - id: read_out
     type: pack
     depends: g_read
@@ -136,6 +160,13 @@ steps:
     depends: apply
     config:
       root: "{{ apply.root }}"
+  - id: b_card
+    type: prd
+    depends: after
+    config:
+      auto: true
+      initiative: "{{ ctx.initiative_ref }}"
+      job: "{{ input.job || $job }}"
   - id: bs_result
     type: pack
     depends: after
@@ -169,13 +200,26 @@ steps:
       prompt: "{{ input.prompt }}"
       created_by_kind: "{{ input.created_by_kind }}"
       allow_human: "{{ input.allow_human }}"
+  - id: w_card
+    type: prd
+    depends: write
+    config:
+      auto: true
+      initiative: "{{ write.initiative_ref || ctx.initiative_ref }}"
+      job: "{{ input.job || $job }}"
+      also: "{{ write.artifacts }}"
   - id: result
     type: pack
-    depends: [read_out, bs_result, write]
+    depends: [read_out, bs_result, b_card, write, w_card, card]
     config:
-      action: "{{ read_out?.action || bs_result?.action || write?.action }}"
-      text: "{{ read_out?.text || bs_result?.text || write?.text }}"
-      artifacts: "{{ write?.artifacts }}"
+      action: "{{ read_out?.action || bs_result?.action || write?.action || card?.action }}"
+      text: "{{ read_out?.text || bs_result?.text || write?.text || card?.text }}"
+      requirements_card: "{{ w_card?.text || b_card?.text }}"
+      artifacts: "{{ w_card?.artifacts || write?.artifacts || b_card?.artifacts || card?.artifacts }}"
+      card_skipped: "{{ w_card?.skipped || b_card?.skipped }}"
+      prd: "{{ card?.prd }}"
+      applied: "{{ card?.applied }}"
+      by: "{{ card?.by }}"
       root: "{{ read_out?.root || bs_result?.root }}"
       outline: "{{ read_out?.outline || bs_result?.outline }}"
       next_open: "{{ read_out?.next_open || bs_result?.next_open }}"
@@ -191,5 +235,5 @@ steps:
       touched: "{{ write?.touched }}"
       next: "{{ write?.next }}"
       summary: "{{ write?.summary }}"
-      initiative_ref: "{{ read_out?.initiative_ref || write?.initiative_ref }}"
-      notes: "{{ write?.notes }}"
+      initiative_ref: "{{ read_out?.initiative_ref || write?.initiative_ref || card?.initiative_ref }}"
+      notes: "{{ write?.notes || card?.notes }}"

@@ -52,6 +52,7 @@ When unsure which pace fits, take the slow one and ask. If the person's words as
     `new_initiative {name}` · `brief {title, text}` · `stories [{text, requirements[]}]` (from a recorded call, a story and each requirement may be `{text, lines, speaker, quote}`: see **Call Canvas**) · `milestones [name]` · `features [{milestone, name, satisfies[]}]` · `architectures [{feature, name, summary, diagram, builds_in, repos}]` · `edits [{ref_id, field, value}]` (fields: name, text, title, summary, diagram, builds_in, repos, sequence; on an initiative, milestone or feature also status: planned, active, done or dropped, and blocked: true or false with blocked_reason) · `deletes [ref_id]`.
     `milestone` is a name or ref_id (also one created in the same plan). `satisfies` is a requirement's ref_id or its exact text. `feature` in an architecture is a name or ref_id. No `about` plus `new_initiative` creates an initiative.
   - **Brainstorm:** `{ job, about | root, prompt, brainstorm: { actions: [...] } }`. See **Brainstorm**.
+  - **Card:** `{ job, mode: "prd", about, prompt }` writes the initiative's Requirements card, `prd.json` in the job's directory, straight from the graph (`about`: the initiative or any card in it). A `[prd] Go on "…" (prd vN):` message in `prompt` is applied first, each line as the person's own act quoting it; name the story each `- add:` line fits best in `add_under: [{ text, story }]`. One line that does not hold refuses the whole Go.
   - Pass the person's words unchanged as `prompt` (brainstorm quotes are checked against it).
   - Code stamps who wrote each card (`author`, `created_by_kind`) and strut stamps when; never send them. Do not send them.
   - It returns one artifact per node written, `written`, `skipped`, `next` (the next step to offer), or for a brainstorm the `outline`, `root` and `next_open`. A refusal is a failed run whose message says why and that nothing was written. Read it, fix the plan, send again. Do not retry unchanged.
@@ -59,6 +60,12 @@ When unsure which pace fits, take the slow one and ask. If the person's words as
 - **How much to write in one call:** a short request is one step. A long message that covers several levels is everything it says, in one `plan`, and nothing more. When the person gave no why, leave `brief` out and ask once. Never invent the why, a story, a requirement or a feature the person did not give.
 - **What code refuses, so you do not try it:** a story with no requirement; a feature that satisfies no known requirement, or a dropped one; a feature or architecture with no milestone or feature to go under; editing or deleting anything a person wrote (unless they asked, then `allow_human: true`); deleting anything work has started on; setting a requirement's status (a person's act); a duplicate initiative.
 - Implementation: once a feature has an architecture, run the `stadeum/canvas/implement` workflow `{ feature }`. It starts the job that builds it, with the feature's requirements and architecture, and records the job on the feature, so its card shows the build. Where the architecture says it is built picks the job: `builds_in: repo` (code in a repository, the default) is a Code Change job in its `repos`; `builds_in: strut` (workflows, steps or an app on this strut server) is a builder job. Do not write task nodes.
+
+## The Requirements card
+
+- A write or a brainstorm writes the initiative's card and hands it back first among its artifacts (`{ id: "prd", kind: "prd", path: "prd.json", label: "Requirements" }`): list it in the turn's artifacts as it is. An initiative with no brief has no card yet.
+- A message that starts with `[prd] Go on` is the person's answers on the card. Apply it first: `canvas { mode: "prd", about, prompt }`, with the whole message word for word as `prompt`, never a summary of it. Never write or edit `prd.json` yourself; only the `prd` mode writes it.
+- "Put it on the canvas" turns a chat card into an initiative with `write` (title, why, stories, requirements) and `brainstorm` (each decision, and each question with its default as its one option). From then on the canvas is the card's home.
 
 ## The shape: problem first, then solution
 
@@ -106,7 +113,7 @@ When the person asks to open, load or pull up an initiative, milestone or featur
 
 The canvas does these directly. No job runs.
 
-- Accept or drop requirements.
+- Accept or drop requirements (on the canvas, or with Go on the Requirements card).
 - Choose or un-choose a brainstorm answer (see **Brainstorm**). Nothing is removed once work has started on it.
 - Rename, edit and remove (a removed card can be restored). Add stories, requirements and features by hand.
 

@@ -45,3 +45,9 @@ export function whyPlace(ref: string, why: Why): { goal: string; story: string |
   const goal = Object.keys(why.briefId).find((g) => why.briefId[g] === ref);
   return goal ? { goal, story: null, requirement: null } : null;
 }
+
+/** Whether a presented canvas should steer the view to a new target: only when Autopilot is on and this target
+ *  has not already been followed. */
+export function shouldFollow(autopilot: boolean, target: { id: string; n: number } | null, followedN: number): boolean {
+  return autopilot && !!target && target.n > followedN;
+}

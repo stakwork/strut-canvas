@@ -148,7 +148,7 @@ function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) 
 }
 
 /** The bar on the desk: type to Jamie about what is picked. Enter sends and opens the chat; Shift+Enter adds a line. */
-function JamieBar({ jamie, subject, onOpen, shift }: { jamie: JamieState; subject: string | null; onOpen: () => void; shift: number }) {
+function JamieBar({ jamie, subject, status, onOpen, shift }: { jamie: JamieState; subject: string | null; status?: string | null; onOpen: () => void; shift: number }) {
   const [text, setText] = useState("");
   const submit = () => {
     const words = text;
@@ -168,6 +168,7 @@ function JamieBar({ jamie, subject, onOpen, shift }: { jamie: JamieState; subjec
   return (
     <div className="sb-jbar" style={{ left: `calc(50% + ${shift / 2}px)` }} data-testid="ic-jamie-bar">
       <div className="sb-jchips">
+        {status && <span className="sb-jchip sb-jstatus">{status}</span>}
         {subject && <span className="sb-jchip sb-jquiet">About: {subject}</span>}
         <button type="button" className="sb-jchip" onClick={onOpen}>
           ⤢ Full chat
@@ -211,6 +212,8 @@ interface DockProps {
   ask?: { text?: string; session?: string; n: number } | null;
   /** A job to show (a press on it under Working now); a new `n` is a new press. */
   focusJob?: { job: string; n: number } | null;
+  /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
+  status?: string | null;
 }
 
 export function JamieDock(props: DockProps) {
@@ -231,7 +234,7 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob }: DockProps) {
+function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status }: DockProps) {
   const jamie = useJamie(about, open);
   const client = useStrutClient();
   const asked = useRef(0);
@@ -266,7 +269,7 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob }: D
       gone = true;
     };
   }, [focusJob?.n]);
-  return open ? <JamiePanel jamie={jamie} focus={focus} onClose={onClose} /> : <JamieBar jamie={jamie} subject={subject} onOpen={onOpen} shift={shift} />;
+  return open ? <JamiePanel jamie={jamie} focus={focus} onClose={onClose} /> : <JamieBar jamie={jamie} subject={subject} status={status ?? null} onOpen={onOpen} shift={shift} />;
 }
 
 /** Jamie's working card, as the Jamie app draws it. */

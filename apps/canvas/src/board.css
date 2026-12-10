@@ -358,14 +358,8 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   .sb-tile.sb-s-prog { animation: none; }
 }
 
-/* Presented (`present: <job>`): the canvas as Jamie shows it in a call. Nobody steers it, so no controls;
-   the cards the job just wrote are marked, and a line says what it is doing. */
-.sb-present > :not(.sb-world):not(.sb-threads):not(.sb-present-line):not(.sb-why) { display: none !important; }
-/* What only a person at the canvas can press. */
-.sb-present .bt-tools, .sb-present .bt-opt .sb-row-btns, .sb-present .bt-fold, .sb-present .sb-more-row,
-.sb-present .sb-why-head .sb-btn, .sb-present .sb-why .sb-link, .sb-present .sb-why .sb-add, .sb-present .sb-story-tools,
-.sb-present .sb-req-tools, .sb-present .sb-why-foot { display: none !important; }
-.sb-present { cursor: default; }
+/* Presented (`present: <job>`): live call canvas. Humans have full navigation and editing control;
+   Autopilot steers the view to Jamie's writes until a person pans or navigates, and fresh cards are marked. */
 .sb-fresh { animation: sb-fresh 2s ease-out 4; box-shadow: 0 0 0 3px var(--sb-prog), var(--sb-shadow); }
 @keyframes sb-fresh { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--sb-prog) 55%, transparent), var(--sb-shadow); } to { box-shadow: 0 0 0 16px transparent, var(--sb-shadow); } }
 .sb-present-line {
@@ -373,6 +367,11 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   padding: 7px 16px; border-radius: 999px; background: var(--sb-paper); box-shadow: var(--sb-shadow);
   font-family: var(--sb-serif); font-size: 15px; color: var(--sb-muted); white-space: nowrap;
 }
+.sb-jstatus { font-family: var(--sb-serif); font-size: 13px; color: var(--sb-ink); }
+.sb-autopilot { gap: 7px; }
+.sb-autopilot-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--sb-muted); }
+.sb-autopilot[aria-pressed="true"] .sb-autopilot-dot { border-color: #60a5fa; background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.28); }
+.sb-addbtn { color: var(--sb-road); }
 
 
 /* ------------------------------------------------------------------ the two views
@@ -409,10 +408,13 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   position: absolute; z-index: 22; left: 12px; top: 12px; display: flex; align-items: center; gap: 2px;
   height: 40px; padding: 4px; border-radius: 999px; background: var(--sb-paper); box-shadow: var(--sb-shadow);
 }
-.cv { --cv-sw: 300px; }
-.cv.cv-present { --cv-sw: 225px; }
+.cv { --cv-sw: 256px; }
 /* The switch holds the top-left corner; the board's own bar moves over beside it. */
-.cv .sb-bar-left { left: calc(var(--cv-sw) + 20px); max-width: calc(100% - var(--cv-sw) - 280px); }
+.cv .sb-bar-left { left: calc(var(--cv-sw) + 16px); max-width: calc(100% - var(--cv-sw) - 340px); }
+.cv.cv-present .sb-bar-left { max-width: calc(100% - var(--cv-sw) - 480px); }
+@media (max-width: 1120px) {
+  .cv-has-call .sb-jbar { width: min(520px, calc(100% - 100% * var(--pip) - 44px)); left: calc(100% * var(--pip) + 28px + (100% - 100% * var(--pip) - 44px) / 2) !important; }
+}
 /* The call title: a short line centred on the top bar, between the switch and the right-hand controls. */
 .tv-bar { position: absolute; z-index: 21; top: 12px; left: 0; right: 16px; height: 40px; display: flex; align-items: center; justify-content: flex-end; min-width: 0; pointer-events: none; }
 .tv-bar .tv-people { flex: 0 1 auto; justify-content: flex-end; flex-wrap: nowrap; min-width: 0; max-width: calc(var(--cv-sw) - 20px); overflow: hidden; pointer-events: auto; }

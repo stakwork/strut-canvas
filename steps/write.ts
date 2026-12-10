@@ -556,7 +556,7 @@ export default defineStep({
     let firstStamp: string | null = null;
     const addArtifact = (ref: string, type: string, name: string, op: string) => {
       written.push({ ref_id: ref, node_type: type, name, op });
-      artifacts.push({ id: `canvas-${type}-${ref}`, kind: "graph", title: `${type}: ${clip(String(name), 80)}`, content: { focus: ref, layout: "tree", node_type: type, op } });
+      artifacts.push({ id: `canvas-${type}-${ref}`, kind: "app", app: "stadeum/canvas/canvas", input: { at: ref }, label: "Canvas", title: `${type}: ${clip(String(name), 80)}`, content: { focus: ref, layout: "tree", node_type: type, op } });
     };
     const gapError = (type: string, attr: string) => new Error(`canvas: the graph refused ${type}.${attr}: "attribute is not declared on the schema". The write path of this strut does not accept ${type}.${attr}. Nothing was dropped silently. Fix the ontology/write schema, then re-run.`);
     const finalCreate = (type: string, data: Record<string, any>) => {
@@ -653,7 +653,8 @@ export default defineStep({
         } else if (cmd.k === "delete") {
           const r: any = await removeCard(ctx, cmd.ref, { reason: "removed by the planning job (restorable)", skipGuard: true, who: "canvas" });
           written.push({ ref_id: cmd.ref, node_type: cmd.type, name: cmd.label, op: "deleted", soft: true, removed: r.removed.length });
-          artifacts.push({ id: `canvas-${cmd.type}-${cmd.ref}`, kind: "graph", title: `Deleted ${cmd.type}: ${clip(String(cmd.label), 80)}${r.removed.length > 1 ? ` (+${r.removed.length - 1} under it)` : ""}`, content: { focus: cmd.type === "Initiative" ? null : (c.anchor ?? R(initRef)), layout: "tree", op: "deleted" } });
+          const focus = cmd.type === "Initiative" ? null : (c.anchor ?? R(initRef));
+          artifacts.push({ id: `canvas-${cmd.type}-${cmd.ref}`, kind: "app", app: "stadeum/canvas/canvas", ...(focus ? { input: { at: focus } } : {}), label: "Canvas", title: `Deleted ${cmd.type}: ${clip(String(cmd.label), 80)}${r.removed.length > 1 ? ` (+${r.removed.length - 1} under it)` : ""}`, content: { focus, layout: "tree", op: "deleted" } });
         }
       }
     } catch (e: any) {

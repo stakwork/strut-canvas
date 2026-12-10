@@ -14,6 +14,10 @@ attributes:
   removed_reason: ?string
   removed_run: ?string
   removed_top: ?string
+  status_quote: ?string
+  status_by: ?string
+  status_run: ?string
+  status_at: ?int
 key_spec: ref_id
 index: [name, text]
 title_key: name
