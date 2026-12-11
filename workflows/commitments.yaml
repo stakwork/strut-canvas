@@ -1,0 +1,25 @@
+description: >-
+  Read-only feed of Stadeum's shared call Commitment nodes and recent recorded calls (with optional transcripts),
+  for linked Peels to pull and merge with private chat commitments.
+input:
+  since: { type: string, required: false, description: "ISO-8601 timestamp: only commitments created/completed and calls ended at or after this time" }
+  person: { type: string, required: false, description: "Filter commitments (owner or requester) and calls by person name" }
+  status: { type: string, required: false, default: "all", description: "Filter commitments by status: open, done, or all" }
+  includeTranscripts: { type: boolean, required: false, default: false, description: "Include formatted transcripts on returned calls" }
+  limit: { type: number, required: false, default: 50, description: "Maximum commitments and calls to return (default 50)" }
+steps:
+  - id: feed
+    type: stadeum/canvas/commitments-feed
+    config:
+      since: "{{ input.since }}"
+      person: "{{ input.person }}"
+      status: "{{ input.status }}"
+      includeTranscripts: "{{ input.includeTranscripts }}"
+      limit: "{{ input.limit }}"
+  - id: result
+    type: pack
+    depends: feed
+    config:
+      commitments: "{{ feed.commitments }}"
+      calls: "{{ feed.calls }}"
+      cursor: "{{ feed.cursor }}"

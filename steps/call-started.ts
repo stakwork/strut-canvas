@@ -46,6 +46,7 @@ export default defineStep({
   effect: "write",
   description:
     "Mark an action item of a recorded call as handed to Jamie: { job: call-…, who, item, session } — `who` and `item` as the call's summary lists them, " +
+    "kept on the call's Commitment node for it (handed_at, handed_by, handed_name, handed_session) when it has one, else in started.json. " +
     "`session` the conversation (canvas-…). Kept in <job dir>/started.json, by the run's person. Refuses an item the summary does not list. " +
     "Output: { job, who, item, at, name?, session? (yours only), already? (it was started before: this is that start) }.",
   input: z.object({
@@ -63,8 +64,34 @@ export default defineStep({
     const session = one(cfg.session);
     if (!SESSION.test(session)) throw new Error(`${WHO}: "${cfg.session}" is not a canvas conversation (canvas-…)`);
 
+    // The call's Commitment for this item, when summarize wrote one: the hand-over is kept on it.
+    const found = await call(ctx, "graph/query", {
+      cypher:
+        "MATCH (c:Commitment) WHERE c.source_ref = $job RETURN c.ref_id AS ref, c.owner AS owner, c.name AS name, " +
+        "c.handed_at AS at, c.handed_by AS by, c.handed_name AS name_by, c.handed_session AS session",
+      params: { job },
+      maxRows: 1000,
+    }).catch(() => null);
+    const commitment = ((found?.rows ?? []) as Array<Record<string, unknown>>).find((r) => same(String(r["owner"] ?? ""), cfg.who) && same(String(r["name"] ?? ""), cfg.item));
+    if (commitment) {
+      const at = one(commitment["at"]);
+      const by = one(commitment["by"]);
+      const was = one(commitment["name_by"]);
+      if (at && by) return { job, who: one(commitment["owner"]), item: one(commitment["name"]), at, ...(was ? { name: was } : {}), ...(by === actor ? { session: one(commitment["session"]) } : {}), already: true };
+      const names = await call(ctx, "people/names", { actors: [actor] }).catch(() => null);
+      const name = one(names?.people?.[actor]?.name);
+      const now = new Date().toISOString();
+      try {
+        await call(ctx, "graph/edit-node", { ref_id: String(commitment["ref"]), node_data: { handed_at: now, handed_by: actor, handed_session: session, ...(name ? { handed_name: name } : {}) } });
+        return { job, who: one(commitment["owner"]), item: one(commitment["name"]), at: now, ...(name ? { name } : {}), session, commitment: String(commitment["ref"]) };
+      } catch (e) {
+        // A Commitment type without the hand-over's fields: kept in started.json below, as before.
+        console.warn(`${WHO}: the hand-over was not kept on ${String(commitment["ref"])}: ${String((e as Error)?.message ?? e)}`);
+      }
+    }
+
     const summary = await readJson(ctx, job, SUMMARY_FILE);
-    const listed = (Array.isArray(summary?.["actions"]) ? (summary["actions"] as unknown[]) : []).some((a) => {
+    const listed = !!commitment || (Array.isArray(summary?.["actions"]) ? (summary["actions"] as unknown[]) : []).some((a) => {
       const g = (a ?? {}) as { who?: unknown; items?: unknown };
       return same(String(g.who ?? ""), cfg.who) && Array.isArray(g.items) && g.items.some((i) => same(String(i ?? ""), cfg.item));
     });

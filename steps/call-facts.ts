@@ -3,8 +3,9 @@ import { z, defineStep } from "strut";
 const WHO = "stadeum/canvas/call-facts";
 
 type Source = "voice" | "chat" | "jamie";
-interface Line { n: number; at: string; speaker: string; identity?: string; source: Source; text: string }
-interface Person { name: string; identity?: string }
+interface Line { n: number; at: string; speaker: string; identity?: string; actor?: string; source: Source; text: string }
+/** `actor`: who they are on this server, when the transcript's lines said. */
+interface Person { name: string; identity?: string; actor?: string }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function call(ctx: any, type: string, cfg: Record<string, unknown>): Promise<any> {
@@ -24,8 +25,8 @@ function factsOf(lines: Line[]) {
     const t = Date.parse(l.at);
     if (Number.isFinite(t)) { first = Math.min(first, t); last = Math.max(last, t); }
     if (l.source === "jamie") continue;
-    const key = l.identity ?? l.speaker;
-    if (!people.has(key)) people.set(key, { name: l.speaker, ...(l.identity ? { identity: l.identity } : {}) });
+    const key = l.actor ?? l.identity ?? l.speaker;
+    if (!people.has(key)) people.set(key, { name: l.speaker, ...(l.identity ? { identity: l.identity } : {}), ...(l.actor ? { actor: l.actor } : {}) });
   }
   const span = Number.isFinite(first) ? { startedAt: new Date(first).toISOString(), endedAt: new Date(last).toISOString() } : {};
   return { people: [...people.values()], ...span, lines: lines.length };
@@ -83,7 +84,7 @@ export default defineStep({
   description:
     "A recorded call for its summary: { job, lines (how many), text (one line each: n [speaker] text, the team's own words written as the " +
     "vocabulary has them), words (those words), corrected (how many were put right), names (who spoke, first names, never Jamie), " +
-    "length (in words), done, facts: { people: [{ name, identity? }], startedAt?, endedAt?, lines } }. Input { job: call-… }.",
+    "length (in words), done, facts: { people: [{ name, identity?, actor? }], startedAt?, endedAt?, lines } }. Input { job: call-… }.",
   input: z.object({
     job: z.string().describe("The call's scribe job, call-…"),
   }),

@@ -60,9 +60,72 @@ interface Viewer { actor?: string; first?: string }
  *  on the call share it (a speaker's identity is minted per join, so it says nothing of who they are). */
 const isViewers = (who: string, viewer: Viewer, people: Person[]): boolean =>
   !!viewer.first && firstOf(who) === viewer.first && people.filter((p) => firstOf(p.name) === viewer.first).length <= 1;
-function summaryOf(s: Record<string, unknown> | null, started: StartedItem[] = [], viewer: Viewer = {}, people: Person[] = []) {
+/** A call's Commitment node, as the Calls page needs it: whose (the text, and their Person's actor when it is linked),
+ *  what, whether it is done, and its hand-over to Jamie when it had one. */
+interface Kept { job: string; owner: string; name: string; status?: string; actor?: string; handed?: StartedItem }
+/** The Commitment nodes of these calls (summarize writes them), oldest first. None on a graph without the type. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function commitmentsOf(ctx: any, jobs: string[]): Promise<Map<string, Kept[]>> {
+  const out = new Map<string, Kept[]>();
+  if (!jobs.length) return out;
+  try {
+    const r = await call(ctx, "graph/query", {
+      cypher:
+        "MATCH (c:Commitment) WHERE c.source_ref IN $jobs OPTIONAL MATCH (c)-[:OWNED_BY]->(p:Person) " +
+        "RETURN c.source_ref AS job, c.owner AS owner, c.name AS name, c.status AS status, c.created_at AS at, p.actor AS actor, " +
+        "c.handed_at AS handed_at, c.handed_by AS handed_by, c.handed_name AS handed_name, c.handed_session AS handed_session ORDER BY at, name",
+      params: { jobs },
+      maxRows: 1000,
+    });
+    for (const row of (r?.rows ?? []) as Array<Record<string, unknown>>) {
+      const job = str(row["job"]);
+      const owner = str(row["owner"]);
+      const name = str(row["name"]);
+      if (!job || !owner || !name) continue;
+      const at = str(row["handed_at"]);
+      const by = str(row["handed_by"]);
+      const session = str(row["handed_session"]);
+      const handed = at && by && session ? { who: owner, item: name, at, by, session, ...(str(row["handed_name"]) ? { name: str(row["handed_name"])! } : {}) } : undefined;
+      const k: Kept = { job, owner, name, ...(str(row["status"]) ? { status: str(row["status"])! } : {}), ...(str(row["actor"]) ? { actor: str(row["actor"])! } : {}), ...(handed ? { handed } : {}) };
+      out.set(job, [...(out.get(job) ?? []), k]);
+    }
+  } catch {
+    /* no Commitment type here yet: the summaries' action items stand */
+  }
+  return out;
+}
+/** A call's action items from its Commitment nodes, one group per owner: the viewer's when the owner's Person is
+ *  theirs (else by first name, as a summary's), and none to hand over once done. */
+function actionsOf(kept: Kept[]): Array<{ who: string; items: string[]; actor?: string; done: Set<string> }> {
+  const groups = new Map<string, { who: string; items: string[]; actor?: string; done: Set<string> }>();
+  for (const k of kept) {
+    const key = k.owner.toLowerCase();
+    const g = groups.get(key) ?? { who: k.owner, items: [], done: new Set<string>(), ...(k.actor ? { actor: k.actor } : {}) };
+    if (!g.items.some((i) => same(i, k.name))) g.items.push(k.name);
+    if (k.status === "done") g.done.add(k.name);
+    groups.set(key, g);
+  }
+  return [...groups.values()];
+}
+function summaryOf(s: Record<string, unknown> | null, started: StartedItem[] = [], viewer: Viewer = {}, people: Person[] = [], kept: Kept[] = []) {
   const title = str(s?.["title"]);
   if (!s || !title) return undefined;
+  // The call's Commitment nodes when it has any: their hand-overs are kept on them.
+  if (kept.length) {
+    const handedOn = [...kept.flatMap((k) => (k.handed ? [k.handed] : [])), ...started];
+    const actions = actionsOf(kept).map((g) => {
+      const handed = Object.fromEntries(
+        g.items.flatMap((item) => {
+          const h = handedOn.find((x) => same(x.who, g.who) && same(x.item, item));
+          return h ? [[item, { at: h.at, ...(h.name ? { name: h.name } : {}), ...(h.by === viewer.actor ? { session: h.session } : {}) }]] : [];
+        }),
+      );
+      const mine = (g.actor ? !!viewer.actor && g.actor === viewer.actor : isViewers(g.who, viewer, people)) && g.items.some((i) => !g.done.has(i));
+      return { who: g.who, items: g.items, ...(mine ? { mine: true } : {}), ...(Object.keys(handed).length ? { started: handed } : {}) };
+    });
+    const at = str(s["at"]);
+    return { title, discussed: strs(s["discussed"]), decided: strs(s["decided"]), actions, open: strs(s["open"]), ...(at ? { at } : {}) };
+  }
   const actions = (Array.isArray(s["actions"]) ? s["actions"] : []).flatMap((a) => {
     const who = str((a as { who?: unknown } | null)?.who);
     const items = strs((a as { items?: unknown } | null)?.items);
@@ -104,7 +167,7 @@ export default defineStep({
   effect: "read",
   description:
     "The calls recorded on the canvas: every call-… job here, newest first — { calls: [{ job, title, createdAt?, usedAt?, busy, " +
-    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items, mine?, started?: { <item>: { at, name?, session? } } }], open, at? }, upkeep?: { merged, linked, at? } }] }. upkeep: what the call's upkeep pass did — cards merged into the card they repeat, jobs put on features. " +
+    "done?, startedAt?, endedAt?, lines?, people?: [{ name, identity? }], summary?: { title, discussed, decided, actions: [{ who, items, mine?, started?: { <item>: { at, name?, session? } } }], open, at? } — actions are the call's Commitment nodes when it has any (mine: the owner's Person is the reader, and one is not done yet), else the summary's own, upkeep?: { merged, linked, at? } }] }. upkeep: what the call's upkeep pass did — cards merged into the card they repeat, jobs put on features. " +
     "title is the summary's once the call has one. done: the recording stopped. people: who spoke, never Jamie. " +
     "mine: the items are the reader's (the summary names them by the reader's first name). started: the items handed to Jamie (stadeum/canvas/call-started), with the conversation when the reader handed it.",
   input: z.object({
@@ -138,12 +201,13 @@ export default defineStep({
     const actor = (ctx as any)?.actor as string | undefined;
     const named = actor ? await call(ctx, "people/names", { actors: [actor] }).catch(() => null) : null;
     const viewer: Viewer = { ...(actor ? { actor } : {}), ...(str(named?.people?.[actor ?? ""]?.name) ? { first: firstOf(named.people[actor!].name) } : {}) };
+    const kept = await commitmentsOf(ctx, listed.map((j) => j.job));
     const calls = await pool(listed, 8, async (j) => {
-      const [facts, kept, handed, upkept] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE), readJson(ctx, j.job, STARTED_FILE), readJson(ctx, j.job, UPKEEP_FILE)]);
+      const [facts, summaryFile, handed, upkept] = await Promise.all([readJson(ctx, j.job, FACTS_FILE), readJson(ctx, j.job, SUMMARY_FILE), readJson(ctx, j.job, STARTED_FILE), readJson(ctx, j.job, UPKEEP_FILE)]);
       const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
       const upkeep = upkept ? { merged: count(upkept["merged"]), linked: count(upkept["linked"]), ...(str(upkept["at"]) ? { at: str(upkept["at"])! } : {}) } : null;
-      const known = factsOf(facts, kept);
-      const summary = summaryOf(kept, startedItems(handed), viewer, known.people ?? []);
+      const known = factsOf(facts, summaryFile);
+      const summary = summaryOf(summaryFile, startedItems(handed), viewer, known.people ?? [], kept.get(j.job) ?? []);
       return {
         job: j.job,
         title: summary?.title ?? ((j.title ?? "").trim() || "A call"),

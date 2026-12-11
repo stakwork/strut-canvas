@@ -3,12 +3,16 @@ description: >-
   call for the Calls page. Starts by itself when a recording stops, and from the page's Summarize. How a
   summary is written is the Call Summary page; this file keeps the reads, the shape and the rules no page
   may loosen. The transcript it reads has the team's own words put right from this server's vocabulary, and it is
-  given those words to spell as written. A call with nothing said is left without one. Then it starts the call's upkeep pass (the upkeep workflow, { call }) and does not wait for it. Input { job: call-… }. Output { job, summarized, title, upkeep (the pass's runId) }.
+  given those words to spell as written. A call with nothing said is left without one. What each person took on is
+  written once, as the call's Commitment nodes (each linked to its owner's Person when there is one clear one), and
+  the summary's action items are those commitments. Then it starts the call's upkeep pass (the upkeep workflow,
+  { call }) and the pass that marks earlier commitments done (extract-call-commitments), and waits for neither.
+  Input { job: call-… }. Output { job, summarized, title, commitments_created, upkeep, commitments (that pass's runId) }.
 input:
   job: { type: string, description: "The recorded call's job, call-…" }
 steps:
   # What was said, as text, with the team's own words put right (the server's vocabulary, a plain replace of what
-  # someone taught), those words, and what code can count: who spoke and for how long.
+  # someone taught), those words, and what code can count: who spoke (with their actor when the lines carry it) and for how long.
   - id: call
     type: call-facts
     config:
@@ -40,7 +44,13 @@ steps:
         - title: what the call was about, in a few words.
         - discussed: what was talked through, a point each.
         - decided: what was agreed or chosen.
-        - actions: one entry for each person who took something on, `who` their first name and `items` what they will do.
+        - commitments: the action items, one entry for each thing a person took on or was asked to do and accepted:
+          - owner: who will do it, their first name.
+          - name: what they will do, one short sentence.
+          - summary: the context from the call that makes it clear, one sentence.
+          - requester: the first name of who asked for it or is waiting on it, or an empty string.
+          - source_quote: a short quote, word for word from the transcript, where it was taken on.
+          - estimated_hours: when a reminder makes sense, in hours, from what was said (2 for later today, 4 for end of day, 24 for tomorrow, 48 for a couple of days, 72 for this week, 168 for next week; 24 when nothing was said).
         - open: the questions left unanswered.
         A list with nothing to say is an empty list.
 
@@ -57,16 +67,20 @@ steps:
           title: { type: string }
           discussed: { type: array, items: { type: string } }
           decided: { type: array, items: { type: string } }
-          actions:
+          commitments:
             type: array
             items:
               type: object
               properties:
-                who: { type: string }
-                items: { type: array, items: { type: string } }
-              required: [who, items]
+                owner: { type: string }
+                name: { type: string }
+                summary: { type: string }
+                requester: { type: string }
+                source_quote: { type: string }
+                estimated_hours: { type: number }
+              required: [owner, name, summary, requester, source_quote, estimated_hours]
           open: { type: array, items: { type: string } }
-        required: [title, discussed, decided, actions, open]
+        required: [title, discussed, decided, commitments, open]
   - id: keep
     type: call-summary
     depends: write
@@ -75,20 +89,58 @@ steps:
       title: "{{ write.title }}"
       discussed: "{{ write.discussed }}"
       decided: "{{ write.decided }}"
-      actions: "{{ write.actions }}"
+      commitments: "{{ write.commitments }}"
       open: "{{ write.open }}"
       facts: "{{ call.facts }}"
-  # Then the call's upkeep pass, started and not waited for: the summary never depends on it.
+  # The commitments, written once: against the open ones (so a second summary of the call doubles nothing), each
+  # linked to its owner's and requester's Person. The summary never depends on it.
+  - id: open_now
+    type: stadeum/canvas/commitments-scope
+    depends: keep
+    config:
+      job: "{{ call.job }}"
+    options:
+      onError:
+        id: open_failed
+        type: pack
+        config:
+          error: "{{ $error.message }}"
+  - id: commit
+    type: stadeum/canvas/commitments-apply
+    depends: open_now
+    config:
+      new_commitments: "{{ write.commitments }}"
+      open_commitments: "{{ open_now.openCommitments }}"
+      calls: "{{ open_now.calls }}"
+      default_job: "{{ call.job }}"
+      default_call_at: "{{ call.facts.endedAt ?? call.facts.startedAt ?? '' }}"
+      people: "{{ call.facts.people }}"
+    options:
+      onError:
+        id: commit_failed
+        type: pack
+        config:
+          error: "{{ $error.message }}"
+          created_count: 0
+  # Then the call's upkeep pass and the pass that marks earlier commitments done, started and not waited for.
   - id: upkeep
     type: upkeep-start
     depends: [gate, keep]
     config:
       call: "{{ call.job }}"
+  - id: commitments
+    type: stadeum/canvas/commitments-start
+    depends: [gate, commit]
+    config:
+      call: "{{ call.job }}"
   - id: result
     type: pack
-    depends: [gate, keep, upkeep]
+    depends: [gate, keep, upkeep, commitments]
     config:
       job: "{{ call.job }}"
       summarized: "{{ call.lines > 0 }}"
       title: "{{ keep?.title }}"
+      commitments_created: "{{ commit?.created_count ?? 0 }}"
+      commitments_error: "{{ commit?.error }}"
       upkeep: "{{ upkeep.runId }}"
+      commitments: "{{ commitments.runId }}"

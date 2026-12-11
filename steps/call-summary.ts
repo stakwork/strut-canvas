@@ -44,6 +44,10 @@ export default defineStep({
     discussed: z.array(z.any()).default([]),
     decided: z.array(z.any()).default([]),
     actions: z.array(z.any()).default([]).describe("[{ who, items: [...] }], one per person"),
+    commitments: z
+      .array(z.any())
+      .default([])
+      .describe("The call's commitments as summarize extracted them ([{ owner, name, ... }]): with no `actions`, the actions are these, grouped by owner"),
     open: z.array(z.any()).default([]),
     facts: z.any().optional().describe("stadeum/canvas/call-facts' `facts`: people, startedAt, endedAt, lines"),
   }),
@@ -52,7 +56,17 @@ export default defineStep({
     const job = callJob(cfg.job, WHO);
     const title = one(cfg.title, TITLE_MAX).replace(/^["'“‘]+|["'”’]+$/g, "");
     if (!title) throw new Error(`${WHO}: the summary has no title`);
-    const actions = cfg.actions
+    // The summary's action items are the call's commitments, one group per owner, when it was given those.
+    const grouped = new Map<string, { who: string; items: string[] }>();
+    for (const c of cfg.commitments) {
+      const who = one((c as { owner?: unknown } | null)?.owner, 80);
+      const item = one((c as { name?: unknown } | null)?.name, LINE_MAX);
+      if (!who || !item) continue;
+      const g = grouped.get(who.toLowerCase()) ?? { who, items: [] };
+      g.items.push(item);
+      grouped.set(who.toLowerCase(), g);
+    }
+    const actions = (cfg.actions.length ? cfg.actions : [...grouped.values()])
       .map((a) => ({ who: one((a as { who?: unknown } | null)?.who, 80), items: points((a as { items?: unknown } | null)?.items) }))
       .filter((a) => a.who && a.items.length)
       .slice(0, MOST);
