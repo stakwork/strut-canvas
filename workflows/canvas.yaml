@@ -230,6 +230,7 @@ steps:
       requirements: "{{ read_out?.requirements }}"
       brainstorms: "{{ read_out?.brainstorms }}"
       written: "{{ bs_result?.written || write?.written }}"
+      dependencies: "{{ write?.dependencies }}"
       skipped: "{{ write?.skipped }}"
       similar: "{{ write?.similar }}"
       touched: "{{ write?.touched }}"

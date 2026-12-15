@@ -114,6 +114,73 @@ function unlinkedOf(raw: unknown): string[] {
 const presentKeys = (props: Record<string, unknown>, keys: readonly string[]) =>
   keys.filter((k) => props[k] !== undefined && props[k] !== null);
 
+const DEPENDS_ON = "DEPENDS_ON";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function initOfFeature(ctx: any, featRef: string): Promise<string | null> {
+  const parents = await linked(ctx, featRef, HAS_FEATURE, "reverse", { who: WHO });
+  const parentNodes = await getNodes(ctx, parents.map((p) => p.ref_id), WHO);
+  for (const p of parentNodes.values()) {
+    if (!live(p.properties)) continue;
+    if (p.node_type === INITIATIVE) return p.ref_id;
+    if (p.node_type === MILESTONE) {
+      const inits = await linked(ctx, p.ref_id, HAS_MILESTONE, "reverse", { who: WHO });
+      const initNodes = await getNodes(ctx, inits.map((i) => i.ref_id), WHO);
+      for (const ini of initNodes.values()) {
+        if (live(ini.properties) && ini.node_type === INITIATIVE) return ini.ref_id;
+      }
+    }
+  }
+  return null;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function initiativeFeatures(ctx: any, initRef: string): Promise<string[]> {
+  const [msLinks, looseLinks] = await Promise.all([
+    linked(ctx, initRef, HAS_MILESTONE, "forward", { who: WHO }),
+    linked(ctx, initRef, HAS_FEATURE, "forward", { who: WHO }),
+  ]);
+  const msNodes = await getNodes(ctx, msLinks.map((m) => m.ref_id), WHO);
+  const liveMsIds = [...msNodes.values()].filter((m) => live(m.properties)).map((m) => m.ref_id);
+  const msFeatLists = await Promise.all(liveMsIds.map((m) => linked(ctx, m, HAS_FEATURE, "forward", { who: WHO })));
+  const allFeatIds = [...new Set([...msFeatLists.flat().map((f) => f.ref_id), ...looseLinks.map((f) => f.ref_id)])];
+  const featNodes = await getNodes(ctx, allFeatIds, WHO);
+  return [...featNodes.values()].filter((f) => live(f.properties)).map((f) => f.ref_id);
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function depAdjacency(ctx: any, featIds: string[]): Promise<Map<string, Set<string>>> {
+  const featSet = new Set(featIds);
+  const adj = new Map<string, Set<string>>();
+  for (let i = 0; i < featIds.length; i += 1000) {
+    const batch = featIds.slice(i, i + 1000);
+    const rest = featIds.length > 1000 ? [...featIds.slice(0, i), ...featIds.slice(i + 1000)] : [];
+    const er = await call(ctx, "graph/graph-edges", { ref_ids: batch, ...(rest.length ? { among: rest.slice(0, 5000) } : {}) }, WHO);
+    for (const e of (er?.edges ?? []) as Array<{ source: string; target: string; edge_type: string }>) {
+      if (e.edge_type !== DEPENDS_ON || !featSet.has(e.source) || !featSet.has(e.target) || e.source === e.target) continue;
+      if (!adj.has(e.source)) adj.set(e.source, new Set());
+      adj.get(e.source)!.add(e.target);
+    }
+  }
+  return adj;
+}
+
+function reaches(adj: Map<string, Set<string>>, start: string, goal: string): boolean {
+  const seen = new Set<string>([start]);
+  const q: string[] = [start];
+  while (q.length) {
+    const cur = q.shift()!;
+    for (const next of adj.get(cur) ?? []) {
+      if (next === goal) return true;
+      if (!seen.has(next)) {
+        seen.add(next);
+        q.push(next);
+      }
+    }
+  }
+  return false;
+}
+
 export default defineStep({
   type: "stadeum/canvas/op",
   description:
@@ -121,14 +188,16 @@ export default defineStep({
     "(planned, active, done, dropped on an initiative, milestone or feature; blocked sets the card's blocked flag beside its status, " +
     "any other value clears it; clears any suggested status) | confirm_status { ref_id } | dismiss_status { ref_id } | " +
     "link_work { ref_id, kind: chat|job, value, text?, reason? } | unlink_work { ref_id, kind: chat|job, value } | " +
+    "add_dep { ref_id, target } | remove_dep { ref_id, target } (feature dependencies within the same initiative, rejecting self-edges and cycles) | " +
     "edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
     "it can be restored; refused once work has started on it) | restore { ref_id } | add { kind, parent?, text } (kind initiative, " +
     "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text } | add_option { parent, text } | " +
     "choose { ref_id, reason? } | unchoose { ref_id, reason? }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "add_dep", "remove_dep", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose"]),
     ref_id: z.string().optional(),
+    target: z.string().optional(),
     field: z.string().optional(),
     value: z.string().optional(),
     kind: z.enum(["initiative", "brief", "story", "requirement", "milestone", "feature", "architecture", "chat", "job"]).optional(),
@@ -349,6 +418,69 @@ export default defineStep({
             : `${kind === "chat" ? "Chat" : "Job"} ${val} was not linked to ${n.node_type} "${label(n.properties)}" (recorded as unlinked).`,
         };
       }
+      case "add_dep": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        if (ref === target) throw new Error(`${WHO}: a feature cannot depend on itself`);
+        const [a, b] = await Promise.all([get(ref), get(target)]);
+        if (a.node_type !== FEATURE) throw new Error(`${WHO}: add_dep requires a Feature as ref_id, not a ${a.node_type}`);
+        if (b.node_type !== FEATURE) throw new Error(`${WHO}: add_dep requires a Feature as target, not a ${b.node_type}`);
+        const [initA, initB] = await Promise.all([initOfFeature(ctx, ref), initOfFeature(ctx, target)]);
+        if (!initA || !initB || initA !== initB) {
+          throw new Error(`${WHO}: "${label(a.properties)}" and "${label(b.properties)}" must belong to the same initiative`);
+        }
+        const featIds = await initiativeFeatures(ctx, initA);
+        const adj = await depAdjacency(ctx, featIds);
+        if (adj.get(ref)?.has(target)) {
+          return {
+            op: "add_dep",
+            ref_id: ref,
+            target,
+            already: true,
+            text: `"${label(a.properties)}" already depends on "${label(b.properties)}".`,
+          };
+        }
+        if (reaches(adj, target, ref)) {
+          throw new Error(`${WHO}: adding "${label(a.properties)}" → "${label(b.properties)}" would create a circular dependency. Nothing was changed.`);
+        }
+        await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: DEPENDS_ON, target_ref_id: target, create_schema_if_missing: true }, WHO);
+        return {
+          op: "add_dep",
+          ref_id: ref,
+          target,
+          already: false,
+          text: `"${label(a.properties)}" now depends on "${label(b.properties)}".`,
+        };
+      }
+      case "remove_dep": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        const a = await get(ref);
+        if (a.node_type !== FEATURE) throw new Error(`${WHO}: remove_dep requires a Feature as ref_id, not a ${a.node_type}`);
+        const b = await getNode(ctx, target, WHO);
+        const er = await call(ctx, "graph/graph-edges", { ref_ids: [ref], among: [target] }, WHO);
+        const exists = ((er?.edges ?? []) as Array<{ source: string; target: string; edge_type: string }>).some(
+          (e) => e.edge_type === DEPENDS_ON && e.source === ref && e.target === target,
+        );
+        const targetLabel = b ? label(b.properties) : target;
+        if (!exists) {
+          return {
+            op: "remove_dep",
+            ref_id: ref,
+            target,
+            removed: false,
+            text: `"${label(a.properties)}" did not depend on "${targetLabel}".`,
+          };
+        }
+        await call(ctx, "graph/delete-edge", { source_ref_id: ref, edge_type: DEPENDS_ON, target_ref_id: target }, WHO);
+        return {
+          op: "remove_dep",
+          ref_id: ref,
+          target,
+          removed: true,
+          text: `Removed dependency: "${label(a.properties)}" no longer depends on "${targetLabel}".`,
+        };
+      }
       case "choose": {
         const r = await choose(ctx, need(cfg.ref_id, "ref_id"), cfg.reason?.trim() || "chosen", WHO);
         return { op: cfg.op, ref_id: r.ref_id, text: `Chose "${clip(String(r.text ?? ""), 80)}".` };
@@ -406,7 +538,12 @@ export default defineStep({
           return { op: cfg.op, ref_id: n.ref_id, text: `Cleared ${field}.` };
         }
         const data: Record<string, unknown> = { [field]: field === "sequence" ? Number(raw) : field === "builds_in" ? normBuildsIn(raw, WHO) : field === "repos" ? JSON.stringify(reposOf(raw, WHO)) : raw };
-        if (field === "sequence" && !Number.isFinite(data["sequence"])) throw new Error(`${WHO}: sequence is a number`);
+        if (field === "sequence") {
+          const seq = Number(data["sequence"]);
+          if (!Number.isFinite(seq) || (n.node_type === FEATURE && (!Number.isInteger(seq) || seq < 1))) {
+            throw new Error(`${WHO}: ${n.node_type === FEATURE ? "feature sequence must be a positive integer" : "sequence is a number"}`);
+          }
+        }
         if (TEXT_NAMED.has(n.node_type) && field === "text") data["name"] = clip(raw);
         await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
         return { op: cfg.op, ref_id: n.ref_id, text: `Updated the ${n.node_type}'s ${field}.` };

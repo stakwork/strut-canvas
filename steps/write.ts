@@ -123,11 +123,11 @@ function normBool(raw: any): boolean {
 }
 const FIELD_ALIAS: Record<string, string> = { summary: "description" };
 const STAMPED_TYPES = new Set(["Brief", "UserStory", "Requirement", "Milestone", "Feature", "Initiative"]);
-const ONLY: Record<string, string> = { brief: "brief", stories: "stories", milestones: "milestones", features: "features", architecture: "architectures", edit: "edits", delete: "deletes" };
+const ONLY: Record<string, string> = { brief: "brief", stories: "stories", milestones: "milestones", features: "features", dependencies: "dependencies", architecture: "architectures", edit: "edits", delete: "deletes" };
 
 export default defineStep({
   type: "stadeum/canvas/write",
-  description: "Apply a canvas BATCH plan (typed, from the job agent) to the graph, validated entirely before anything is written. deletes remove a card and what is under it, kept so a person can restore it. edits may set `status` on the initiative, a milestone or a feature (planned, active, done, dropped; 'in progress' and 'done' are taken) and the `blocked` flag (+ `blocked_reason`). A person's cards are left alone unless allow_human.",
+  description: "Apply a canvas BATCH plan (typed, from the job agent) to the graph, validated entirely before anything is written. Supports optional `sequence` and `depends_on` on features, `dependencies` ([{ from, to, remove? }]), and edits on Feature.sequence (empty string/null clears it), rejecting cross-initiative, self, and circular dependencies before writing anything. deletes remove a card and what is under it, kept so a person can restore it. edits may set `status` on the initiative, a milestone or a feature (planned, active, done, dropped; 'in progress' and 'done' are taken) and the `blocked` flag (+ `blocked_reason`). A person's cards are left alone unless allow_human.",
   input: z.object({
     plan: z.any(),
     context: z.any(),
@@ -166,15 +166,16 @@ export default defineStep({
       new_initiative: plan.new_initiative && String(plan.new_initiative.name ?? "").trim() ? plan.new_initiative : null,
       brief: plan.brief && String(plan.brief.text ?? "").trim() ? plan.brief : null,
       stories: arr(plan.stories), milestones: arr(plan.milestones), features: arr(plan.features),
+      dependencies: arr(plan.dependencies),
       architectures: arr(plan.architectures), edits: arr(plan.edits), deletes: arr(plan.deletes), moves: arr(plan.moves),
     };
     const present = (k: string) => (k === "brief" ? !!P.brief : k === "new_initiative" ? !!P.new_initiative : (P as any)[k].length > 0);
-    const keys = ["new_initiative", "brief", "stories", "milestones", "features", "architectures", "edits", "deletes", "moves"];
+    const keys = ["new_initiative", "brief", "stories", "milestones", "features", "dependencies", "architectures", "edits", "deletes", "moves"];
     if (cfg.expected_action && ONLY[cfg.expected_action]) {
       const stray = keys.filter((k) => k !== ONLY[cfg.expected_action!] && present(k));
       if (stray.length) throw new Error(`canvas: the action was fixed to "${cfg.expected_action}" but the plan also has ${stray.join(", ")}. Nothing was written.`);
     }
-    if (!keys.some(present)) throw new Error("canvas: the plan has nothing to write (expected any of: new_initiative, brief, stories, milestones, features, architectures, edits, deletes, moves). Nothing was written.");
+    if (!keys.some(present)) throw new Error("canvas: the plan has nothing to write (expected any of: new_initiative, brief, stories, milestones, features, dependencies, architectures, edits, deletes, moves). Nothing was written.");
 
     const newInit = !!P.new_initiative;
     if (!newInit && !c.initiative_ref) throw new Error("canvas: no initiative to write under — there is no `about` node and the plan does not create an initiative (new_initiative). Nothing was written.");
@@ -186,7 +187,14 @@ export default defineStep({
       ? { ref: newPh(), name: String(P.new_initiative.name).trim(), briefs: [], stories: [], milestones: [], features: [] }
       : (() => {
           const i = c.initiative;
-          const feat = (f: any) => ({ ref: f.ref_id, name: f.name, satisfies: [...(f.satisfies ?? [])], architecture: (f.architecture ?? []).map((a: any) => ({ ref: a.ref_id, name: a.name })) });
+          const feat = (f: any) => ({
+            ref: f.ref_id,
+            name: f.name,
+            sequence: f.sequence,
+            depends_on: Array.isArray(f.depends_on) ? [...f.depends_on] : undefined,
+            satisfies: [...(f.satisfies ?? [])],
+            architecture: (f.architecture ?? []).map((a: any) => ({ ref: a.ref_id, name: a.name })),
+          });
           return {
             ref: c.initiative_ref, name: i.node?.name,
             briefs: i.briefs.map((b: any) => ({ ref: b.ref_id, name: b.name, text: b.text, created_by_kind: b.created_by_kind })),
@@ -274,7 +282,7 @@ export default defineStep({
     const msLists = new Map<string, any[]>();
     const touchedInits = new Set<string>();
     const movedSet = new Set<string>();
-    const editSeq = new Map<string, number>(P.edits.filter((e: any) => String(e?.field ?? "").trim() === "sequence" && Number.isFinite(Number(e.value))).map((e: any): [string, number] => [String(e.ref_id), Number(e.value)]));
+    const editSeq = new Map<string, number>(P.edits.filter((e: any) => String(e?.field ?? "").trim() === "sequence" && e?.value !== null && e?.value !== undefined && String(e.value).trim() !== "" && Number.isFinite(Number(e.value))).map((e: any): [string, number] => [String(e.ref_id), Number(e.value)]));
     const gget = async (ref: string): Promise<any> => { try { const r: any = await call(ctx, "graph/graph-get", { ref_id: ref }); return r && typeof r === "object" && r.ref_id ? r : null; } catch { return null; } };
     const isDel = (n: any) => !live(n?.properties);
     const nbr = async (ref: string, edge: string, dir: "forward" | "reverse"): Promise<any[]> => {
@@ -402,6 +410,18 @@ export default defineStep({
     for (const r0 of [...movedSet]) { const stack = [r0]; while (stack.length) { const x = stack.pop()!; for (const ch of arr(c.index?.[x]?.children)) if (!movedSet.has(ch)) { movedSet.add(ch); stack.push(ch); } } }
     const moveEdge = (cmd: any, parent: string) => (cmd.reverse ? { source_ref_id: cmd.ref, edge_type: cmd.edge, target_ref_id: parent } : { source_ref_id: parent, edge_type: cmd.edge, target_ref_id: cmd.ref });
 
+    // a node of this initiative's canvas: its subtree (c.index) or the initiative itself (status / blocked only)
+    const nodeOf = (ref: string): any => (ref === c.initiative_ref ? { type: "Initiative", name: c.initiative?.node?.name ?? model.name, created_by_kind: c.initiative?.node?.created_by_kind ?? null, made_by: c.initiative?.node?.made_by ?? null } : c.index?.[ref]);
+    const mine = (ref: string, anyAuthor = false) => {
+      const n = nodeOf(ref);
+      if (!n) throw new Error(`canvas: ${ref} is not part of this initiative's canvas subtree (initiative, brief, stories, requirements, milestones, features, architecture). I only edit those. Nothing was written.`);
+      const human = n.created_by_kind === "human" || n.made_by === "user";
+      const ours = n.created_by_kind === "strut" || n.created_by_kind === "jamie";
+      const unstamped = n.type === "Architecture";
+      if (!anyAuthor && (human || (!ours && !unstamped)) && !cfg.allow_human) throw new Error(`canvas: "${clip(String(n.name), 60)}" (${n.type}) was ${human ? "written by a person" : "not made by strut or jamie"}. I only edit or delete what strut/jamie made, unless the person asks for it (allow_human). Nothing was written.`);
+      return n;
+    };
+
     const resolveReq = (spec: string, fname: string) => {
       const s = String(spec ?? "").trim();
       const reqs = allReqs();
@@ -422,16 +442,34 @@ export default defineStep({
         f._ms = ms;
         f._sat = [...new Set<string>(arr(f.satisfies).map((s: any) => resolveReq(s, name)))];
         if (f._sat.length) need.add("satisfies");
+        if (f.sequence !== undefined && f.sequence !== null && String(f.sequence).trim() !== "") {
+          const seqNum = Number(f.sequence);
+          if (!Number.isInteger(seqNum) || seqNum < 1) throw new Error(`canvas: feature "${name}" sequence must be a positive integer, got "${f.sequence}". Nothing was written.`);
+          f._seq = seqNum;
+        }
+        f._deps = [...new Set<string>(arr(f.depends_on).map((d: any) => nonEmpty(d, `a depends_on entry of feature "${name}"`)))];
       }
       for (const f of P.features) {
         const ms = f._ms; const name = String(f.name).trim();
         let ex = ms.features.find((x: any) => norm(x.name) === norm(name));
         let fref: string;
-        if (!ex) { fref = mk(ms.ref, "HAS_FEATURE", "Feature", { name, status: "planned", ...stamp() }); ex = { ref: fref, name, satisfies: [], architecture: [] }; ms.features.push(ex); }
-        else { fref = ex.ref; }
+        if (!ex) {
+          fref = mk(ms.ref, "HAS_FEATURE", "Feature", { name, status: "planned", ...(f._seq !== undefined ? { sequence: f._seq } : {}), ...stamp() });
+          ex = { ref: fref, name, sequence: f._seq, depends_on: [], satisfies: [], architecture: [] };
+          ms.features.push(ex);
+        } else {
+          fref = ex.ref;
+        }
+        f._ref = fref;
         let added = 0;
+        if (f._seq !== undefined && !fref.startsWith("$") && Number(ex.sequence) !== f._seq) {
+          mine(fref);
+          cmds.push({ k: "patch", ref: fref, type: "Feature", data: { sequence: f._seq }, label: name });
+          ex.sequence = f._seq;
+          added++;
+        }
         for (const rr of f._sat) if (!ex.satisfies.includes(rr)) { cmds.push({ k: "link", from: fref, edge: "SATISFIES", to: rr, label: name }); ex.satisfies.push(rr); added++; }
-        if (!added && !fref.startsWith("$")) skipped.push({ what: `feature "${name}"`, reason: "already exists with these requirements" });
+        if (!added && !fref.startsWith("$") && !f._deps.length) skipped.push({ what: `feature "${name}"`, reason: "already exists with these requirements" });
         if (!ex.satisfies.length) skipped.push({ what: `feature "${name}"`, reason: "satisfies no requirement yet (say which it meets)" });
       }
     }
@@ -456,19 +494,9 @@ export default defineStep({
       }
     }
 
-    // a node of this initiative's canvas: its subtree (c.index) or the initiative itself (status / blocked only)
-    const nodeOf = (ref: string): any => (ref === c.initiative_ref ? { type: "Initiative", name: c.initiative?.node?.name ?? model.name, created_by_kind: c.initiative?.node?.created_by_kind ?? null, made_by: c.initiative?.node?.made_by ?? null } : c.index?.[ref]);
-    const mine = (ref: string, anyAuthor = false) => {
-      const n = nodeOf(ref);
-      if (!n) throw new Error(`canvas: ${ref} is not part of this initiative's canvas subtree (initiative, brief, stories, requirements, milestones, features, architecture). I only edit those. Nothing was written.`);
-      const human = n.created_by_kind === "human" || n.made_by === "user";
-      const ours = n.created_by_kind === "strut" || n.created_by_kind === "jamie";
-      const unstamped = n.type === "Architecture";
-      if (!anyAuthor && (human || (!ours && !unstamped)) && !cfg.allow_human) throw new Error(`canvas: "${clip(String(n.name), 60)}" (${n.type}) was ${human ? "written by a person" : "not made by strut or jamie"}. I only edit or delete what strut/jamie made, unless the person asks for it (allow_human). Nothing was written.`);
-      return n;
-    };
     if (P.edits.length) {
       const byRef: Record<string, Record<string, any>> = {};
+      const delByRef: Record<string, string[]> = {};
       for (const e of P.edits) {
         const ref = nonEmpty(e.ref_id, "an edit's ref_id");
         const k0 = String(e.field ?? "").trim();
@@ -479,10 +507,25 @@ export default defineStep({
         if (STAMP_KEY.test(k0)) throw new Error(`canvas: "${k0}" is a stamp field; created_at, updated_at, created_by and created_by_kind are set by code/system only. Nothing was written.`);
         const k = n.type === "Architecture" ? (FIELD_ALIAS[k0] ?? k0) : n.type === "Brief" && k0 === "title" ? "name" : isFlag ? k0.toLowerCase() : k0;
         if (!allowed.includes(k)) throw new Error(`canvas: field "${k0}" cannot be edited on ${n.type} (allowed: ${allowed.join(", ")}). Requirement status is a person's act (accept/drop). Nothing was written.`);
-        if (k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(Number(e.value)))) throw new Error(`canvas: sequence must be a number, got "${e.value}". Nothing was written.`);
-        (byRef[ref] ??= {})[k] = k === "status" ? normStatus(n.type, e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
+        const clearSeq = n.type === "Feature" && k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        if (k === "sequence" && !clearSeq) {
+          const num = Number(e.value);
+          if (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(num) || (n.type === "Feature" && (!Number.isInteger(num) || num < 1))) {
+            throw new Error(`canvas: ${n.type === "Feature" ? "feature sequence must be a positive integer" : "sequence must be a number"}, got "${e.value}". Nothing was written.`);
+          }
+        }
+        if (clearSeq) {
+          const list = (delByRef[ref] ??= []);
+          if (!list.includes("sequence")) list.push("sequence");
+          if (byRef[ref]) delete byRef[ref]!["sequence"];
+        } else {
+          if (delByRef[ref]) delByRef[ref] = delByRef[ref]!.filter((f) => f !== k);
+          (byRef[ref] ??= {})[k] = k === "status" ? normStatus(n.type, e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
+        }
       }
-      for (const [ref, fields] of Object.entries(byRef)) {
+      for (const ref of new Set([...Object.keys(byRef), ...Object.keys(delByRef)])) {
+        const fields = byRef[ref] ?? {};
+        const del = delByRef[ref] ?? [];
         const n = nodeOf(ref);
         if (n.type === "Initiative" && fields.name !== undefined) {
           const dup = (await dupInitiative(String(fields.name), ref)) ?? (newInit && norm(P.new_initiative.name) === norm(fields.name) ? { id: "(this plan)", name: P.new_initiative.name } : null);
@@ -492,7 +535,7 @@ export default defineStep({
         if (fields.blocked_reason && fields.blocked === undefined) throw new Error(`canvas: a blocked_reason needs blocked: true in the same edit. Nothing was written.`);
         if (fields.blocked === false && fields.blocked_reason) throw new Error(`canvas: an unblocked node has no blocked_reason. Nothing was written.`);
         if ((n.type === "UserStory" || n.type === "Requirement") && fields.text !== undefined && fields.name === undefined) fields.name = clip(String(fields.text));
-        cmds.push({ k: "patch", ref, type: n.type, data: { ...fields }, label: String(fields.name ?? n.name) });
+        cmds.push({ k: "patch", ref, type: n.type, data: { ...fields }, ...(del.length ? { del } : {}), label: String(fields.name ?? n.name) });
       }
     }
     if (P.deletes.length) {
@@ -518,6 +561,109 @@ export default defineStep({
     // MILESTONE SEQUENCE: 1..n, no gaps. When milestones were added or deleted, number the whole set again in its order.
     // A milestone that is not strut/jamie's (a person's) is never renumbered: then nothing is, and a note says so.
     const delAll = new Set<string>(cmds.filter((x) => x.k === "delete").flatMap((x) => x.covered ?? [x.ref]));
+
+    // FEATURE DEPENDENCIES: validate every `depends_on` on features and `plan.dependencies` against live features in this
+    // initiative (including features created in this plan), rejecting self-edges and cycles before anything is written.
+    const depReqs: Array<{ fromSpec: string; fromRef?: string; toSpec: string; remove: boolean; where: string }> = [];
+    for (const f of P.features) {
+      for (const toSpec of f._deps ?? []) {
+        depReqs.push({ fromSpec: String(f.name).trim(), fromRef: f._ref, toSpec, remove: false, where: `depends_on of feature "${String(f.name).trim()}"` });
+      }
+    }
+    for (const d of P.dependencies) {
+      const fromSpec = nonEmpty(d?.from, "a dependency's from");
+      const toSpec = nonEmpty(d?.to, "a dependency's to");
+      depReqs.push({ fromSpec, toSpec, remove: Boolean(d?.remove), where: "dependency" });
+    }
+    if (depReqs.length) {
+      const liveFeats = allFeatures().filter((f: any) => !delAll.has(f.ref));
+      const featByRef = new Map<string, any>(liveFeats.map((f: any) => [f.ref, f]));
+      const resolveFeat = (spec: string, where: string) => {
+        const s = String(spec ?? "").trim();
+        const byId = featByRef.get(s);
+        if (byId) return byId;
+        const hits = liveFeats.filter((x: any) => norm(x.name) === norm(s));
+        if (hits.length > 1) throw new Error(`canvas: ${where} "${clip(s, 80)}" matches multiple features in this initiative; pass its ref_id instead. Nothing was written.`);
+        if (hits.length === 1) return hits[0];
+        throw new Error(`canvas: ${where} "${clip(s, 80)}" does not match any live feature in this initiative (known: ${liveFeats.map((x: any) => `"${clip(String(x.name), 40)}"`).join(", ") || "none"}). Dependencies must stay within the same initiative. Nothing was written.`);
+      };
+      const adj = new Map<string, Set<string>>();
+      const hasReadDeps = liveFeats.some((f: any) => !String(f.ref).startsWith("$") && Array.isArray(f.depends_on));
+      if (hasReadDeps) {
+        for (const f of liveFeats) {
+          for (const t of arr(f.depends_on)) {
+            if (featByRef.has(t) && t !== f.ref) {
+              if (!adj.has(f.ref)) adj.set(f.ref, new Set());
+              adj.get(f.ref)!.add(t);
+            }
+          }
+        }
+      } else {
+        const existingIds = liveFeats.map((f: any) => f.ref).filter((r: string) => !r.startsWith("$"));
+        for (let i = 0; i < existingIds.length; i += 1000) {
+          const batch = existingIds.slice(i, i + 1000);
+          const rest = existingIds.length > 1000 ? [...existingIds.slice(0, i), ...existingIds.slice(i + 1000)] : [];
+          const er: any = await call(ctx, "graph/graph-edges", { ref_ids: batch, ...(rest.length ? { among: rest.slice(0, 5000) } : {}) });
+          if (typeof er === "string") throw new Error(`canvas: could not read existing feature dependencies: ${er}. Nothing was written.`);
+          for (const e of er?.edges ?? []) {
+            if (e.edge_type !== "DEPENDS_ON") continue;
+            if (!featByRef.has(e.source) || !featByRef.has(e.target) || e.source === e.target) continue;
+            if (!adj.has(e.source)) adj.set(e.source, new Set());
+            adj.get(e.source)!.add(e.target);
+          }
+        }
+      }
+      for (const req of depReqs) {
+        const fromFeat = req.fromRef ? featByRef.get(req.fromRef) : resolveFeat(req.fromSpec, `${req.where} (from)`);
+        if (!fromFeat) throw new Error(`canvas: ${req.where}: feature "${clip(req.fromSpec, 80)}" is deleted or not in this initiative. Nothing was written.`);
+        const toFeat = resolveFeat(req.toSpec, `${req.where} (to)`);
+        if (fromFeat.ref === toFeat.ref) throw new Error(`canvas: feature "${clip(String(fromFeat.name), 80)}" cannot depend on itself. Nothing was written.`);
+        const curSet = adj.get(fromFeat.ref);
+        if (req.remove) {
+          if (curSet?.has(toFeat.ref)) {
+            curSet.delete(toFeat.ref);
+            cmds.push({ k: "unlink_dep", from: fromFeat.ref, to: toFeat.ref, fromName: fromFeat.name, toName: toFeat.name });
+          } else {
+            skipped.push({ what: `dependency "${clip(String(fromFeat.name), 50)}" → "${clip(String(toFeat.name), 50)}"`, reason: "does not exist" });
+          }
+        } else {
+          if (curSet?.has(toFeat.ref)) {
+            skipped.push({ what: `dependency "${clip(String(fromFeat.name), 50)}" → "${clip(String(toFeat.name), 50)}"`, reason: "already exists" });
+          } else {
+            if (!adj.has(fromFeat.ref)) adj.set(fromFeat.ref, new Set());
+            adj.get(fromFeat.ref)!.add(toFeat.ref);
+            cmds.push({ k: "link_dep", from: fromFeat.ref, to: toFeat.ref, fromName: fromFeat.name, toName: toFeat.name });
+          }
+        }
+      }
+      // Cycle check across the resulting dependency graph before writing anything.
+      const color = new Map<string, 0 | 1 | 2>();
+      const stack: string[] = [];
+      const dfs = (u: string): string[] | null => {
+        color.set(u, 1);
+        stack.push(u);
+        for (const v of adj.get(u) ?? []) {
+          const st = color.get(v) ?? 0;
+          if (st === 1) return [...stack.slice(stack.indexOf(v)), v];
+          if (st === 0) {
+            const cyc = dfs(v);
+            if (cyc) return cyc;
+          }
+        }
+        stack.pop();
+        color.set(u, 2);
+        return null;
+      };
+      for (const u of adj.keys()) {
+        if ((color.get(u) ?? 0) === 0) {
+          const cyc = dfs(u);
+          if (cyc) {
+            const chainNames = cyc.map((id) => `"${clip(String(featByRef.get(id)?.name ?? id), 50)}"`);
+            throw new Error(`canvas: circular dependency detected (${chainNames.join(" → ")}). Feature dependencies must be acyclic. Nothing was written.`);
+          }
+        }
+      }
+    }
     {
       const delRefs = delAll;
       const msDeleted = model.milestones.some((m: any) => delRefs.has(m.ref));
@@ -638,11 +784,16 @@ export default defineStep({
       }
       throw new Error(`canvas: writing ${type} kept failing on undeclared attributes`);
     };
-    const patchNode = async (ref: string, type: string, data: Record<string, any>, op: string): Promise<boolean> => {
+    const patchNode = async (ref: string, type: string, data: Record<string, any>, op: string, del?: string[]): Promise<boolean> => {
       const d = finalUpdate(ref, type, data, op);
+      const delList = arr(del).filter(Boolean);
       for (let i = 0; i < 12; i++) {
-        if (!Object.keys(d).length) return false;
-        const r = await call(ctx, "graph/edit-node", { ref_id: ref, node_data: d });
+        if (!Object.keys(d).length && !delList.length) return false;
+        const r = await call(ctx, "graph/edit-node", {
+          ref_id: ref,
+          ...(Object.keys(d).length ? { node_data: d } : {}),
+          ...(delList.length ? { properties_to_be_deleted: delList } : {}),
+        });
         if (r && typeof r === "object" && r.status === "Success") return true;
         const msg = String(r);
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
@@ -654,6 +805,9 @@ export default defineStep({
       }
       return false;
     };
+    const depChanges: Array<{ op: "added" | "removed"; from: { ref_id: string; name: string }; to: { ref_id: string; name: string } }> = [];
+    const depLinkedDone: Array<{ from: string; to: string }> = [];
+    const depUnlinkedDone: Array<{ from: string; to: string }> = [];
     try {
       for (const cmd of [...cmds, ...touches]) {
         if (cmd.k === "create") {
@@ -663,8 +817,22 @@ export default defineStep({
         } else if (cmd.k === "link") {
           const r = await call(ctx, "graph/create-triplet", { source_ref_id: R(cmd.from), edge_type: cmd.edge, target_ref_id: R(cmd.to) });
           if (!(r && typeof r === "object" && r.edge_ref_id)) throw new Error(`canvas: could not link ${cmd.label} -[${cmd.edge}]-> ${cmd.to}: ${String(r)}`);
+        } else if (cmd.k === "link_dep") {
+          const from = R(cmd.from) as string;
+          const to = R(cmd.to) as string;
+          const r = await call(ctx, "graph/create-triplet", { source_ref_id: from, edge_type: "DEPENDS_ON", target_ref_id: to, create_schema_if_missing: true });
+          if (!(r && typeof r === "object" && r.edge_ref_id)) throw new Error(`canvas: could not link dependency "${cmd.fromName}" -[DEPENDS_ON]-> "${cmd.toName}": ${String(r)}`);
+          depLinkedDone.push({ from, to });
+          depChanges.push({ op: "added", from: { ref_id: from, name: cmd.fromName }, to: { ref_id: to, name: cmd.toName } });
+        } else if (cmd.k === "unlink_dep") {
+          const from = R(cmd.from) as string;
+          const to = R(cmd.to) as string;
+          const d = await call(ctx, "graph/delete-edge", { source_ref_id: from, edge_type: "DEPENDS_ON", target_ref_id: to });
+          if (typeof d === "string") throw new Error(`canvas: could not remove dependency "${cmd.fromName}" -[DEPENDS_ON]-> "${cmd.toName}": ${d}`);
+          depUnlinkedDone.push({ from, to });
+          depChanges.push({ op: "removed", from: { ref_id: from, name: cmd.fromName }, to: { ref_id: to, name: cmd.toName } });
         } else if (cmd.k === "patch") {
-          await patchNode(cmd.ref, cmd.type, cmd.data, "update");
+          await patchNode(cmd.ref, cmd.type, cmd.data, "update", cmd.del);
           if (cmd.data.blocked !== undefined || cmd.data.status !== undefined) {
             // read back: a status or blocked write that did not stick is an error, not a success
             const back: any = await call(ctx, "graph/graph-get", { ref_id: cmd.ref });
@@ -695,6 +863,8 @@ export default defineStep({
         }
       }
     } catch (e: any) {
+      for (const dl of depLinkedDone.reverse()) { try { await call(ctx, "graph/delete-edge", { source_ref_id: dl.from, edge_type: "DEPENDS_ON", target_ref_id: dl.to }); } catch { /* best effort */ } }
+      for (const du of depUnlinkedDone.reverse()) { try { await call(ctx, "graph/create-triplet", { source_ref_id: du.from, edge_type: "DEPENDS_ON", target_ref_id: du.to, create_schema_if_missing: true }); } catch { /* best effort */ } }
       const nMoved = movedDone.length;
       for (const m of movedDone.reverse()) { try { await call(ctx, "graph/delete-edge", moveEdge(m.cmd, m.dest)); await call(ctx, "graph/create-triplet", moveEdge(m.cmd, m.cmd.from)); if (m.cmd.undo) await call(ctx, "graph/edit-node", { ref_id: m.cmd.ref, node_data: m.cmd.undo }); } catch { /* best effort */ } }
       let undone = 0;
@@ -722,13 +892,24 @@ export default defineStep({
     else if (emptyMs) next = `Next: features for milestone "${emptyMs.name}" (or brainstorm how to meet the requirements).`;
     else if (noArch) next = `Next: the architecture of feature "${noArch.name}" (follow a decided brainstorm if there is one).`;
     else next = "Next: implement a feature with code jobs that return pull requests.";
+    const addedDeps = depChanges.filter((d) => d.op === "added").length;
+    const removedDeps = depChanges.filter((d) => d.op === "removed").length;
+    if (addedDeps) bt["linked DEPENDS_ON"] = addedDeps;
+    if (removedDeps) bt["removed DEPENDS_ON"] = removedDeps;
     const summary = Object.entries(bt).map(([k, v]) => `${v} ${k}`).join(", ");
     const lines = written.map((w) => `- ${w.op}${w.soft ? " (soft)" : ""} ${w.node_type}: ${w.name}${w.from ? ` (${w.from.name} → ${w.to.name})` : ""}${w.removed > 1 ? ` (+${w.removed - 1} under it)` : ""}`);
+    const depLines = depChanges.map((d) => d.op === "added"
+      ? `- linked dependency: "${d.from.name}" depends on "${d.to.name}"`
+      : `- removed dependency: "${d.from.name}" no longer depends on "${d.to.name}"`);
     const statusLines = cmds.filter((x) => x.k === "patch" && (x.data.status !== undefined || x.data.blocked !== undefined)).map((x) => [
       x.data.status !== undefined ? `- status of ${x.type} "${clip(String(x.label), 60)}" is now ${x.data.status}` : "",
       x.data.blocked !== undefined ? `- ${x.type} "${clip(String(x.label), 60)}" is ${x.data.blocked ? `now blocked${x.data.blocked_reason ? `: ${x.data.blocked_reason}` : ""}` : "no longer blocked"}` : "",
     ].filter(Boolean).join("\n"));
     const sk = skipped.map((s) => `- skipped ${s.what}: ${s.reason}`);
+    if (!artifacts.length && depChanges.length) {
+      const first = depChanges[0]!;
+      artifacts.push({ id: `canvas-Feature-${first.from.ref_id}`, kind: "app", app: "stadeum/canvas/canvas", input: { at: first.from.ref_id }, label: "Canvas", title: `Feature: ${clip(String(first.from.name), 80)}`, content: { focus: first.from.ref_id, layout: "tree", node_type: "Feature", op: "updated" } });
+    }
 
     // NEAR MATCHES: each new card against the live cards of its type the initiative already had (read before the write).
     // Nothing is refused: the caller decides, and `tidy` has a model look after every write.
@@ -758,7 +939,7 @@ export default defineStep({
       near.push(`${LABEL[cmd.type]} "${clip(text, 80)}" is close to "${clip(best.x.text, 80)}" (${best.x.ref_id}): if they are one, edit "${clip(best.x.text, 80)}" and delete "${clip(text, 80)}".`);
     }
     const text = [
-      `canvas: ${summary || "nothing written"}.`, ...lines, ...statusLines, ...sk, ...near,
+      `canvas: ${summary || "nothing written"}.`, ...lines, ...depLines, ...statusLines, ...sk, ...near,
       touched.length ? `- touched (updated_at refreshed): ${touched.length} existing node(s)` : "",
       ...notes.filter((n) => /^Milestone sequence/.test(n)).map((n) => `NOTE ${n}`),
       ignoredStamps.length ? `WARNING ignored caller-provided stamp fields (code sets them): ${ignoredStamps.join(", ")}` : "",
@@ -770,6 +951,7 @@ export default defineStep({
       ignored_stamp_fields: ignoredStamps, notes,
       stamped: { by_kind: by, created_at: "ISO-8601 UTC ms from the step clock at write time", updated_at: sendUpdated ? "sent (send_updated_at: true)" : "not sent (system-owned)", first_stamp: firstStamp },
       stamp_log: stampLog, artifacts, text, summary, next,
+      ...(depChanges.length ? { dependencies: depChanges } : {}),
       ...(similar.length ? { similar } : {}),
     };
   },
