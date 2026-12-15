@@ -184,6 +184,14 @@ function unlinkedOf(raw: unknown): Set<string> {
   return out;
 }
 
+const isCanvasArtifact = (a: Record<string, unknown>): boolean => {
+  const kind = String(a["kind"] ?? "");
+  if (kind === "graph" || kind === "prd") return true;
+  const app = a["app"];
+  const appName = typeof app === "string" ? app : (app && typeof app === "object" ? String((app as Record<string, unknown>)["name"] ?? "") : "");
+  return appName === "stadeum/canvas/canvas";
+};
+
 function parsePrs(artifacts: Array<Record<string, unknown>>): PrInfo[] {
   const prs: PrInfo[] = [];
   for (const a of artifacts) {
@@ -489,7 +497,7 @@ export default defineStep({
         }
       }
 
-      const hay = [title ?? "", ...delivered.map((a) => `${a.title} ${a.summary ?? ""}`)].join(" ").trim();
+      const hay = [title ?? "", ...rawArts.filter((a) => !isCanvasArtifact(a)).map((a) => `${String(a["title"] ?? "")} ${typeof a["summary"] === "string" ? a["summary"] : ""}`)].join(" ").trim();
       if (!hay) continue;
       const candidates = matchGoals("job", j.job, hay, goals, cfg.threshold);
       if (candidates.length) {

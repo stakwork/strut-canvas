@@ -77,6 +77,14 @@ function unlinkedOf(raw: unknown): Set<string> {
   return out;
 }
 
+const isCanvasArtifact = (a: Record<string, unknown>): boolean => {
+  const kind = String(a["kind"] ?? "");
+  if (kind === "graph" || kind === "prd") return true;
+  const app = a["app"];
+  const appName = typeof app === "string" ? app : (app && typeof app === "object" ? String((app as Record<string, unknown>)["name"] ?? "") : "");
+  return appName === "stadeum/canvas/canvas";
+};
+
 const artifact = z.object({ title: z.string().default(""), kind: z.string().optional(), url: z.string().optional(), summary: z.string().optional() }).passthrough();
 
 export default defineStep({
@@ -109,7 +117,7 @@ export default defineStep({
 
     const hay = kind === "chat"
       ? `${cfg.title ?? ""} ${cfg.summary ?? ""}`.trim()
-      : [cfg.title ?? "", ...cfg.artifacts.map((a) => `${a.title} ${a.summary ?? ""}`)].join(" ").trim();
+      : [cfg.title ?? "", ...cfg.artifacts.filter((a) => !isCanvasArtifact(a)).map((a) => `${a.title} ${a.summary ?? ""}`)].join(" ").trim();
     const tokens = tokenize(hay);
     if (!tokens.size) {
       return {

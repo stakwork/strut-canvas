@@ -619,13 +619,24 @@ describe("stadeum/canvas", () => {
       if (prompt.includes("<transcript>")) return { title: "Team billing", discussed: [], decided: [], actions: [], open: [] };
       // The pass's judges: every pair shown, by the ids it was given (or a judge that fails, when scripted so).
       if (scripted!.failJudge) throw new Error("the scripted judge failed");
+      const isWork = prompt.includes("<work>");
       const pairs: Array<Record<string, unknown>> = [];
       let head = "";
+      let kind: "job" | "chat" = "job";
       for (const line of prompt.split("\n")) {
-        const h = /^## (?:Card|Job) (\S+?):? /.exec(line);
-        if (h) head = h[1]!;
-        const c = /^- (\S+): /.exec(line);
-        if (c && head) pairs.push(prompt.includes("<jobs>") ? { job: head, ref_id: c[1], built: scripted!.built.has(c[1]!), why: "scripted" } : { card: head, ref_id: c[1], same: scripted!.same.has(c[1]!), why: "scripted: the same need in other words" });
+        const h = /^## (Card|Job|Chat) (\S+?):? /.exec(line);
+        if (h) {
+          kind = h[1] === "Chat" ? "chat" : "job";
+          head = h[2]!;
+        }
+        const c = isWork ? /^- \[[^\]]+\] (\S+): /.exec(line) : /^- (\S+): /.exec(line);
+        if (c && head) {
+          pairs.push(
+            isWork
+              ? { kind, id: head, ref_id: c[1], matched: scripted!.built.has(c[1]!), why: "scripted" }
+              : { card: head, ref_id: c[1], same: scripted!.same.has(c[1]!), why: "scripted: the same need in other words" },
+          );
+        }
       }
       return { pairs };
     };
@@ -764,23 +775,27 @@ describe("stadeum/canvas", () => {
     it("checks a job's turn for features, and links a job once", async () => {
       const end = (job: string, over: Record<string, unknown> = {}) => ({ event: "job.ended", job, run: "r1", workflow: "job", status: "success", title: "Build the team invoice page", artifacts: [{ title: "stakwork/app#12 Team invoice page", kind: "pull_request", url: "https://github.com/stakwork/app/pull/12" }], ...over });
       const cand = (input: Record<string, unknown>) => server("stadeum/canvas/link-candidates", input);
-      assert.match((await cand(end("job-b1", { status: "error" }))).reason, /error/);
-      assert.match((await cand(end("job-b1", { artifacts: [{ title: "Feature: Team invoice page", kind: "graph" }] }))).reason, /nothing but canvas cards/);
-      assert.match((await cand(end("job-b1", { title: "Fix the login colours", artifacts: [{ title: "stakwork/app#13 Login colours", kind: "pull_request" }] }))).reason, /no feature/);
+      assert.match((await cand(end("job-b1", { title: "", artifacts: [] }))).reason, /no meaningful title or deliverables/);
+      assert.match((await cand(end("job-b1", { title: "Fix the login colours", artifacts: [{ title: "stakwork/app#13 Login colours", kind: "pull_request" }] }))).reason, /no live Initiative, Milestone, or Feature/);
+      // Failed jobs still match so link-apply can suggest blocked status.
+      const failed = await cand(end("job-b1", { status: "error" }));
+      assert.equal(failed.stop, false, JSON.stringify(failed));
+      assert.equal(failed.state, "failed");
+      assert.equal(failed.candidates[0].ref_id, t["page"]);
       const found = await cand(end("job-b1"));
       assert.equal(found.stop, false, JSON.stringify(found));
+      assert.equal(found.state, "done");
       assert.equal(found.candidates[0].ref_id, t["page"]);
-      assert.ok(found.candidates.length <= 5);
-      // A job already on a feature (implement put it there) is skipped.
-      await server("stadeum/canvas/job-started", { feature: t["cards"], job: "job-b0" });
+      assert.ok(found.candidates.length <= 6);
+      // A job already linked to a card is excluded from that card's candidates.
+      await server("stadeum/canvas/job-started", { feature: t["page"], job: "job-b0" });
       const on = await cand(end("job-b0"));
-      assert.equal(on.stop, true);
-      assert.match(on.reason, /already on the feature "Card payments"/);
+      assert.ok(!on.candidates.some((c: { ref_id: string }) => c.ref_id === t["page"]), JSON.stringify(on));
       // Applied: only a candidate the judge said it built; twice changes nothing.
       const apply = () => server("stadeum/canvas/link-apply", { job: "job-b1", candidates: found.candidates, verdicts: [{ ref_id: t["page"], built: true, why: "x" }, { ref_id: t["pdf"], built: true, why: "not a candidate" }] });
       assert.deepEqual((await apply()).linked.map((l: { feature: string }) => l.feature), [t["page"]]);
       await apply();
-      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b1"]);
+      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b0", "job-b1"]);
     });
 
     it("makes no model call on a pass with nothing to do", async () => {
@@ -911,7 +926,7 @@ describe("stadeum/canvas", () => {
       scripted = null;
     });
 
-    it("links a job that ends after a pass began in the next pass", async () => {
+    it("links a running job immediately and refreshes it when its turn ends", async () => {
       const key = `key-${randomBytes(8).toString("hex")}`;
       process.env["STRUT_API_KEY"] = key;
       try {
@@ -926,18 +941,19 @@ describe("stadeum/canvas", () => {
       }
       scripted = { same: new Set(), built: new Set([t["page"]]) };
       const previous = new Date().toISOString();
-      // The job starts before a pass and is still working when it runs: that pass leaves it.
+      // The job starts before a pass and is still working when it runs: upkeep links active jobs immediately.
       const working = strut.run("test-slow", {}, { actor: "ada", principal: "ada", job: "job-late", title: "Build the team invoice page export" });
       await new Promise((ok) => setTimeout(ok, 400));
       const passBegan = new Date().toISOString();
       const first = await run(UPKEEP, { since: previous });
-      assert.deepEqual(first.links ?? [], [], JSON.stringify(first));
-      assert.ok(!JSON.parse((await node(t["page"])).properties.jobs).includes("job-late"));
-      assert.equal((await working).status, "success");
-      // Its turn ended after that pass began: the next pass, from then, links it — though it was last used before.
-      const next = await run(UPKEEP, { since: passBegan });
-      assert.deepEqual(next.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-late", t["page"]]], JSON.stringify(next));
+      assert.deepEqual(first.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-late", t["page"]]], JSON.stringify(first));
       assert.ok(JSON.parse((await node(t["page"])).properties.jobs).includes("job-late"));
+      assert.equal((await working).status, "success");
+      // Its turn ended after that pass began: the next pass sees it as already_linked and does not duplicate the link.
+      const next = await run(UPKEEP, { since: passBegan });
+      assert.deepEqual(next.links ?? [], [], JSON.stringify(next));
+      const jobsAfter = JSON.parse((await node(t["page"])).properties.jobs) as string[];
+      assert.equal(jobsAfter.filter((j) => j === "job-late").length, 1);
       scripted = null;
     });
   });
