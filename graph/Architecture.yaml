@@ -12,6 +12,9 @@ attributes:
   removed_reason: ?string
   removed_run: ?string
   removed_top: ?string
+  source: ?string
+  asked_by: ?string
+  source_job: ?string
 key_spec: ref_id
 index: [name, description]
 title_key: name

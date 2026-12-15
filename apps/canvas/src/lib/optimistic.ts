@@ -31,8 +31,20 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
     next = { ...c, props, ...(input.field === "name" && input.value ? { title: input.value } : {}) };
   } else if (input.op === "set_status" && input.value) {
     const v = input.value.toLowerCase();
-    if (v === "blocked") next = { ...c, state: "block", props: { ...c.props, blocked: true, ...(input.reason ? { blocked_reason: input.reason } : {}) } };
-    else next = { ...c, status: v, state: stateOf(v, false), props: { ...c.props, status: v, blocked: false } };
+    const { suggested_status: _s, suggested_status_reason: _sr, suggested_status_at: _sa, ...rest } = c.props;
+    if (v === "blocked") next = { ...c, state: "block", props: { ...rest, blocked: true, ...(input.reason ? { blocked_reason: input.reason } : {}) } };
+    else next = { ...c, status: v, state: stateOf(v, false), props: { ...rest, status: v, blocked: false } };
+  } else if (input.op === "confirm_status") {
+    const v = typeof c.props["suggested_status"] === "string" ? c.props["suggested_status"].trim().toLowerCase() : "";
+    if (v) {
+      const reason = typeof c.props["suggested_status_reason"] === "string" ? c.props["suggested_status_reason"].trim() : "";
+      const { suggested_status: _s, suggested_status_reason: _sr, suggested_status_at: _sa, ...rest } = c.props;
+      if (v === "blocked") next = { ...c, state: "block", props: { ...rest, blocked: true, ...(reason ? { blocked_reason: reason } : {}) } };
+      else next = { ...c, status: v, state: stateOf(v, false), props: { ...rest, status: v, blocked: false } };
+    }
+  } else if (input.op === "dismiss_status") {
+    const { suggested_status: _s, suggested_status_reason: _sr, suggested_status_at: _sa, ...rest } = c.props;
+    next = { ...c, props: rest };
   }
   if (!next) return null;
   return { ...plan, cards: { ...plan.cards, [c.id]: next } };

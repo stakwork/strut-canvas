@@ -1,14 +1,15 @@
 description: >-
   Keep the canvas in step, in passes rather than per card or per job turn. Over a scope: { call } (that call's
-  cards, by call_job and every tidied card made while it ran, and the jobs started from it), started once a
-  recording stops, after its summary; or { since } (the cards a model wrote, and the jobs whose newest turn ended,
-  since then), run every hour by the package's schedule. Tidy: each
-  model-written card in scope against the older live cards of its type in its initiative; one model call, reading
-  the Canvas Upkeep page, judges every close pair, and the newer card of a pair judged the same is removed
-  (Restore puts it back) when a model wrote it and nothing links to it but its parent. Link: each job in scope
-  against the live features; one model call says which it built part of, and the job is put on each. Nothing in
-  scope, or nothing close: no model call. A call's pass is kept beside its summary (upkeep.json) and shown on the
-  Calls page. Output { scope, merged, linked, removed, links, text }.
+  cards, by call_job and every tidied card made while it ran, and the jobs/chats started from it), started once a
+  recording stops, after its summary; or { since } (the cards a model wrote, active/in-progress and finished jobs
+  with their originating Jamie chats, and recent Jamie chats updated since then), run every hour by the package's
+  schedule. Tidy: each model-written card in scope against older live cards of its type in its initiative; one
+  model call, reading the Canvas Upkeep page, judges every close pair, and duplicates are removed (restorable).
+  Link: active and finished jobs and recent Jamie chats against live Initiatives, Milestones, and Features
+  (preferring the most specific match, skipping unlinked_work); one model call judges candidate pairs, records
+  matched jobs and chats (linked_by: auto, why), and writes suggested_status* (including Milestone/Initiative
+  rollups) without overwriting status directly or suggesting on dropped cards. Output { scope, judged, merged,
+  linked, chats_linked, removed, left, links, chat_links, suggestions, text }.
 input:
   call: { type: string, required: false, description: "A recorded call's job, call-…: that call's pass" }
   since: { type: string, required: false, description: "A time (ISO, or a day YYYY-MM-DD): what changed since" }
@@ -79,9 +80,9 @@ steps:
       prompt: |
         {{ page.text }}
 
-        <jobs>
+        <work>
         {{ scope.link.cards }}
-        </jobs>
+        </work>
       schema:
         type: object
         properties:
@@ -90,18 +91,26 @@ steps:
             items:
               type: object
               properties:
-                job: { type: string }
+                kind: { type: string, enum: [job, chat] }
+                id: { type: string }
                 ref_id: { type: string }
-                built: { type: boolean }
+                matched: { type: boolean }
                 why: { type: string }
-              required: [job, ref_id, built, why]
+              required: [kind, id, ref_id, matched, why]
         required: [pairs]
+  - id: has_link_apply
+    type: if
+    depends: [scope, judge_link]
+    config:
+      cond: "{{ scope.link.groups.length > 0 || (scope.link.already_linked && scope.link.already_linked.length > 0) }}"
   - id: link
     type: link-apply
-    depends: judge_link
+    depends: has_link_apply
+    when: true
     config:
       groups: "{{ scope.link.groups }}"
-      pairs: "{{ judge_link.pairs }}"
+      pairs: "{{ judge_link?.pairs }}"
+      already_linked: "{{ scope.link.already_linked }}"
   - id: keep
     type: call-upkeep
     depends: [any, tidy, link]
@@ -117,7 +126,10 @@ steps:
       judged: "{{ scope.any }}"
       merged: "{{ tidy?.merged || 0 }}"
       linked: "{{ link?.jobs || 0 }}"
+      chats_linked: "{{ link?.chats || 0 }}"
       removed: "{{ tidy?.removed }}"
       left: "{{ tidy?.left }}"
       links: "{{ link?.linked }}"
+      chat_links: "{{ link?.chats_linked }}"
+      suggestions: "{{ link?.suggestions }}"
       text: "{{ scope.text + (tidy ? '\\n' + tidy.text : '') + (link ? '\\n' + link.text : '') }}"

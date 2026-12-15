@@ -49,6 +49,50 @@ const CALL_ALOUD = ["state_call_job", "state_call_lines"];
 
 const WHO = "stadeum/canvas/brainstorm-write";
 
+// WHERE A CARD CAME FROM: the job, and what started it (a recorded call, the canvas's Jamie, a chat in Peel, a chat
+// with Jamie, another app). Stamped on each question and option as `source` and `source_job`; the canvas shows it.
+// (The same as stadeum/canvas/write's: a helper module cannot be published here.)
+// WHO ASKED (`asked_by`, a name to show): the person whose chat started the job; on a call, the speaker of the lines
+// a card cites (set per card).
+async function sourceOf(ctx: any, job: string | undefined): Promise<Record<string, string>> {
+  const j = String(job ?? "").trim();
+  if (!j) return {};
+  if (j.startsWith("call-")) return { source: "call", source_job: j };
+  let session = "";
+  let by = "";
+  let asker = "";
+  try {
+    const g: any = await call(ctx, "job/get", { job: j }, WHO);
+    const first = [...(Array.isArray(g?.runs) ? g.runs : [])].reverse().find((r: any) => r?.startedBy);
+    session = String(first?.startedBy?.session ?? "");
+    by = String(first?.startedBy?.workflow ?? "");
+    asker = String(g?.createdBy ?? "");
+  } catch { /* an unreadable job is still the source */ }
+  let asked = "";
+  if (asker && by === "orchestrator") {
+    try { const n: any = await call(ctx, "people/names", { actors: [asker] }, WHO); asked = String(n?.people?.[asker]?.name ?? "").trim(); } catch { /* no name kept */ }
+    if (!asked) asked = asker.replace(/-[0-9a-f]{12,}$/, "");
+  }
+  const app = /^app\/(.+)\/[^/]+$/.exec(j)?.[1];
+  const kind = session.startsWith("host/sphinx/") ? "peel"
+    : session.startsWith("host/voice/") ? "call"
+    : app === "stadeum/canvas/canvas" || session.startsWith("canvas-") ? "canvas"
+    : app ? `app:${app}`
+    : by === "orchestrator" && session ? "chat"
+    : "job";
+  return { source: kind, source_job: j, ...(asked ? { asked_by: asked } : {}) };
+}
+const SOURCE = ["source", "source_job", "asked_by"];
+/** On a call: whose words a card came from, its own speaker or the first cited line's. */
+function speakerOf(a: Record<string, any>, prompt: string): string {
+  const own = String(a["speaker"] ?? "").trim();
+  if (own) return own;
+  const cited = (Array.isArray(a["lines"]) ? a["lines"] : a["lines"] != null ? [a["lines"]] : []).map(Number);
+  if (!cited.length) return "";
+  const hit = chunkLines(prompt).find((l) => cited.includes(l.n));
+  return hit?.speaker ?? "";
+}
+
 export default defineStep({
   type: "stadeum/canvas/brainstorm-write",
   description:
@@ -79,8 +123,18 @@ export default defineStep({
     const written: Array<Record<string, unknown>> = [];
     const refs: Record<string, string> = {};
     let root = cfg.root ?? "";
+    const src = await sourceOf(ctx, cfg.job);
     const mk = async (type: string, data: Record<string, unknown>) => {
-      const r = await call(ctx, "graph/create-node", { node_type: type, node_data: data }, WHO);
+      let r: any;
+      try {
+        r = await call(ctx, "graph/create-node", { node_type: type, node_data: data }, WHO);
+      } catch (e) {
+        // a graph that does not declare source yet: write the card without it
+        if (!SOURCE.some((k) => k in data) || !/attribute is not declared/.test(String((e as any)?.message ?? e))) throw e;
+        const d = { ...data };
+        for (const k of SOURCE) delete d[k];
+        r = await call(ctx, "graph/create-node", { node_type: type, node_data: d }, WHO);
+      }
       created.push(r.ref_id);
       return r.ref_id as string;
     };
@@ -95,13 +149,17 @@ export default defineStep({
         const isQ = a["kind"] === "question";
         const parent = a["parent"] ? (refs[a["parent"]] ?? a["parent"]) : null;
         const text = String(a["text"]).trim();
-        const data: Record<string, unknown> = { name: clip(text), text, made_by: a["made_by"], state: isQ ? "open" : (a["state"] ?? "open"), job: cfg.job, run_id, turn, seq: nextSeq() };
+        const data: Record<string, unknown> = { name: clip(text), text, made_by: a["made_by"], state: isQ ? "open" : (a["state"] ?? "open"), job: cfg.job, run_id, turn, seq: nextSeq(), ...src };
         if (a["made_by"] === "user" && by) data["by"] = by;
         if (String(a["quote"] ?? "").trim()) data["quote"] = String(a["quote"]).trim();
         if (String(a["speaker"] ?? "").trim()) data["speaker"] = String(a["speaker"]).trim();
         // From a call: the job and the chunk's lines it came from (brainstorm-check has checked them against the chunk).
         const from = backLink({ lines: a["lines"] }, cfg.prompt, cfg.job, WHO);
-        if (from["call_job"]) Object.assign(data, { call_job: from["call_job"], call_lines: from["call_lines"] });
+        if (from["call_job"]) {
+          Object.assign(data, { call_job: from["call_job"], call_lines: from["call_lines"] });
+          const asked = speakerOf(a, cfg.prompt);
+          if (asked) data["asked_by"] = asked;
+        }
         if (isQ) {
           data["criteria"] = String(a["criteria"]).trim();
           data["reversibility"] = a["reversibility"];

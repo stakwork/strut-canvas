@@ -1,7 +1,8 @@
 // Who wrote a card, by name: a person's name and initial, or Jamie.
 // The id → login directory is built once from what the canvas has read (lib/author.ts).
-import { createContext, useContext, useState } from "react";
-import { authorName, avatarOf, type Author } from "../lib/author";
+import { createContext, useContext, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useHost } from "@strut/kit";
+import { authorName, avatarOf, sourceWords, type Author, type Source } from "../lib/author";
 
 export const AuthorDirectory = createContext<Record<string, string>>({});
 
@@ -20,6 +21,33 @@ export function Byline({ author, prefix = "by ", className }: { author: Author; 
         <i className={`ic-avatar ic-avatar-${author.kind}`}>{name.charAt(0).toUpperCase()}</i>
       )}
       {name}
+      {author.source && <SourceLink source={author.source} agent={author.kind === "agent"} />}
+      {author.source?.asked && author.source.asked !== name && <span className="ic-asked"> · asked by {author.source.asked}</span>}
+    </span>
+  );
+}
+
+/** "· from a call": where Jamie added the card from, opening the job (the call, the chat's job) that wrote it. Inside a
+ *  card's own button, so a span that acts as a link and keeps the click to itself. */
+export function SourceLink({ source, agent = true }: { source: Source; agent?: boolean }) {
+  const host = useHost();
+  const words = sourceWords(source.kind);
+  const open = (e: MouseEvent | KeyboardEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    host.openLink(`/jobs/${encodeURIComponent(source.job)}`);
+  };
+  return (
+    <span
+      role="link"
+      tabIndex={0}
+      className="ic-source"
+      data-source={source.kind}
+      title={`Added by Jamie ${words}: open it`}
+      onClick={open}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && open(e)}
+    >
+      {agent ? ` · ${words}` : ` · added by Jamie ${words}`}
     </span>
   );
 }

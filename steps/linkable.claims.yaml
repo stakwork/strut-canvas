@@ -1,0 +1,28 @@
+- text: Returns recent Jamie chats and jobs in one call with valid deep-link URLs for the canvas manual picker.
+  checks:
+    - type: exec
+      config:
+        script: >-
+          import fs from "fs";
+
+          const out = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+
+          const chats = Array.isArray(out.chats) ? out.chats : null;
+
+          const jobs = Array.isArray(out.jobs) ? out.jobs : null;
+
+          const badChat = (chats || []).find(c => c.kind !== "chat" || !c.id || !String(c.url ||
+          "").startsWith("?app=strut/jamie&input=session%3D"));
+
+          const badJob = (jobs || []).find(j => j.kind !== "job" || !j.id || !String(j.url || "").startsWith("/jobs/"));
+
+          const ok = Boolean(chats && jobs && !badChat && !badJob);
+
+          console.log(JSON.stringify({ supports: ok, content: ok ? `Returned ${chats.length} chat(s) and ${jobs.length}
+          job(s) with valid deep-link URLs.` : `Invalid shape: chats=${!!chats} jobs=${!!jobs} badChat=${!!badChat}
+          badJob=${!!badJob}` }));
+        stdin: '{{ input.output }}'
+        cmd: node
+      name: linkable output shape and URLs
+      when: run
+      policy: always

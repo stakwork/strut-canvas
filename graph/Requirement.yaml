@@ -18,6 +18,9 @@ attributes:
   status_by: ?string
   status_run: ?string
   status_at: ?int
+  source: ?string
+  asked_by: ?string
+  source_job: ?string
 key_spec: ref_id
 index: [name, text]
 title_key: name

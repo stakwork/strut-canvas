@@ -36,6 +36,8 @@ function backLink(a: { lines?: unknown; speaker?: unknown; quote?: unknown }, pr
   const out: Record<string, string> = {};
   if (lines.length) {
     if (!job) throw new Error(`${where}: lines cite the call, but the run names no job`);
+    // who asked for it: the speaker whose words it came from
+    out["asked_by"] = speaker || lines[0]!.speaker;
     out["call_job"] = job;
     out["call_lines"] = JSON.stringify(lines.map((l) => l.n));
     if (speaker && !lines.some((l) => canvasNorm(l.speaker) === canvasNorm(speaker))) throw new Error(`${where}: "${speaker}" said none of lines ${lines.map((l) => l.n).join(", ")}`);
@@ -50,6 +52,39 @@ async function call(ctx: any, type: string, cfg: any) {
   const def = ctx.registry?.[type];
   if (!def) throw new Error(`stadeum/canvas/write: step ${type} not in registry`);
   return def.run(def.input.parse(cfg), ctx);
+}
+// WHERE A CARD CAME FROM: the job the run is under, and what started that job (a recorded call, the canvas's Jamie,
+// a chat in Peel, a chat with Jamie, another app). Stamped by code on every card this run creates, as `source` and
+// `source_job`; the canvas shows it on the card. Nothing when the run names no job.
+// WHO ASKED (`asked_by`, a name to show): the person whose chat started the job. On a recorded call it is the
+// speaker of the lines a card cites (set per card), never who started the recording.
+async function sourceOf(ctx: any, job: string | undefined): Promise<Record<string, string>> {
+  const j = String(job ?? "").trim();
+  if (!j) return {};
+  if (j.startsWith("call-")) return { source: "call", source_job: j };
+  let session = "";
+  let by = "";
+  let asker = "";
+  try {
+    const g: any = await call(ctx, "job/get", { job: j });
+    const first = [...(Array.isArray(g?.runs) ? g.runs : [])].reverse().find((r: any) => r?.startedBy);
+    session = String(first?.startedBy?.session ?? "");
+    by = String(first?.startedBy?.workflow ?? "");
+    asker = String(g?.createdBy ?? "");
+  } catch { /* an unreadable job is still the source */ }
+  let asked = "";
+  if (asker && by === "orchestrator") {
+    try { const n: any = await call(ctx, "people/names", { actors: [asker] }); asked = String(n?.people?.[asker]?.name ?? "").trim(); } catch { /* no name kept */ }
+    if (!asked) asked = asker.replace(/-[0-9a-f]{12,}$/, "");
+  }
+  const app = /^app\/(.+)\/[^/]+$/.exec(j)?.[1];
+  const kind = session.startsWith("host/sphinx/") ? "peel"
+    : session.startsWith("host/voice/") ? "call"
+    : app === "stadeum/canvas/canvas" || session.startsWith("canvas-") ? "canvas"
+    : app ? `app:${app}`
+    : by === "orchestrator" && session ? "chat"
+    : "job";
+  return { source: kind, source_job: j, ...(asked ? { asked_by: asked } : {}) };
 }
 const norm = (s: any) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 const clip = (s: string, n = 120) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -117,8 +152,10 @@ export default defineStep({
 
     const now = () => new Date().toISOString();
     const by = cfg.created_by_kind;
-    const tol = new Set<string>();
-    const stamp = () => ({ author: by, created_by_kind: by });
+    // source / source_job are dropped (with a warning) where the graph does not declare them yet, never a failed write
+    const tol = new Set<string>(["source", "source_job", "asked_by"]);
+    const src = await sourceOf(ctx, cfg.job);
+    const stamp = () => ({ author: by, created_by_kind: by, ...src });
     const nonEmpty = (v: any, what: string) => { const s = String(v ?? "").trim(); if (!s) throw new Error(`canvas: ${what} is empty. Names and texts must not be empty; nothing was written.`); return s; };
 
     const dupInitiative = async (name: string, self: string | null): Promise<{ id: string; name: string } | null> => {
@@ -208,12 +245,12 @@ export default defineStep({
         let story = model.stories.find((x: any) => norm(x.text) === norm(text));
         if (story) skipped.push({ what: `story "${clip(text, 60)}"`, reason: "already exists (kept; missing requirements are added)" });
         else {
-          const p = mk(initRef, "HAS_STORY", "UserStory", { name: clip(text), text, status: "proposed", ...s._link, ...stamp() });
+          const p = mk(initRef, "HAS_STORY", "UserStory", { name: clip(text), text, status: "proposed", ...stamp(), ...s._link });
           story = { ref: p, text, requirements: [] }; model.stories.push(story);
         }
         for (const { text: rt, link } of s._reqs as Array<{ text: string; link: Record<string, string> }>) {
           if (story.requirements.some((r: any) => norm(r.text) === norm(rt))) { skipped.push({ what: `requirement "${clip(rt, 60)}"`, reason: "already exists" }); continue; }
-          const rp = mk(story.ref, "HAS_REQUIREMENT", "Requirement", { name: clip(rt), text: rt, status: "proposed", ...link, ...stamp() });
+          const rp = mk(story.ref, "HAS_REQUIREMENT", "Requirement", { name: clip(rt), text: rt, status: "proposed", ...stamp(), ...link });
           story.requirements.push({ ref: rp, text: rt, status: "proposed" });
         }
       }
@@ -415,7 +452,7 @@ export default defineStep({
         const f = spec ? feats.find((x: any) => x.ref === spec || norm(x.name) === norm(spec)) : feats.find((x: any) => x.ref === c.feature_ref);
         if (!f) throw new Error(`canvas: architecture "${name}" has no feature: ${spec ? `"${spec}" is not one of` : "say which one of"} ${feats.map((x: any) => `"${x.name}"`).join(", ") || "(none yet)"}. Nothing was written.`);
         if (f.architecture[0]) cmds.push({ k: "patch", ref: f.architecture[0].ref, type: "Architecture", data: { name, ...(description ? { description } : {}), ...(diagram ? { diagram } : {}), ...where }, label: name });
-        else { const p = mk(f.ref, "HAS_ARCHITECTURE", "Architecture", { name, ...(description ? { description } : {}), ...(diagram ? { diagram } : {}), ...where }); f.architecture.push({ ref: p, name }); }
+        else { const p = mk(f.ref, "HAS_ARCHITECTURE", "Architecture", { name, ...(description ? { description } : {}), ...(diagram ? { diagram } : {}), ...where, ...src }); f.architecture.push({ ref: p, name }); }
       }
     }
 

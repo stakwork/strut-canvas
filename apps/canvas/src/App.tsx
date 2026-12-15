@@ -20,9 +20,9 @@ import { useAppState, useHost, useToolInput } from "@strut/kit";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
 import { addRequest, goalOf, PLAN, mapGoals, openingGoals, progress, type Card, type Plan, type Role, type State } from "./lib/plan";
-import { CardFacts } from "./components/Details";
+import { CardFacts, words } from "./components/Details";
 import { asksIn, jobsByCard, openByGoal } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { authorOf, directoryOf } from "./lib/author";
@@ -44,6 +44,7 @@ import { citedBy, type CallRef } from "./lib/transcript";
 import type { Topic } from "./lib/topics";
 import { CallLinksContext, ChannelTap, FromCall, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
 import { CallsPage } from "./components/Calls";
+import { clampPipOffset, isDragGesture, PIP_STATE_KEY, validPipOffset, type PipOffset } from "./lib/pip";
 
 const STATE_WORD: Record<State, string> = { idle: "Not started", prog: "In progress", done: "Done", block: "Blocked" };
 const ROLE_WORD: Record<Role, string> = { goal: "Initiative", group: "Milestone", work: "Feature" };
@@ -98,7 +99,7 @@ export default function App() {
       <AuthorDirectory.Provider value={authors}>
         <Shell onAuthors={setAuthors} />
       </AuthorDirectory.Provider>
-      <Toaster position="bottom-right" />
+      <Toaster position="bottom-right" closeButton />
     </Fence>
   );
 }
@@ -106,6 +107,90 @@ export default function App() {
 type View = "plan" | "transcript";
 /** How long the small window pulses after the view it shows changed. */
 const PULSE_MS = 4_000;
+
+/** The small window can be dragged (mouse, touch, pen) off whatever it covers. Its offset from the home corner
+ *  (bottom-left) lives in `--pip-x/--pip-y` on the canvas root, is kept inside the viewport (including on resize),
+ *  and is remembered across visits via `useAppState`. A drag is told from a click by how far it went, so a tap
+ *  still swaps the views and any nested interactive controls are left alone. */
+function usePipDrag() {
+  const cvRef = useRef<HTMLDivElement>(null);
+  const off = useRef<PipOffset>({ x: 0, y: 0 });
+  const drag = useRef<{ id: number; px: number; py: number; x: number; y: number; moved: boolean } | null>(null);
+  const didMove = useRef(false);
+  const userMoved = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const [saved, setSaved, savedMeta] = useAppState<PipOffset | null>(PIP_STATE_KEY, null);
+
+  const apply = useCallback((x: number, y: number) => {
+    const r = cvRef.current?.getBoundingClientRect();
+    off.current = r ? clampPipOffset(x, y, { width: r.width, height: r.height }) : { x, y };
+    cvRef.current?.style.setProperty("--pip-x", `${off.current.x}px`);
+    cvRef.current?.style.setProperty("--pip-y", `${off.current.y}px`);
+  }, []);
+
+  useEffect(() => {
+    if (!savedMeta.loaded || userMoved.current) return;
+    const restored = validPipOffset(saved);
+    if (restored) apply(restored.x, restored.y);
+  }, [savedMeta.loaded, saved, apply]);
+
+  useEffect(() => {
+    const onResize = () => apply(off.current.x, off.current.y);
+    window.addEventListener("resize", onResize);
+    const el = cvRef.current;
+    const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    if (ro && el) ro.observe(el);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      ro?.disconnect();
+    };
+  }, [apply]);
+
+  const finish = (el: HTMLElement, pointerId: number, persist: boolean) => {
+    const d = drag.current;
+    if (!d || d.id !== pointerId) return;
+    drag.current = null;
+    setDragging(false);
+    try { if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId); } catch { /* not captured */ }
+    if (d.moved) {
+      if (persist) setSaved({ x: off.current.x, y: off.current.y });
+      window.setTimeout(() => { didMove.current = false; }, 0);
+    }
+  };
+
+  const handlers = {
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      const interactive = (e.target as HTMLElement | null)?.closest("button, a, input, [role='button']");
+      if (interactive && interactive !== e.currentTarget) return;
+      drag.current = { id: e.pointerId, px: e.clientX, py: e.clientY, x: off.current.x, y: off.current.y, moved: false };
+      didMove.current = false;
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const d = drag.current;
+      if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.px, dy = e.clientY - d.py;
+      if (!d.moved && !isDragGesture(dx, dy)) return;
+      if (!d.moved) {
+        d.moved = didMove.current = userMoved.current = true;
+        setDragging(true);
+      }
+      apply(d.x + dx, d.y + dy);
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLElement>) => finish(e.currentTarget, e.pointerId, true),
+    onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => finish(e.currentTarget, e.pointerId, false),
+    onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => finish(e.currentTarget, e.pointerId, true),
+  };
+
+  const consumeMoved = () => {
+    if (!didMove.current) return false;
+    didMove.current = false;
+    return true;
+  };
+
+  return { cvRef, pipDrag: { handlers, dragging, consumeMoved, offset: () => ({ ...off.current }) } };
+}
 
 /** The two views of the canvas — the planning map and a call's transcript — one in front, the other live in a small
  *  window in the bottom left that swaps them on a click and pulses when what it shows changes. A recorded call
@@ -282,7 +367,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
         frames: feed.frames,
         dropped: feed.dropped,
         speaking: feed.speaking.map((s) => s.speaker),
-        pip: call ? { shows: hidden, pulsing: !!pulse, why: pulse?.why ?? null } : null,
+        pip: call ? { shows: hidden, pulsing: !!pulse, why: pulse?.why ?? null, offset: pipDrag.offset(), dragging: pipDrag.dragging } : null,
         replay,
         cited: [...cited.keys()],
         focus: focus?.n ?? null,
@@ -299,9 +384,13 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
     setView(v, true);
   };
 
+  const { cvRef, pipDrag } = usePipDrag();
+  const pipPulseKey = useRef(0);
+  if (!pipDrag.dragging) pipPulseKey.current = pulse?.n ?? 0;
+
   return (
     <CallLinksContext.Provider value={links}>
-      <div className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
+      <div ref={cvRef} className={`cv cv-${shownView}${call ? " cv-has-call" : ""}${present ? " cv-present" : ""}`}>
         <div className={`cv-layer ${shownView === "plan" ? "cv-main" : "cv-pip"}`} aria-hidden={shownView !== "plan"}>
           <Board onAuthors={onAuthors} active={shownView === "plan" && !callsOpen} jump={jump} onFresh={onFresh} onCallRefs={setRefs} onTopics={setTopics} handoff={handoff} autopilot={autopilot} onAutopilot={setAutopilot} />
         </div>
@@ -311,7 +400,17 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
           </div>
         )}
         {call && (
-          <button type="button" className={`cv-pip-hit${pulse ? " cv-pulse" : ""}`} key={pulse?.n ?? 0} title={`Show the ${hidden === "plan" ? "planning view" : "transcript"}`} onClick={() => setView(hidden, true)}>
+          <button
+            type="button"
+            className={`cv-pip-hit${pulse ? " cv-pulse" : ""}${pipDrag.dragging ? " cv-pip-dragging" : ""}`}
+            key={pipPulseKey.current}
+            title={`Drag to move · click to show the ${hidden === "plan" ? "planning view" : "transcript"}`}
+            onClick={(e) => {
+              if (pipDrag.consumeMoved()) { e.preventDefault(); return; }
+              setView(hidden, true);
+            }}
+            {...pipDrag.handlers}
+          >
             <span className="cv-pip-label">
               {hidden === "plan" ? "Planning" : "Transcript"}
               {pulse && <b>{pulse.why === "line" ? "new line" : pulse.why === "initiative" ? "new initiative" : "new card"}</b>}
@@ -391,6 +490,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   useEffect(() => onAuthors(authorDir), [authorKey]);
   const live = useLiveJobs().data ?? [];
   const act = useOps();
+  const linkChatSilent = useLinkChatSilent();
+  const [dismissedLive, setDismissedLive] = useState<Set<string>>(() => new Set());
   const decide = useDecide();
   const toolInput = useToolInput<Record<string, string>>();
   // Presented (`present: <job>`): what Jamie shows a call. It follows that job's writes (lib/present.ts) while Autopilot is on.
@@ -444,19 +545,24 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const layout: MapLayout | null = mapped;
   const openAsks = useMemo(() => (plan && b ? openByGoal(plan, b) : {}), [plan, b]);
 
-  // The jobs working on each card now: the build's (linked first, else guessed) and the viewer's
+  // The jobs and chats working on each card now: the build's (linked first, else guessed) and the viewer's
   // running jobs that wrote a question about it.
   const working = useMemo(() => {
-    const out = new Map<string, { job: string; title: string }>();
+    const out = new Map<string, { job: string; title: string; kind?: "job" | "chat" }>();
     for (const [card, jobs] of Object.entries(work?.jobs_by_ref ?? {})) {
       const j = (jobs as CardJob[]).find((x) => x.state === "running");
-      if (j) out.set(card, { job: j.job, title: j.title });
+      if (j) out.set(card, { job: j.job, title: j.title, kind: "job" });
+    }
+    for (const [card, ls] of Object.entries(work?.links ?? {})) {
+      if (out.has(card)) continue;
+      const ch = ls.find((l) => l.kind === "chat" && l.state === "running");
+      if (ch) out.set(card, { job: ch.job ?? "", title: ch.title ?? ch.session ?? "Chat", kind: "chat" });
     }
     if (b && live.length) {
       const busy = new Map(live.map((j) => [j.job, j.title]));
       for (const [card, jobs] of Object.entries(jobsByCard(b))) {
         const j = jobs.find((id) => busy.has(id));
-        if (j && !out.has(card)) out.set(card, { job: j, title: busy.get(j)! });
+        if (j && !out.has(card)) out.set(card, { job: j, title: busy.get(j)!, kind: "job" });
       }
     }
     return out;
@@ -987,6 +1093,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       duration: 15_000,
       description: theirs.slice(0, 3).map(name).filter(Boolean).join(" · "),
       action: { label: "Show me", onClick: () => (takeControl(), goTo(first)) },
+      onDismiss: () => {
+        burst.current = { ids: [], until: 0 };
+      },
     });
   }, [base, b]);
 
@@ -1096,6 +1205,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   const jobsOf = (id: string): CardJob[] => (work?.jobs_by_ref?.[id] ?? []) as CardJob[];
   const linksOf = (id: string) => work?.links?.[id] ?? [];
+  const suggestedOf = (c: Card): SuggestedStatus | null => {
+    if (c.pencil) return null;
+    const raw =
+      (pickedCard?.id === c.id ? cardWork?.suggested_by_ref?.[c.id] : undefined) ??
+      work?.suggested_by_ref?.[c.id] ??
+      storedSuggestionOf(c.props);
+    if (!raw) return null;
+    if (raw.source === "live" && dismissedLive.has(`${c.id}:${raw.status}`)) return null;
+    return suggestionDiffers(c.status, c.state === "block", raw) ? raw : null;
+  };
 
   return (
     <div
@@ -1206,12 +1325,23 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const busy = (working.has(id) ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "");
               const pencil = c.pencil ? " sb-pencil-card" : "";
               const linkedN = linksOf(id).length;
+              const sug = suggestedOf(c);
+              const blockedWork = work?.work?.[id]?.state === "blocked" || linksOf(id).some((l) => l.state === "failed");
               const hand = fontOf("plan", c.by) === "hand" ? " ic-hand" : "";
               if (c.role === "work") {
                 return (
-                  <button key={id} type="button" data-id={id} className={`sb-tile sb-s-${c.state}${busy}${pencil}${on}`} style={{ left: s.x, top: s.y }} title={`${c.title} · ${c.pencil ? "proposed" : STATE_WORD[c.state]}${linkedN ? ` · ${linkedN} linked` : ""}`} onClick={() => (takeControl(), setPicked(id))}>
+                  <button
+                    key={id}
+                    type="button"
+                    data-id={id}
+                    className={`sb-tile sb-s-${c.state}${busy}${pencil}${on}`}
+                    style={{ left: s.x, top: s.y }}
+                    title={`${c.title} · ${c.pencil ? "proposed" : STATE_WORD[c.state]}${linkedN ? ` · ${linkedN} linked` : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`}
+                    onClick={() => (takeControl(), setPicked(id))}
+                  >
                     <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
-                    {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{jobsOf(id).length || linkedN}</span>}
+                    {sug && <span className="ic-suggest-dot" title={`Suggested: ${words(sug.status)}`} data-testid="ic-map-suggest-dot" />}
+                    {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
                   </button>
                 );
               }
@@ -1236,6 +1366,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     {metaOf(plan, c)}
                     {id === goal && storyCount > 0 && ` · ${storyCount} ${storyCount === 1 ? "story" : "stories"}`}
                     {linkedN > 0 && ` · ${linkedN} linked`}
+                    {sug && (
+                      <span className="sb-suggest-chip" data-testid="ic-map-suggest-chip">
+                        {" "}
+                        · → {words(sug.status)}
+                      </span>
+                    )}
+                    {!sug && blockedWork && c.state !== "block" && (
+                      <span className="sb-need"> · blocked work</span>
+                    )}
                     {asking > 0 && (
                       <span className="sb-need">
                         {" "}
@@ -1518,6 +1657,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           setChat(true);
         }}
         onClose={() => setChat(false)}
+        onSent={({ session, prompt }) => {
+          if (subject && plan?.cards[subject] && !plan.cards[subject]!.pencil) {
+            linkChatSilent(subject, session, prompt);
+          }
+        }}
       />
 
       {pickedCard && plan && pickedCard.pencil && (
@@ -1572,8 +1716,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               </span>
             </div>
           )}
-          <CardFacts card={pickedCard} roles={PLAN} act={act} />
-          {working.has(pickedCard.id) && (
+          <CardFacts
+            card={pickedCard}
+            roles={PLAN}
+            act={act}
+            suggested={suggestedOf(pickedCard)}
+            onDismissLive={(st) => setDismissedLive((prev) => new Set(prev).add(`${pickedCard.id}:${st}`))}
+          />
+          {working.get(pickedCard.id)?.job && (
             <button type="button" className="sb-link sb-need" onClick={() => openJob(working.get(pickedCard.id)!.job)}>
               Working now: {working.get(pickedCard.id)!.title}
             </button>
@@ -1627,6 +1777,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
             links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
             loading={!cardWork}
+            act={act}
+            onOpenChat={(session) => {
+              takeControl();
+              setSheet(false);
+              setChat(true);
+              setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
+            }}
             {...(why?.architecture[pickedCard.id] ? { architecture: why.architecture[pickedCard.id] } : {})}
           />
           {b && (b.byCard[pickedCard.id]?.length ?? 0) > 0 && (

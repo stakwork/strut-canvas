@@ -15,10 +15,11 @@ grants:
     - graph/find
     - graph/graph-edges
     - graph/changes
-    # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), and the viewer's Jamie conversations here.
+    # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), the viewer's Jamie conversations here, and linkable chats/jobs.
     - stadeum/canvas/brainstorm-tree
     - stadeum/canvas/work
     - stadeum/canvas/threads
+    - stadeum/canvas/linkable
     # A recorded call's transcript: the lines voice stored, or an older call's rebuilt from the scribe's turns.
     - stadeum/canvas/transcript
     # The Calls page: every recorded call (call-… job) with who spoke, how long and its summary.
@@ -32,14 +33,21 @@ grants:
     - proposal/list
     - proposal/get
     - proposal/decide
-    # What strut/jamie's job, artifact and pull-request cards call.
+    # What strut/jamie's job, artifact, proposal, composer and pull-request cards call.
+    - llm/models
+    - acp/agents
+    - acp/models
+    - graph/graph-get-batched
+    - graph/graph-neighbors
     - job/get
     - job/updates
     - job/verify
     - job/evidence
+    - app/claims
+    - journeys/claims
     - sheets/get-values
-    - github/pr-status
-    - github/merge-pr
+    - git/pull-request-status
+    - git/merge-pull-request
     - secret/add
     # Lingo: a word corrected in the transcript goes into this server's vocabulary, the one dictation uses, and the
     # transcript is shown with that vocabulary's corrections. Undo takes the last one back; Remove, on a corrected

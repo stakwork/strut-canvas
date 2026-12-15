@@ -15,6 +15,15 @@ attributes:
   removed_reason: ?string
   removed_run: ?string
   removed_top: ?string
+  suggested_status: ?string
+  source: ?string
+  asked_by: ?string
+  suggested_status_reason: ?string
+  suggested_status_at: ?string
+  source_job: ?string
+  jobs: ?string
+  chats: ?string
+  unlinked_work: ?string
 key_spec: ref_id
 index: [name, description]
 title_key: name

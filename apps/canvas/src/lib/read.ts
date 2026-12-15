@@ -186,13 +186,23 @@ export interface CardJob {
 }
 export interface CardLink {
   kind: "job" | "run" | "artifact" | "workflow" | "chat" | "other";
+  id?: string;
   title: string | null;
   url: string | null;
   job: string | null;
+  jobs?: Array<{ job: string; title: string; state: "running" | "done" }>;
+  session?: string | null;
   run: string | null;
   workflow: string | null;
+  state?: "running" | "done" | "failed" | "idle";
   by: string | null;
   why: string | null;
+}
+export interface SuggestedStatus {
+  status: "planned" | "active" | "done" | "blocked";
+  reason: string | null;
+  at: string | null;
+  source: "stored" | "live";
 }
 export interface CardWork {
   state: "not_started" | "in_progress" | "done" | "blocked";
@@ -204,11 +214,74 @@ export interface CardWork {
   prs: Array<{ url?: string; repo?: string | null; number?: number | null; state: string; failing: string[]; title?: string }>;
   repos: string[];
   artifacts: Array<{ id: string; kind: string; title: string; url?: string; job: string }>;
+  suggested_status?: SuggestedStatus;
 }
 export interface Work {
   work: Record<string, CardWork>;
   jobs_by_ref: Record<string, CardJob[]>;
   links: Record<string, CardLink[]>;
+  suggested_by_ref?: Record<string, SuggestedStatus>;
+}
+
+export interface LinkableChat {
+  kind: "chat";
+  id: string;
+  session: string;
+  title: string;
+  url: string;
+  state: "running" | "failed" | "done";
+  turns: number;
+  updatedAt: string | null;
+  jobs: Array<{ job: string; title: string; running: boolean }>;
+}
+
+export interface LinkableJob {
+  kind: "job";
+  id: string;
+  job: string;
+  title: string;
+  url: string;
+  state: "running" | "done";
+  whose: string | null;
+  usedAt: string | null;
+  runs: number;
+}
+
+export interface LinkableResult {
+  chats: LinkableChat[];
+  jobs: LinkableJob[];
+  q: string;
+}
+
+/** Single-call searchable list of recent Jamie chats and jobs for the manual link picker. */
+export function useLinkable(q: string, kind: "all" | "chat" | "job", enabled: boolean) {
+  const client = useStrutClient();
+  const trimmed = q.trim();
+  return useQuery({
+    queryKey: ["ic", "linkable", kind, trimmed],
+    enabled,
+    queryFn: () => client.run<LinkableResult>("stadeum/canvas/linkable", { ...(trimmed ? { q: trimmed } : {}), kind, limit: 30 }),
+    staleTime: 15_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Stored suggested status on a card's graph properties, when present. */
+export function storedSuggestionOf(props: Record<string, unknown> | undefined): SuggestedStatus | null {
+  const s = typeof props?.["suggested_status"] === "string" ? props["suggested_status"].trim().toLowerCase() : "";
+  if (s !== "planned" && s !== "active" && s !== "done" && s !== "blocked") return null;
+  const reason = typeof props?.["suggested_status_reason"] === "string" ? props["suggested_status_reason"].trim() || null : null;
+  const at = typeof props?.["suggested_status_at"] === "string" ? props["suggested_status_at"].trim() || null : null;
+  return { status: s, reason, at, source: "stored" };
+}
+
+/** True when a suggested status differs from the card's current status (and the card is not dropped). */
+export function suggestionDiffers(status: string, blocked: boolean, suggested: SuggestedStatus | null | undefined): boolean {
+  if (!suggested) return false;
+  const cur = status.trim().toLowerCase();
+  if (cur === "dropped") return false;
+  if (suggested.status === "blocked") return !blocked;
+  return blocked || cur !== suggested.status;
 }
 
 /** The build of one goal's cards: jobs, pull requests, artifacts and linked work, read for the goal on screen only. */
@@ -224,8 +297,13 @@ export function useWork(plan: Plan | undefined, goal: string | null, feed: numbe
     queryFn: () => client.run<Work>("stadeum/canvas/work", { features: features.map((id) => ({ ref_id: id, name: plan!.cards[id]!.title })), also, detail: false }),
     staleTime: 60_000,
     placeholderData: (prev) => (prev && goal ? prev : undefined),
-    // While a job on these cards runs, look again now and then; otherwise only when the plan changes.
-    refetchInterval: (query) => (Object.values(query.state.data?.jobs_by_ref ?? {}).some((js) => js.some((j) => j.state === "running")) ? 30_000 : false),
+    // While a job or chat on these cards runs, look again now and then; otherwise only when the plan changes.
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      const jobRunning = Object.values(d?.jobs_by_ref ?? {}).some((js) => js.some((j) => j.state === "running"));
+      const chatRunning = Object.values(d?.links ?? {}).some((ls) => ls.some((l) => l.kind === "chat" && l.state === "running"));
+      return jobRunning || chatRunning ? 30_000 : false;
+    },
   });
   return q;
 }
@@ -346,6 +424,10 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "reset":
       return WHY_READS;
     case "set_status":
+    case "confirm_status":
+    case "dismiss_status":
+    case "link_work":
+    case "unlink_work":
       return PLAN_READS;
   }
   const id = input.ref_id;
@@ -406,6 +488,29 @@ export function useOps() {
     }
   };
   return act;
+}
+
+/** Silently auto-link a canvas-started Jamie chat to a focused card in the background (no toast). */
+export function useLinkChatSilent() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  const doneRef = useRef<Set<string>>(new Set());
+  return (refId: string, session: string, title?: string) => {
+    const key = `${refId}:${session}`;
+    if (doneRef.current.has(key)) return;
+    doneRef.current.add(key);
+    void runToEnd(client, "stadeum/canvas/ops", {
+      op: "link_work",
+      ref_id: refId,
+      kind: "chat",
+      value: session,
+      ...(title ? { text: title.slice(0, 80) } : {}),
+    })
+      .then(() => void readAgain(qc, PLAN_READS))
+      .catch(() => {
+        doneRef.current.delete(key);
+      });
+  };
 }
 
 /** A pending proposal decided from the canvas (`proposal/decide`). */

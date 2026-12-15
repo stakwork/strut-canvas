@@ -2,27 +2,39 @@
 // beside the canvas. Each turn is a run of the same `orchestrator` the Jamie
 // app talks to, as the viewer; what the viewer has picked rides along in the
 // turn's context, with ref_ids. The thread is drawn with strut/jamie's own
-// pieces — its Markdown, the job cards (their live strip follows `job/updates`,
-// their run is long-polled) and the artifact cards — compiled in.
+// pieces — its Markdown, Composer (attachments, model/agent/effort pickers,
+// "/" Concept autocomplete, Stop), JobCard, ProposalCard, SecretBox,
+// Deliverables, ArtifactCard (PullRequestCard, RequirementsCard, CaptchaCard,
+// AppClaims), SignInCard, ErrorCard, TurnAttachments — compiled in.
 //
-// It follows a turn the way the Jamie app does, as live as this app may:
-// the Jamie app long-polls its conversation (`conversation/get { wait }`),
-// which only strut's own apps may call, so a turn here is followed by
-// long-polling its run (`run/get { wait }`): the message shows the moment it
-// is sent, Jamie's working card at once, and the reply, its jobs and what it
-// made the moment the run ends. No timer polls a running turn.
-import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+// It follows a turn as live as a non-first-party app may: long-polling each
+// in-flight turn (`run/get { wait }`), reading its events once settled for
+// jobs and proposals, and reading job updates/proposals for any jobs it started.
+import { Component, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
-import { assistantJobs, isInFlight, useHost, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
+import { ExternalLink, Info, Loader2, Square } from "lucide-react";
+import { assistantJobs, filesData, isInFlight, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "strut/jamie/components/Markdown";
 import { JobCard } from "strut/jamie/components/JobCard";
-import { ArtifactCard, type TurnRuns } from "strut/jamie/components/ArtifactCard";
-import { turnContext } from "strut/jamie/lib/chat";
+import { ArtifactCard } from "strut/jamie/components/ArtifactCard";
+import { Deliverables } from "strut/jamie/components/Deliverables";
+import { ProposalCard } from "strut/jamie/components/ProposalCard";
+import { ThreadCards } from "strut/jamie/components/PullRequestCard";
+import { Composer } from "strut/jamie/components/Composer";
+import { SecretBox } from "strut/jamie/components/SecretBox";
+import { SignInCard } from "strut/jamie/components/SignInCard";
+import { ErrorCard } from "strut/jamie/components/ErrorCard";
+import { TurnAttachments } from "strut/jamie/components/Attachments";
+import { CopyButton, IconButton, Notice, errorText } from "strut/jamie/components/bits";
+import { useModelPick, useStop } from "strut/jamie/hooks";
+import { DEFAULT_EFFORT, NEW_CHAT, modelParams, pickedAgent, pickedAgentModel, sendRefusal, signInOf, silentReply, turnContext, withoutAsk, type SendRefusal } from "strut/jamie/lib/chat";
+import { carded, threadCardKey, type Shown } from "strut/jamie/lib/artifacts";
+import type { ArtifactRef, ProposalBrief, TurnJob } from "strut/jamie/lib/types";
+import { attachmentsFromRun, extractAsk, mergeProposals, proposalsFromEvents, proposalsFromJobUpdates, threadCardsForRuns, turnRunsFor } from "../lib/jamie";
 
 const say = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ASSISTANT = "orchestrator";
-const NO_RUNS: TurnRuns = { byJob: new Map(), byRun: new Map() };
 /** The builder's own test conversations (the v63–v64 checks, sessions "infinite-canvas" and "infinite-canvas-…"): never listed or opened. */
 const HIDDEN = ["infinite-canvas"];
 const isHidden = (s: string) => HIDDEN.some((h) => s === h || s.startsWith(`${h}-`));
@@ -49,6 +61,15 @@ interface Sent {
   error?: string;
 }
 
+interface SayOpts {
+  session?: string;
+  about?: string;
+  files?: readonly File[];
+  pick?: string;
+  model?: string;
+  effort?: string;
+}
+
 const promptOf = (r: RunSummary | undefined) => {
   const p = (r?.input as { prompt?: unknown } | undefined)?.prompt;
   return typeof p === "string" ? p : "";
@@ -56,10 +77,12 @@ const promptOf = (r: RunSummary | undefined) => {
 
 /** The viewer's conversations on the canvas: the list, the open one's turns, the ones just sent, and a turn sent with what is picked.
  *  The canvas opens on a new conversation, as the Jamie app does; an earlier one opens from the list and goes on in its own thread. */
-function useJamie(about: string, open: boolean) {
+function useJamie(about: string, open: boolean, onSent?: (info: { session: string; prompt: string }) => void) {
   const host = useHost();
   const client = useStrutClient();
   const [thread, setThread] = useState<string>(newSession);
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
   // The list: the turns where they live (this app's orchestrator runs, the viewer's own), grouped by session on the server.
   const threads = useQuery({
     queryKey: ["ic", "jamie-threads"],
@@ -78,7 +101,7 @@ function useJamie(about: string, open: boolean) {
   });
   const history = useMemo(() => reads.map((q) => q.data).filter((r): r is RunSummary => !!r), [reads.map((q) => `${q.data?.runId}:${q.data?.status}`).join(",")]);
   const [sent, setSent] = useState<Sent[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const aboutRef = useRef(about);
   aboutRef.current = about;
   // A sent turn leaves the local list once the read-back history has it.
@@ -92,24 +115,26 @@ function useJamie(about: string, open: boolean) {
     threadsError: threads.error ? say(threads.error) : null,
     history,
     sent: live,
-    error,
+    refusal,
+    clearRefusal: () => setRefusal(null),
     sending: live.some((s) => !s.runId && !s.error),
     /** A turn of ours ended: read the list again so it joins the history. */
     settled: () => void threads.refetch(),
     open: (session: string) => {
-      setError(null);
+      setRefusal(null);
       setThread(session);
     },
     newChat: () => {
-      setError(null);
+      setRefusal(null);
       setThread(newSession());
     },
     /** Send a turn. The message shows at once; true when the launch was taken. `session` sends it into that
      *  conversation (one just opened), and `about` replaces what the viewer has picked on the canvas. */
-    say: async (text: string, opts: { session?: string; about?: string } = {}): Promise<boolean> => {
-      const prompt = text.trim();
+    say: async (text: string, opts: SayOpts = {}): Promise<boolean> => {
+      const files = opts.files ?? [];
+      const prompt = text.trim() || (files.length ? "See the attached files." : "");
       if (!prompt) return false;
-      setError(null);
+      setRefusal(null);
       const key = `${Date.now()}:${Math.random()}`;
       const session = opts.session ?? thread;
       setSent((all) => [...all, { key, session, prompt }]);
@@ -117,12 +142,29 @@ function useJamie(about: string, open: boolean) {
         const ctx = turnContext(new Date(), (host as { timeZone?: string }).timeZone);
         const about = opts.about ?? aboutRef.current;
         const line = `${ctx.line}${about ? `${about} ` : ""}`;
-        const l = await client.run<{ runId: string }>("run/launch", { workflow: ASSISTANT, input: { prompt, session, context: { ...ctx, line } } });
+        const pick = opts.pick ?? "";
+        const agent = pickedAgent(pick);
+        const agentModel = pickedAgentModel(pick);
+        const model = agent ? "" : (opts.model ?? pick);
+        const attachments = files.length ? await filesData(files, client) : undefined;
+        const l = await client.run<{ runId: string }>("run/launch", {
+          workflow: ASSISTANT,
+          input: {
+            prompt,
+            session,
+            context: { ...ctx, line },
+            ...(agent ? { agent, ...(agentModel ? { model: agentModel } : {}) } : {}),
+          },
+          ...modelParams(model, opts.effort ?? ""),
+          ...(attachments ? { attachments } : {}),
+        });
         setSent((all) => all.map((s) => (s.key === key ? { ...s, runId: l.runId } : s)));
+        onSentRef.current?.({ session, prompt });
         return true;
       } catch (err) {
-        setSent((all) => all.map((s) => (s.key === key ? { ...s, error: say(err) } : s)));
-        setError(say(err));
+        const msg = errorText(err);
+        setSent((all) => all.map((s) => (s.key === key ? { ...s, error: msg } : s)));
+        setRefusal(sendRefusal(msg));
         return false;
       }
     },
@@ -150,12 +192,13 @@ function AutoTextarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) 
 /** The bar on the desk: type to Jamie about what is picked. Enter sends and opens the chat; Shift+Enter adds a line. */
 function JamieBar({ jamie, subject, status, onOpen, shift }: { jamie: JamieState; subject: string | null; status?: string | null; onOpen: () => void; shift: number }) {
   const [text, setText] = useState("");
+  const { pick } = useModelPick();
   const submit = () => {
     const words = text;
     if (!words.trim()) return;
     setText("");
     onOpen();
-    void jamie.say(words);
+    void jamie.say(words, { pick });
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     e.stopPropagation();
@@ -214,6 +257,8 @@ interface DockProps {
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
   status?: string | null;
+  /** Called right after a message is sent from the docked Jamie bar/panel so the canvas can auto-link the chat. */
+  onSent?: (info: { session: string; prompt: string }) => void;
 }
 
 export function JamieDock(props: DockProps) {
@@ -234,8 +279,8 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status }: DockProps) {
-  const jamie = useJamie(about, open);
+function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, onSent }: DockProps) {
+  const jamie = useJamie(about, open, onSent);
   const client = useStrutClient();
   const asked = useRef(0);
   useEffect(() => {
@@ -273,78 +318,251 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, sta
 }
 
 /** Jamie's working card, as the Jamie app draws it. */
-function Working() {
+function Working({ stopping }: { stopping?: boolean }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="ic-jamie-working">
       <Loader2 className="size-3.5 animate-spin text-sky-600" />
-      <span className="text-sm font-medium">Jamie is working on it</span>
+      <span className="text-sm font-medium">{stopping ? "Stopping…" : "Jamie is working on it"}</span>
     </div>
   );
 }
 
-/** The person's words, at once. */
-function You({ text }: { text: string }) {
+/** The person's words (and any attached files), at once. */
+function You({ text, details, run }: { text: string; details?: boolean; run?: RunSummary }) {
+  const attachments = useMemo(() => attachmentsFromRun(run), [run]);
   return (
-    <div className="flex flex-col items-end">
-      <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm" data-testid="ic-jamie-you">
-        {text}
-      </div>
-    </div>
-  );
-}
-
-/** What a turn came back with: the reply, its question, the jobs it started (read once from its log, when it ended) and what it made. */
-function Reply({ run }: { run: RunSummary }) {
-  const ended = !isInFlight(run);
-  const events = useRunEvents(ASSISTANT, run.runId, { enabled: ended && run.status === "success" });
-  const jobs = useMemo(() => assistantJobs(events.data), [events.data]);
-  const out = (run.output ?? {}) as { text?: unknown; ask?: unknown; artifacts?: unknown };
-  const text = typeof out.text === "string" ? out.text : "";
-  const ask = typeof out.ask === "string" ? out.ask : typeof (out.ask as { message?: unknown } | undefined)?.message === "string" ? (out.ask as { message: string }).message : null;
-  const artifacts = Array.isArray(out.artifacts) ? out.artifacts : [];
-  if (!ended) return <Working />;
-  if (run.status !== "success") return <p className="text-sm text-rose-700">{run.error?.message ?? `This turn ${run.status === "cancelled" ? "was stopped" : "failed"}.`}</p>;
-  return (
-    <div className="space-y-2" data-testid="ic-jamie-reply">
+    <div className="flex flex-col items-end gap-1.5">
       {text && (
-        <div data-chat-bubble="assistant" className="rounded-2xl bg-muted/40 px-3 py-2 shadow-sm">
-          <Markdown text={text} />
+        <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm" data-testid="ic-jamie-you">
+          {text}
         </div>
       )}
-      {ask && <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">{ask}</div>}
-      {jobs.map((j) => (
-        <JobCard key={`${j.job}:${j.runId}`} job={j.job} runId={j.runId} {...(j.workflow ? { workflow: j.workflow } : {})} />
-      ))}
-      {artifacts.map((a, k) => (
-        <ArtifactCard key={k} artifact={a as Parameters<typeof ArtifactCard>[0]["artifact"]} runs={NO_RUNS} />
-      ))}
+      {details && text && <CopyButton text={text} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
+      {run && attachments.length > 0 && <TurnAttachments files={attachments} workflow={ASSISTANT} runId={run.runId} />}
     </div>
   );
+}
+
+/** Renders a ProposalCard from strut/jamie, with a direct link to strut for pending/failed cards
+ *  in case this non-first-party app is gated from calling proposal/decide directly. */
+function CanvasProposalCard({ brief }: { brief: ProposalBrief }) {
+  const host = useHost();
+  const actionable = brief.status === "pending" || brief.status === "failed";
+  return (
+    <div className="space-y-1" data-testid="ic-proposal-wrap">
+      <ProposalCard brief={brief} />
+      {actionable && (
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            onClick={() => void host.openLink(brief.url || `/proposals/${encodeURIComponent(brief.id)}`)}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+          >
+            <ExternalLink className="size-3" />
+            Open in strut to decide
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Reads proposals emitted by a job started in this turn (from job/updates for this runId, plus proposal/list on the job's newest card). */
+function JobProposals({ job, runId, includeListed, exclude }: { job: string; runId: string; includeListed: boolean; exclude: ReadonlySet<string> }) {
+  const client = useStrutClient();
+  const { updates } = useJobUpdates(job, { live: false });
+  const listed = useQuery({
+    queryKey: ["ic", "job-proposals", job],
+    enabled: includeListed,
+    queryFn: () => client.run<{ proposals?: ProposalBrief[] }>("proposal/list", { job, limit: 50 }).catch(() => ({ proposals: [] })),
+    staleTime: 15_000,
+  });
+  const proposals = useMemo(() => {
+    const fromUpdates = proposalsFromJobUpdates(updates, runId);
+    const fromList = includeListed ? (listed.data?.proposals ?? []) : [];
+    return mergeProposals(fromUpdates, fromList).filter((p) => !exclude.has(p.id));
+  }, [updates, runId, includeListed, listed.data, exclude]);
+  if (!proposals.length) return null;
+  return (
+    <>
+      {proposals.map((p) => (
+        <CanvasProposalCard key={p.id} brief={p} />
+      ))}
+    </>
+  );
+}
+
+interface ReplyProps {
+  run: RunSummary;
+  newest: boolean;
+  details: boolean;
+  stopping?: boolean;
+  onSecretStored: (prompt: string, model: string) => Promise<void>;
+  onEditPrompt?: (prompt: string) => void;
+  onRetry?: (prompt: string) => Promise<unknown>;
+  onJobsSeen?: (runId: string, jobs: TurnJob[]) => void;
+  newestJobRun?: ReadonlyMap<string, string>;
+}
+
+/** What a turn came back with: reply, ask, secret box, error/sign-in/stopped states, jobs, approval cards, and deliverables. */
+function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, onRetry, onJobsSeen, newestJobRun }: ReplyProps) {
+  const ended = !isInFlight(run);
+  const events = useRunEvents(ASSISTANT, run.runId, { enabled: ended && run.status === "success" });
+  const jobs = useMemo<TurnJob[]>(() => assistantJobs(events.data), [events.data]);
+  const eventProposals = useMemo(() => proposalsFromEvents(events.data), [events.data]);
+  const eventProposalIds = useMemo(() => new Set(eventProposals.map((p) => p.id)), [eventProposals]);
+
+  useEffect(() => {
+    if (jobs.length && onJobsSeen) onJobsSeen(run.runId, jobs);
+  }, [run.runId, jobs, onJobsSeen]);
+
+  const out = (run.output ?? {}) as { text?: unknown; ask?: unknown; artifacts?: unknown };
+  const text = typeof out.text === "string" ? out.text : "";
+  const ask = useMemo(() => extractAsk(out.ask), [out.ask]);
+  const rawArtifacts = Array.isArray(out.artifacts) ? (out.artifacts as ArtifactRef[]) : [];
+  const artifacts = useMemo(() => rawArtifacts.filter(carded), [rawArtifacts]);
+  const runs = useMemo(() => turnRunsFor(run.runId, jobs, ASSISTANT), [run.runId, jobs]);
+  const prJob = jobs.length === 1 ? jobs[0]!.job : undefined;
+  const threadCards = useContext(ThreadCards);
+  const shownHere = ({ artifact }: Shown) => {
+    const key = threadCardKey(artifact);
+    return !key || !threadCards.has(key) || threadCards.get(key)?.runId === run.runId;
+  };
+  const items = useMemo<Shown[]>(() => artifacts.map((artifact) => ({ artifact })).filter(shownHere), [artifacts, threadCards, run.runId]);
+
+  if (!ended) return <Working stopping={stopping || run.status === "cancelling"} />;
+
+  const prompt = newest ? promptOf(run) : undefined;
+  const hasFiles = attachmentsFromRun(run).length > 0;
+  const errMsg = run.error?.message;
+  const signIn = run.status === "error" ? signInOf(errMsg) : null;
+  const friendly = run.status === "error" && !signIn ? friendlyError(errMsg) : null;
+  const silent = silentReply(text);
+  const showReply = run.status === "success" && !!text && !silent;
+  const showAsk = run.status === "success" && !!ask.message;
+  const secret = newest && run.status === "success" ? ask.secret : undefined;
+
+  return (
+    <div className="space-y-2" data-testid="ic-jamie-reply">
+      {showReply && (
+        <div data-chat-bubble="assistant" className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
+          <Markdown text={withoutAsk(text, ask.message)} />
+          <CopyButton text={text} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+        </div>
+      )}
+      {showAsk && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2" data-testid="ic-jamie-ask">
+          <Markdown text={ask.message!} />
+        </div>
+      )}
+      {secret && <SecretBox name={secret} tell={onSecretStored} />}
+      {signIn ? (
+        <SignInCard
+          agent={signIn.agent}
+          {...(signIn.command ? { command: signIn.command } : {})}
+          {...(prompt && onRetry && !hasFiles ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(prompt && onEditPrompt && hasFiles ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
+      ) : friendly ? (
+        <ErrorCard
+          error={friendly}
+          {...(friendly.retryable && prompt && onRetry && !hasFiles ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(friendly.retryable && prompt && onEditPrompt && hasFiles ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
+      ) : (
+        run.status === "error" && <Notice tone="error">{errMsg ?? "This turn failed."}</Notice>
+      )}
+      {run.status === "cancelled" && (
+        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <Square className="size-2.5 fill-current" />
+            Stopped
+          </span>
+          {promptOf(run) && onEditPrompt && (
+            <button type="button" onClick={() => onEditPrompt(promptOf(run))} className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+              Edit
+            </button>
+          )}
+        </div>
+      )}
+      {run.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
+      {jobs.map((j) => (
+        <JobCard
+          key={`${j.job}:${j.runId}`}
+          job={j.job}
+          runId={j.runId}
+          {...(j.workflow ? { workflow: j.workflow } : {})}
+          showDetails={details}
+          follows={!newestJobRun || newestJobRun.get(j.job) === j.runId}
+        />
+      ))}
+      {eventProposals.map((p) => (
+        <CanvasProposalCard key={p.id} brief={p} />
+      ))}
+      {jobs.map((j) => (
+        <JobProposals
+          key={`jp:${j.job}:${j.runId}`}
+          job={j.job}
+          runId={j.runId}
+          includeListed={!newestJobRun || newestJobRun.get(j.job) === j.runId}
+          exclude={eventProposalIds}
+        />
+      ))}
+      {items.length > 0 && (
+        <Deliverables
+          items={items}
+          runs={runs}
+          card={({ artifact, job }, opened) => {
+            const from = job ?? prJob;
+            return <ArtifactCard key={`${job ?? ""}:${artifact.id}`} artifact={artifact} runs={runs} defaultOpen={!!opened} {...(from ? { job: from } : {})} />;
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+interface TurnActions {
+  newest: boolean;
+  details: boolean;
+  stopping?: boolean;
+  onSecretStored: (prompt: string, model: string) => Promise<void>;
+  onEditPrompt?: (prompt: string) => void;
+  onRetry?: (prompt: string) => Promise<unknown>;
+  onJobsSeen?: (runId: string, jobs: TurnJob[]) => void;
+  newestJobRun?: ReadonlyMap<string, string>;
+  onStatus?: (runId: string, run: RunSummary) => void;
 }
 
 /** A turn this page just sent: its words at once, the working card, then — the moment its run ends (`run/get { wait }`) — the reply. */
-function LiveTurn({ turn, onSettled }: { turn: Sent; onSettled: () => void }) {
+function LiveTurn({ turn, onSettled, actions }: { turn: Sent; onSettled: () => void; actions: TurnActions }) {
   const run = useRun(ASSISTANT, turn.runId, { live: true });
   const ended = !!run.data && !isInFlight(run.data);
+  useEffect(() => {
+    if (run.data && actions.onStatus) actions.onStatus(run.data.runId, run.data);
+  }, [run.data?.runId, run.data?.status]);
   useEffect(() => {
     if (ended) onSettled();
   }, [ended]);
   return (
     <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-status={turn.error ? "error" : run.data?.status ?? "sending"}>
-      <You text={turn.prompt} />
-      {turn.error ? <p className="text-sm text-rose-700">Not sent: {turn.error}</p> : run.data && ended ? <Reply run={run.data} /> : <Working />}
+      <You text={turn.prompt} details={actions.details} run={run.data} />
+      {turn.error ? <Notice tone="error">Not sent: {turn.error}</Notice> : run.data && ended ? <Reply run={run.data} {...actions} /> : <Working stopping={actions.stopping || run.data?.status === "cancelling"} />}
     </div>
   );
 }
 
 /** A turn read back from the history; one still running (the page was reopened mid-turn) is followed live. */
-function PastTurn({ run }: { run: RunSummary }) {
+function PastTurn({ run, actions }: { run: RunSummary; actions: TurnActions }) {
   const live = useRun(ASSISTANT, isInFlight(run) ? run.runId : undefined, { live: true });
   const now = live.data ?? run;
+  useEffect(() => {
+    if (actions.onStatus) actions.onStatus(now.runId, now);
+  }, [now.runId, now.status]);
   return (
     <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-status={now.status}>
-      <You text={promptOf(now)} />
-      <Reply run={now} />
+      <You text={promptOf(now)} details={actions.details} run={now} />
+      <Reply run={now} {...actions} />
     </div>
   );
 }
@@ -377,15 +595,111 @@ function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string)
 }
 
 function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus | null; onClose: () => void }) {
-  const [text, setText] = useState("");
   const [listing, setListing] = useState(false);
+  const [details, setDetails] = useAppState<boolean>("jamieTurnDetails", false);
+  const [effort, setEffort] = useState<string>(DEFAULT_EFFORT);
+  const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const stoppedByUser = useRef<string | null>(null);
+  const stop = useStop();
+  const { pick: remembered } = useModelPick();
   const scroller = useRef<HTMLDivElement>(null);
   const count = jamie.history.length + jamie.sent.length;
   const title = jamie.threads.find((t) => t.session === jamie.thread)?.title;
+
+  // Track live statuses of turns in this thread (for Stop button, prompt restore, and ThreadCards).
+  const [liveRuns, setLiveRuns] = useState<Record<string, RunSummary>>({});
+  const [jobsByTurn, setJobsByTurn] = useState<Record<string, TurnJob[]>>({});
+  useEffect(() => {
+    setLiveRuns({});
+    setJobsByTurn({});
+    setStoppingRunId(null);
+    setRestore(null);
+    stoppedByUser.current = null;
+    stop.reset();
+    setEffort(DEFAULT_EFFORT);
+  }, [jamie.thread]);
+
+  const onTurnStatus = useMemo(
+    () => (runId: string, run: RunSummary) => {
+      setLiveRuns((prev) => (prev[runId]?.status === run.status && prev[runId]?.output === run.output ? prev : { ...prev, [runId]: run }));
+    },
+    [],
+  );
+  const onJobsSeen = useMemo(
+    () => (runId: string, jobs: TurnJob[]) => {
+      setJobsByTurn((prev) => (prev[runId]?.length === jobs.length ? prev : { ...prev, [runId]: jobs }));
+    },
+    [],
+  );
+
+  // Ordered runs in the thread (history + live) for ThreadCards and newestJobRun.
+  const orderedRuns = useMemo(() => {
+    const all: RunSummary[] = jamie.history.map((r) => liveRuns[r.runId] ?? r);
+    for (const s of jamie.sent) {
+      if (s.runId && liveRuns[s.runId]) all.push(liveRuns[s.runId]!);
+    }
+    return all;
+  }, [jamie.history, jamie.sent, liveRuns]);
+
+  const threadCards = useMemo(() => threadCardsForRuns(orderedRuns), [orderedRuns]);
+  const newestJobRun = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of orderedRuns) {
+      for (const j of jobsByTurn[r.runId] ?? []) map.set(j.job, j.runId);
+    }
+    return map;
+  }, [orderedRuns, jobsByTurn]);
+
+  const newestRun = orderedRuns[orderedRuns.length - 1];
+  const runningRunId = useMemo(() => {
+    for (let i = jamie.sent.length - 1; i >= 0; i--) {
+      const s = jamie.sent[i]!;
+      if (s.runId) {
+        const r = liveRuns[s.runId];
+        if (!r || isInFlight(r)) return s.runId;
+      }
+    }
+    for (let i = orderedRuns.length - 1; i >= 0; i--) {
+      const r = orderedRuns[i]!;
+      if (isInFlight(r)) return r.runId;
+    }
+    return null;
+  }, [jamie.sent, orderedRuns, liveRuns]);
+
+  const stopping = !!runningRunId && (stop.isPending || stoppingRunId === runningRunId || liveRuns[runningRunId]?.status === "cancelling");
+
+  // Restore prompt into composer if user stopped the newest turn.
+  useEffect(() => {
+    if (stoppingRunId && runningRunId !== stoppingRunId) setStoppingRunId(null);
+    if (newestRun && newestRun.status === "cancelled" && stoppedByUser.current === newestRun.runId) {
+      const p = promptOf(newestRun);
+      stoppedByUser.current = null;
+      if (p) setRestore({ id: newestRun.runId, text: p });
+    }
+  }, [newestRun?.runId, newestRun?.status, runningRunId, stoppingRunId]);
+
+  const onStop = () => {
+    if (!runningRunId || stopping) return;
+    setStoppingRunId(runningRunId);
+    stoppedByUser.current = runningRunId;
+    stop.mutate(
+      { workflow: ASSISTANT, runId: runningRunId },
+      {
+        onSuccess: () => jamie.settled(),
+        onError: () => {
+          setStoppingRunId((cur) => (cur === runningRunId ? null : cur));
+          if (stoppedByUser.current === runningRunId) stoppedByUser.current = null;
+        },
+      },
+    );
+  };
+
   useEffect(() => {
     const el = scroller.current;
     if (el && !focus?.inThread) el.scrollTop = el.scrollHeight;
   }, [count, jamie.sent.map((s) => s.runId ?? "").join(",")]);
+
   // A job opened from Working now: show the chat (not the list), and once its card is drawn, bring it into view.
   useEffect(() => {
     if (!focus) return;
@@ -401,19 +715,32 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
     }, 250);
     return () => window.clearInterval(t);
   }, [focus?.n, focus?.inThread]);
-  const submit = () => {
-    const words = text;
-    if (!words.trim()) return;
-    setText("");
+
+  const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
     setListing(false);
-    void jamie.say(words);
+    stop.reset();
+    return jamie.say(text, { files, pick, ...(count === 0 ? { effort } : {}) });
   };
+
+  const onSecretStored = async (prompt: string, model: string) => {
+    await jamie.say(prompt, { model });
+  };
+
+  const lastHistoryIdx = jamie.sent.length === 0 ? jamie.history.length - 1 : -1;
+  const lastSentIdx = jamie.sent.length - 1;
+  const begun = count > 0;
+
   return (
     <aside className="sb-jamie bg-background text-foreground" data-testid="ic-jamie">
       <header className="sb-jamie-head">
         <strong className="truncate" title={title ?? "Jamie"}>
           {listing ? "Conversations" : (title ?? "Jamie")}
         </strong>
+        {!listing && count > 0 && (
+          <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
+            <Info />
+          </IconButton>
+        )}
         <button type="button" className="sb-btn" aria-pressed={listing} onClick={() => setListing((v) => !v)}>
           Chats
         </button>
@@ -446,33 +773,61 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
             {focus && !focus.inThread && focus.runId && (
               <div className="space-y-1" data-testid="ic-jamie-focus">
                 <span className="sb-meta">Working now</span>
-                <JobCard job={focus.job} runId={focus.runId} {...(focus.workflow ? { workflow: focus.workflow } : {})} />
+                <JobCard job={focus.job} runId={focus.runId} {...(focus.workflow ? { workflow: focus.workflow } : {})} showDetails={details} follows />
               </div>
             )}
             {!count && !focus && <p className="text-sm text-muted-foreground">Ask Jamie about what you have picked on the canvas, or open an earlier conversation from Chats.</p>}
-            {jamie.history.map((r) => (
-              <PastTurn key={r.runId} run={r} />
-            ))}
-            {jamie.sent.map((s) => (
-              <LiveTurn key={s.key} turn={s} onSettled={jamie.settled} />
-            ))}
-            {jamie.error && <p className="sb-need text-sm">{jamie.error}</p>}
+            <ThreadCards.Provider value={threadCards}>
+              {jamie.history.map((r, i) => (
+                <PastTurn
+                  key={r.runId}
+                  run={r}
+                  actions={{
+                    newest: i === lastHistoryIdx,
+                    details,
+                    stopping: stopping && r.runId === runningRunId,
+                    onSecretStored,
+                    onEditPrompt: runningRunId ? undefined : (prompt) => setRestore({ id: `${r.runId}:${Date.now()}`, text: prompt, force: true }),
+                    onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
+                    onJobsSeen,
+                    newestJobRun,
+                    onStatus: onTurnStatus,
+                  }}
+                />
+              ))}
+              {jamie.sent.map((s, i) => (
+                <LiveTurn
+                  key={s.key}
+                  turn={s}
+                  onSettled={jamie.settled}
+                  actions={{
+                    newest: i === lastSentIdx,
+                    details,
+                    stopping: stopping && !!s.runId && s.runId === runningRunId,
+                    onSecretStored,
+                    onEditPrompt: runningRunId ? undefined : (prompt) => setRestore({ id: `${s.key}:${Date.now()}`, text: prompt, force: true }),
+                    onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
+                    onJobsSeen,
+                    newestJobRun,
+                    onStatus: onTurnStatus,
+                  }}
+                />
+              ))}
+            </ThreadCards.Provider>
           </div>
         )}
-        <div className="sb-jfield" style={{ margin: 8 }}>
-          <AutoTextarea
-            rows={1}
-            value={text}
+        <div className="shrink-0 space-y-1.5 border-t p-2" onKeyDown={(e) => e.stopPropagation()}>
+          {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
+          {jamie.refusal && <Notice tone={jamie.refusal.kind === "error" ? "error" : "warn"}>{jamie.refusal.text}</Notice>}
+          <Composer
             placeholder="Message Jamie"
-            aria-label="Message Jamie in the chat"
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                submit();
-              }
-            }}
+            draft={count === 0 ? NEW_CHAT : jamie.thread}
+            focusKey={jamie.thread}
+            sending={jamie.sending}
+            onSend={onSend}
+            effort={{ value: effort, onChange: begun ? undefined : setEffort }}
+            running={runningRunId ? { stopping, onStop } : null}
+            restore={restore}
           />
         </div>
       </div>

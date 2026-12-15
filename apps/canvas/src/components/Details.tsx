@@ -3,7 +3,8 @@
 // is one `ops` run on the card's own node, as the viewer; what was typed
 // stays on screen until the plan is read again.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { editRequest, type Card, type Fact, type OpsInput, type Roles } from "../lib/plan";
+import { editRequest, stateOf, type Card, type Fact, type OpsInput, type Roles } from "../lib/plan";
+import { suggestionDiffers, type SuggestedStatus } from "../lib/read";
 import { fontOf } from "../lib/font";
 import { authorName, authorOf } from "../lib/author";
 import { Byline } from "./Byline";
@@ -58,10 +59,14 @@ export function Editable({ value, placeholder, long, className, label, onSave, h
 }
 
 /** A card's own details: title, status, description, dates, and whether it is blocked. */
-export function CardFacts({ card, roles, act }: { card: Card; roles: Roles; act: Act }) {
+export function CardFacts({ card, roles, act, suggested, onDismissLive }: { card: Card; roles: Roles; act: Act; suggested?: SuggestedStatus | null; onDismissLive?: (status: string) => void }) {
   // What was just typed, shown until the plan is read again and carries it.
   const [typed, setTyped] = useState<Record<string, unknown>>({});
-  useEffect(() => setTyped({}), [card.id, card.props]);
+  const [busySuggest, setBusySuggest] = useState(false);
+  useEffect(() => {
+    setTyped({});
+    setBusySuggest(false);
+  }, [card.id, card.props]);
   const p = { ...card.props, ...typed };
   const write = async (fact: Fact, shown: Record<string, unknown>, label: string) => {
     const before = typed;
@@ -77,10 +82,59 @@ export function CardFacts({ card, roles, act }: { card: Card; roles: Roles; act:
   const created = day(p["created_at"]) ?? day(p["date_added_to_graph"]);
   const completed = day(p["completed_at"]);
   const blocked = p[roles.blocked] === true || p[roles.blocked] === "true";
+  const showSuggested = suggested && suggestionDiffers(status, blocked, suggested);
+  const confirmSuggested = async () => {
+    if (!suggested || busySuggest) return;
+    setBusySuggest(true);
+    try {
+      if (suggested.source === "stored") {
+        await act({ op: "confirm_status", ref_id: card.id }, `Confirming status: ${words(suggested.status)}`);
+      } else {
+        await act(
+          { op: "set_status", ref_id: card.id, value: suggested.status, ...(suggested.reason ? { reason: suggested.reason } : {}) },
+          `Setting status to ${words(suggested.status)}`,
+        );
+      }
+    } finally {
+      setBusySuggest(false);
+    }
+  };
+  const dismissSuggested = async () => {
+    if (!suggested || busySuggest) return;
+    if (suggested.source === "live") {
+      onDismissLive?.(suggested.status);
+      return;
+    }
+    setBusySuggest(true);
+    try {
+      await act({ op: "dismiss_status", ref_id: card.id }, "Dismissing suggested status");
+    } finally {
+      setBusySuggest(false);
+    }
+  };
   return (
     <>
       <Editable hand={fontOf("plan", card.by) === "hand"} className="sb-edit-title" label="Title" value={str(p["name"]) || card.title} placeholder="Untitled" onSave={(name) => name && void write({ name }, { name }, "Renaming")} />
       <Editable long className="sb-edit-text" label="Description" value={str(p[roles.description])} placeholder="Add a description" onSave={(description) => void write({ description }, { [roles.description]: description }, "Saving the description")} />
+      {showSuggested && (
+        <div className="sb-suggest" data-testid="ic-suggested-status">
+          <div className="sb-suggest-head">
+            <i className={`sb-dot sb-s-${stateOf(suggested.status, suggested.status === "blocked")}`} />
+            <span>
+              <strong>Suggested: {words(suggested.status)}</strong>
+              {suggested.reason ? <span className="sb-suggest-why"> — {suggested.reason}</span> : null}
+            </span>
+          </div>
+          <span className="sb-row-btns">
+            <button type="button" className="sb-btn sb-small sb-primary" disabled={busySuggest} data-testid="ic-confirm-status" onClick={() => void confirmSuggested()}>
+              Confirm
+            </button>
+            <button type="button" className="sb-btn sb-small" disabled={busySuggest} data-testid="ic-dismiss-status" onClick={() => void dismissSuggested()}>
+              Dismiss
+            </button>
+          </span>
+        </div>
+      )}
       <dl className="sb-facts">
         <dt>Status</dt>
         <dd>

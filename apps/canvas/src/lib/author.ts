@@ -11,6 +11,38 @@ export interface Author {
   login?: string;
   /** An agent's name: Jamie, Strut. */
   name?: string;
+  /** Where Jamie added it from (`source`, `source_job`): none on a card written before sources were kept. */
+  source?: Source;
+}
+
+/** Where a card Jamie added came from, and the job that wrote it (its page is the link back). */
+export interface Source {
+  kind: string;
+  job: string;
+  /** Who asked for it (`asked_by`): the person whose chat message led to it, or on a call the speaker. */
+  asked?: string;
+}
+
+/** "from a call", "from the canvas chat", …: what the stamp `source` says, in words. */
+export function sourceWords(kind: string): string {
+  if (kind === "call") return "from a call";
+  if (kind === "canvas") return "from the canvas chat";
+  if (kind === "peel") return "from a chat in Peel";
+  if (kind === "chat") return "from a chat with Jamie";
+  if (kind.startsWith("app:")) {
+    const parts = kind.slice(4).split("/").filter(Boolean);
+    const name = parts.length > 1 && parts[parts.length - 1] === "app" ? parts[parts.length - 2] : parts[parts.length - 1];
+    return `from the ${name ?? "other"} app`;
+  }
+  return "from a job";
+}
+
+/** A card's source, from its properties: nothing when it has none. */
+export function sourceOf(p: Record<string, unknown> | undefined): Source | undefined {
+  const kind = str(p?.["source"]);
+  const job = str(p?.["source_job"]);
+  const asked = str(p?.["asked_by"]);
+  return kind && job ? { kind, job, ...(asked ? { asked } : {}) } : undefined;
 }
 
 const PEOPLE = new Set(["human", "person", "user"]);
@@ -26,6 +58,12 @@ export function parseActor(raw: unknown): { login?: string } {
 
 /** Who wrote a card, from its properties. */
 export function authorOf(p: Record<string, unknown> | undefined): Author {
+  const source = sourceOf(p);
+  const a = writerOf(p);
+  return source ? { ...a, source } : a;
+}
+
+function writerOf(p: Record<string, unknown> | undefined): Author {
   const props = p ?? {};
   const made = str(props["made_by"]).toLowerCase();
   const kind = str(props["created_by_kind"]).toLowerCase();

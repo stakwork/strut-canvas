@@ -26,6 +26,7 @@ import {
   live,
   normStatus,
   initiativeNamed,
+  jobsOf,
   normBuildsIn,
   reposOf,
 } from "./_canvas.js";
@@ -59,22 +60,78 @@ const ADD: Record<string, { edge: string; type: string; parent: string }> = {
   architecture: { edge: HAS_ARCHITECTURE, type: ARCHITECTURE, parent: FEATURE },
 };
 
+const SUGGESTED_KEYS = ["suggested_status", "suggested_status_reason", "suggested_status_at"] as const;
+
+interface ChatLink {
+  session: string;
+  title?: string | null;
+  linked_by?: "person" | "auto";
+  linked_at?: string;
+  why?: string | null;
+}
+
+function chatsOf(raw: unknown): ChatLink[] {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    const out: ChatLink[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const s = item.trim();
+        if (s && !seen.has(s)) { seen.add(s); out.push({ session: s }); }
+      } else if (item && typeof item === "object") {
+        const s = String((item as any).session ?? "").trim();
+        if (s && !seen.has(s)) {
+          seen.add(s);
+          const entry: ChatLink = { session: s };
+          if ((item as any).title != null && String((item as any).title).trim()) entry.title = String((item as any).title).trim();
+          if ((item as any).linked_by === "person" || (item as any).linked_by === "auto") entry.linked_by = (item as any).linked_by;
+          if ((item as any).linked_at != null && String((item as any).linked_at).trim()) entry.linked_at = String((item as any).linked_at).trim();
+          if ((item as any).why != null && String((item as any).why).trim()) entry.why = String((item as any).why).trim();
+          out.push(entry);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function unlinkedOf(raw: unknown): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map((x) => String(x ?? "").trim()).filter(Boolean))];
+  } catch {
+    return [];
+  }
+}
+
+const presentKeys = (props: Record<string, unknown>, keys: readonly string[]) =>
+  keys.filter((k) => props[k] !== undefined && props[k] !== null);
+
 export default defineStep({
   type: "stadeum/canvas/op",
   description:
     "A person's act on the canvas, with no model: accept | drop | reset (a requirement's status) | set_status { ref_id, value, reason? } " +
     "(planned, active, done, dropped on an initiative, milestone or feature; blocked sets the card's blocked flag beside its status, " +
-    "any other value clears it) | edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
+    "any other value clears it; clears any suggested status) | confirm_status { ref_id } | dismiss_status { ref_id } | " +
+    "link_work { ref_id, kind: chat|job, value, text?, reason? } | unlink_work { ref_id, kind: chat|job, value } | " +
+    "edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
     "it can be restored; refused once work has started on it) | restore { ref_id } | add { kind, parent?, text } (kind initiative, " +
     "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text } | add_option { parent, text } | " +
     "choose { ref_id, reason? } | unchoose { ref_id, reason? }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose"]),
     ref_id: z.string().optional(),
     field: z.string().optional(),
     value: z.string().optional(),
-    kind: z.enum(["initiative", "brief", "story", "requirement", "milestone", "feature", "architecture"]).optional(),
+    kind: z.enum(["initiative", "brief", "story", "requirement", "milestone", "feature", "architecture", "chat", "job"]).optional(),
     parent: z.string().optional(),
     about: z.string().optional(),
     text: z.string().optional(),
@@ -96,30 +153,202 @@ export default defineStep({
     const by = actorOf(ctx);
     const stamp = () => ({ author: by ?? "person", created_by_kind: "human" });
 
-    const setStatus = async (ref: string, raw: unknown) => {
-      const n = await get(ref);
+    const setStatus = async (ref: string, raw: unknown, opts?: { opName?: string; reason?: string; node?: any }) => {
+      const n = opts?.node ?? (await get(ref));
       if (!PLAN_TYPES.includes(n.node_type)) throw new Error(`${WHO}: a ${n.node_type} has no status to set`);
       const status = normStatus(raw, WHO);
       const was = (n.properties["status"] as string) ?? null;
       const wasBlocked = isTrue(n.properties["blocked"]);
+      const toDelete = presentKeys(n.properties, SUGGESTED_KEYS);
+      const opName = opts?.opName ?? "set_status";
       if (status === "blocked") {
-        const reason = String(cfg.reason ?? "").trim();
-        await call(ctx, "graph/edit-node", { ref_id: ref, node_data: { blocked: true, ...(reason ? { blocked_reason: reason } : {}) } }, WHO);
-        return { op: "set_status", ref_id: ref, node_type: n.node_type, status: "blocked", text: `${n.node_type} "${label(n.properties)}" is blocked${reason ? ` (${reason})` : ""}; its status stays ${was ?? "unset"}.` };
+        const reason = String(opts?.reason ?? cfg.reason ?? "").trim();
+        await call(ctx, "graph/edit-node", {
+          ref_id: ref,
+          node_data: { blocked: true, ...(reason ? { blocked_reason: reason } : {}) },
+          ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+        }, WHO);
+        return { op: opName, ref_id: ref, node_type: n.node_type, status: "blocked", text: `${n.node_type} "${label(n.properties)}" is blocked${reason ? ` (${reason})` : ""}; its status stays ${was ?? "unset"}.` };
       }
       const data: Record<string, unknown> = {};
       if (was !== status) data["status"] = status;
       if (status === "done" && !n.properties["completed_at"]) data["completed_at"] = new Date().toISOString();
-      if (wasBlocked) data["blocked"] = false;
-      if (Object.keys(data).length || wasBlocked) {
-        await call(ctx, "graph/edit-node", { ref_id: ref, ...(Object.keys(data).length ? { node_data: data } : {}), ...(wasBlocked && n.properties["blocked_reason"] ? { properties_to_be_deleted: ["blocked_reason"] } : {}) }, WHO);
+      if (wasBlocked) {
+        data["blocked"] = false;
+        if (n.properties["blocked_reason"] !== undefined && n.properties["blocked_reason"] !== null) toDelete.push("blocked_reason");
       }
-      return { op: "set_status", ref_id: ref, node_type: n.node_type, status, text: `${n.node_type} "${label(n.properties)}": ${wasBlocked ? "blocked" : was ?? "unset"} → ${status}.` };
+      if (Object.keys(data).length || toDelete.length) {
+        await call(ctx, "graph/edit-node", {
+          ref_id: ref,
+          ...(Object.keys(data).length ? { node_data: data } : {}),
+          ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+        }, WHO);
+      }
+      return { op: opName, ref_id: ref, node_type: n.node_type, status, text: `${n.node_type} "${label(n.properties)}": ${wasBlocked ? "blocked" : was ?? "unset"} → ${status}.` };
     };
 
     switch (cfg.op) {
       case "set_status":
         return setStatus(need(cfg.ref_id, "ref_id"), need(cfg.value, "value"));
+      case "confirm_status": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (!PLAN_TYPES.includes(n.node_type)) throw new Error(`${WHO}: a ${n.node_type} has no suggested status to confirm`);
+        const suggested = String(n.properties["suggested_status"] ?? "").trim();
+        if (!suggested) throw new Error(`${WHO}: ${n.node_type} "${label(n.properties)}" has no suggested status to confirm`);
+        const reason = String(cfg.reason ?? n.properties["suggested_status_reason"] ?? "").trim();
+        return setStatus(ref, suggested, { opName: "confirm_status", reason, node: n });
+      }
+      case "dismiss_status": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (!PLAN_TYPES.includes(n.node_type)) throw new Error(`${WHO}: a ${n.node_type} has no suggested status to dismiss`);
+        const toDelete = presentKeys(n.properties, SUGGESTED_KEYS);
+        const was = String(n.properties["suggested_status"] ?? "").trim() || null;
+        if (toDelete.length) {
+          await call(ctx, "graph/edit-node", { ref_id: ref, properties_to_be_deleted: toDelete }, WHO);
+        }
+        return {
+          op: "dismiss_status",
+          ref_id: ref,
+          node_type: n.node_type,
+          status: (n.properties["status"] as string) ?? null,
+          dismissed: was,
+          text: was
+            ? `Dismissed suggested status "${was}" on ${n.node_type} "${label(n.properties)}".`
+            : `${n.node_type} "${label(n.properties)}" had no suggested status.`,
+        };
+      }
+      case "link_work": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const kind = cfg.kind;
+        if (kind !== "chat" && kind !== "job") throw new Error(`${WHO}: link_work needs kind "chat" or "job"`);
+        const val = need(cfg.value, "value");
+        const n = await get(ref);
+        if (!PLAN_TYPES.includes(n.node_type)) throw new Error(`${WHO}: work can only be linked to an Initiative, Milestone or Feature, not a ${n.node_type}`);
+        const unlinked = unlinkedOf(n.properties["unlinked_work"]);
+        const nextUnlinked = unlinked.filter((x) => x !== val);
+        const unlinkedChanged = nextUnlinked.length !== unlinked.length;
+        const data: Record<string, unknown> = {};
+        const toDelete: string[] = [];
+        if (unlinkedChanged) {
+          if (nextUnlinked.length) data["unlinked_work"] = JSON.stringify(nextUnlinked);
+          else if (n.properties["unlinked_work"] !== undefined && n.properties["unlinked_work"] !== null) toDelete.push("unlinked_work");
+        }
+        if (kind === "job") {
+          const jobs = jobsOf(n.properties["jobs"]);
+          const already = jobs.includes(val);
+          const nextJobs = already ? jobs : [...jobs, val];
+          if (!already) data["jobs"] = JSON.stringify(nextJobs);
+          if (Object.keys(data).length || toDelete.length) {
+            await call(ctx, "graph/edit-node", {
+              ref_id: ref,
+              ...(Object.keys(data).length ? { node_data: data } : {}),
+              ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+            }, WHO);
+          }
+          return {
+            op: "link_work",
+            ref_id: ref,
+            node_type: n.node_type,
+            kind,
+            value: val,
+            already,
+            jobs: nextJobs,
+            text: already
+              ? `Job ${val} is already linked to ${n.node_type} "${label(n.properties)}".`
+              : `Linked job ${val} to ${n.node_type} "${label(n.properties)}".`,
+          };
+        }
+        const chats = chatsOf(n.properties["chats"]);
+        const idx = chats.findIndex((c) => c.session === val);
+        const title = String(cfg.text ?? "").trim() || null;
+        const why = String(cfg.reason ?? "").trim() || null;
+        let already = false;
+        let nextChats = chats;
+        if (idx >= 0) {
+          already = true;
+          const prev = chats[idx]!;
+          const updated: ChatLink = {
+            ...prev,
+            linked_by: "person",
+            ...(title && !prev.title ? { title } : {}),
+            ...(why && !prev.why ? { why } : {}),
+          };
+          if (prev.linked_by !== updated.linked_by || prev.title !== updated.title || prev.why !== updated.why) {
+            nextChats = chats.map((c, i) => (i === idx ? updated : c));
+            data["chats"] = JSON.stringify(nextChats);
+          }
+        } else {
+          const entry: ChatLink = {
+            session: val,
+            ...(title ? { title } : {}),
+            linked_by: "person",
+            linked_at: new Date().toISOString(),
+            ...(why ? { why } : {}),
+          };
+          nextChats = [...chats, entry];
+          data["chats"] = JSON.stringify(nextChats);
+        }
+        if (Object.keys(data).length || toDelete.length) {
+          await call(ctx, "graph/edit-node", {
+            ref_id: ref,
+            ...(Object.keys(data).length ? { node_data: data } : {}),
+            ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+          }, WHO);
+        }
+        return {
+          op: "link_work",
+          ref_id: ref,
+          node_type: n.node_type,
+          kind,
+          value: val,
+          already,
+          chats: nextChats,
+          text: already
+            ? `Chat "${title ?? val}" is already linked to ${n.node_type} "${label(n.properties)}".`
+            : `Linked chat "${title ?? val}" to ${n.node_type} "${label(n.properties)}".`,
+        };
+      }
+      case "unlink_work": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const kind = cfg.kind;
+        if (kind !== "chat" && kind !== "job") throw new Error(`${WHO}: unlink_work needs kind "chat" or "job"`);
+        const val = need(cfg.value, "value");
+        const n = await get(ref);
+        if (!PLAN_TYPES.includes(n.node_type)) throw new Error(`${WHO}: work can only be unlinked from an Initiative, Milestone or Feature, not a ${n.node_type}`);
+        const unlinked = unlinkedOf(n.properties["unlinked_work"]);
+        const nextUnlinked = unlinked.includes(val) ? unlinked : [...unlinked, val];
+        const data: Record<string, unknown> = {};
+        if (!unlinked.includes(val)) data["unlinked_work"] = JSON.stringify(nextUnlinked);
+        let wasPresent = false;
+        if (kind === "job") {
+          const jobs = jobsOf(n.properties["jobs"]);
+          const nextJobs = jobs.filter((j) => j !== val);
+          wasPresent = nextJobs.length !== jobs.length;
+          if (wasPresent) data["jobs"] = JSON.stringify(nextJobs);
+        } else {
+          const chats = chatsOf(n.properties["chats"]);
+          const nextChats = chats.filter((c) => c.session !== val);
+          wasPresent = nextChats.length !== chats.length;
+          if (wasPresent) data["chats"] = JSON.stringify(nextChats);
+        }
+        if (Object.keys(data).length) {
+          await call(ctx, "graph/edit-node", { ref_id: ref, node_data: data }, WHO);
+        }
+        return {
+          op: "unlink_work",
+          ref_id: ref,
+          node_type: n.node_type,
+          kind,
+          value: val,
+          removed: wasPresent,
+          unlinked_work: nextUnlinked,
+          text: wasPresent
+            ? `Unlinked ${kind} ${val} from ${n.node_type} "${label(n.properties)}".`
+            : `${kind === "chat" ? "Chat" : "Job"} ${val} was not linked to ${n.node_type} "${label(n.properties)}" (recorded as unlinked).`,
+        };
+      }
       case "choose": {
         const r = await choose(ctx, need(cfg.ref_id, "ref_id"), cfg.reason?.trim() || "chosen", WHO);
         return { op: cfg.op, ref_id: r.ref_id, text: `Chose "${clip(String(r.text ?? ""), 80)}".` };
