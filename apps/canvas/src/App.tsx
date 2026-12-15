@@ -15,24 +15,24 @@
 //
 // Reads are the generic graph steps (lib/read.ts); every write is one
 // `ops` run as the viewer; Jamie is strut/jamie's own Thread.
-import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useAppState, useHost, useToolInput } from "@strut/kit";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
 import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
-import { addRequest, goalOf, isWaiting, milestoneTag, PLAN, mapGoals, openingGoals, progress, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
-import { CardFacts, DependenciesPanel, words } from "./components/Details";
+import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { CardDetailsPanel, words } from "./components/Details";
 import { asksIn, jobsByCard, openByGoal } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory, Byline } from "./components/Byline";
-import { boundsOf, BRAINSTORM_SPOT, CARD_W, GROUP_W, goalMap, homeMap, TILE_H, TILE_W, type MapLayout } from "./lib/map";
+import { ADD_MILESTONE_SPOT, boundsOf, BRAINSTORM_SPOT, CARD_W, GROUP_W, goalMap, homeMap, MINI_COL_GAP, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot } from "./lib/map";
+import { canReverseDep, computeSequenceDrop, previewCurve, validateDepLink, type DepDropCheck, type DepPort, type SeqDropResult, type SeqDropTarget } from "./lib/drag";
 import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
 import { ThinkTree } from "./components/ThinkTree";
 import { asksAbove, subtreeBox, thinkTree, type Show } from "./lib/thinktree";
-import { BuildPanel } from "./components/Build";
 import { Palette } from "./components/Palette";
 import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
@@ -786,7 +786,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop")) return;
       e.preventDefault();
       takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
@@ -798,7 +798,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop")) return;
     const d = e.currentTarget;
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
@@ -837,7 +837,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar")) return;
+    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop")) return;
     e.preventDefault();
     takeControl();
     const r = e.currentTarget.getBoundingClientRect();
@@ -882,6 +882,300 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setCtx(null);
     setPicked(null);
     void act({ op: "remove", ref_id: c.id }, `Removing ${ROLE_WORD[c.role].toLowerCase()} "${c.title}"`);
+  };
+
+  // Manual feature creation popover (top bar + milestone quick-add + context menu).
+  const goalMilestones = useMemo(() => {
+    if (!plan || !goal) return [] as Card[];
+    return (plan.kids[goal] ?? [])
+      .map((id) => plan.cards[id])
+      .filter((c): c is Card => !!c && c.role === "group" && !c.pencil);
+  }, [plan, goal]);
+  const [creatingFeature, setCreatingFeature] = useState<{
+    milestoneId: string;
+    title: string;
+    sequence: string;
+    description: string;
+    submitting: boolean;
+    error: string | null;
+    anchor?: { x: number; y: number };
+  } | null>(null);
+  const openCreateFeature = (preferredMilestoneId?: string, clientPt?: { x: number; y: number }) => {
+    if (!plan || !goal) return;
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setPickedArc(null);
+    if (!goalMilestones.length) {
+      toast.error("Add a milestone first before creating a feature.", { duration: 4000 });
+      return;
+    }
+    const pickedMs =
+      picked && plan.cards[picked]?.role === "group" && !plan.cards[picked]!.pencil
+        ? picked
+        : picked && plan.cards[picked]?.role === "work" && plan.parent[picked] && plan.cards[plan.parent[picked]!]?.role === "group"
+          ? plan.parent[picked]!
+          : null;
+    const msId =
+      (preferredMilestoneId && goalMilestones.some((m) => m.id === preferredMilestoneId) ? preferredMilestoneId : null) ??
+      (pickedMs && goalMilestones.some((m) => m.id === pickedMs) ? pickedMs : null) ??
+      goalMilestones[0]!.id;
+    let anchor: { x: number; y: number } | undefined;
+    if (clientPt && desk.current) {
+      const r = desk.current.getBoundingClientRect();
+      anchor = {
+        x: Math.max(16, Math.min(clientPt.x - r.left - 160, r.width - 360)),
+        y: Math.max(64, Math.min(clientPt.y - r.top + 14, r.height - 320)),
+      };
+    }
+    setCreatingFeature({ milestoneId: msId, title: "", sequence: "", description: "", submitting: false, error: null, ...(anchor ? { anchor } : {}) });
+  };
+  const submitCreateFeature = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!creatingFeature || !plan || creatingFeature.submitting) return;
+    const title = creatingFeature.title.trim();
+    if (!title) {
+      setCreatingFeature((prev) => (prev ? { ...prev, error: "Enter a feature name" } : null));
+      return;
+    }
+    const seqRaw = creatingFeature.sequence.trim();
+    if (seqRaw) {
+      const n = Number(seqRaw);
+      if (!Number.isInteger(n) || n < 1) {
+        setCreatingFeature((prev) => (prev ? { ...prev, error: "Step must be a whole number (1, 2, 3…)" } : null));
+        return;
+      }
+    }
+    const milestoneCard = plan.cards[creatingFeature.milestoneId];
+    if (!milestoneCard || milestoneCard.pencil) {
+      setCreatingFeature((prev) => (prev ? { ...prev, error: "Choose a milestone" } : null));
+      return;
+    }
+    const desc = creatingFeature.description.trim();
+    setCreatingFeature((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
+    const out = await act(addRequest(PLAN, "work", title, milestoneCard), `Adding feature "${title}"`);
+    const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    setCreatingFeature(null);
+    if (id) {
+      setPicked(id);
+      if (seqRaw) void act({ op: "edit", ref_id: id, field: "sequence", value: seqRaw }, `Setting step ${seqRaw}`);
+      if (desc) void act({ op: "edit", ref_id: id, field: "description", value: desc }, "Saving description");
+    }
+  };
+  useEffect(() => {
+    if (!creatingFeature) return;
+    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".sb-create-pop") && setCreatingFeature(null);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCreatingFeature(null);
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [creatingFeature]);
+
+  // Interactive dependency arc popover (click an arc to remove or reverse it).
+  const [pickedArc, setPickedArc] = useState<{ from: string; to: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!pickedArc) return;
+    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".sb-arc-pop") && setPickedArc(null);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPickedArc(null);
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [pickedArc]);
+
+  // Drag-and-drop dependency linking (from a feature's left/right connector port) and sequence reordering (by dragging a feature tile).
+  const [depDrag, setDepDrag] = useState<{
+    sourceId: string;
+    port: DepPort;
+    startWorld: Spot;
+    pointerWorld: Spot;
+    pointerClient: { x: number; y: number };
+    hoverTargetId: string | null;
+    check: DepDropCheck | null;
+  } | null>(null);
+  const [seqDrag, setSeqDrag] = useState<{
+    featureId: string;
+    groupId: string;
+    pointerClient: { x: number; y: number };
+    target: SeqDropTarget | null;
+    result: SeqDropResult | null;
+  } | null>(null);
+  const suppressTileClick = useRef(false);
+
+  const clientToWorld = (clientX: number, clientY: number): Spot | null => {
+    const d = desk.current;
+    if (!d) return null;
+    const r = d.getBoundingClientRect();
+    const c = cam.current;
+    return { x: (clientX - r.left - c.x) / c.z, y: (clientY - r.top - c.y) / c.z };
+  };
+
+  const startDepDrag = (e: ReactPointerEvent<HTMLButtonElement>, sourceId: string, port: DepPort) => {
+    if (e.button !== 0 || !plan || !layout) return;
+    const spot = layout.spots[sourceId];
+    if (!spot) return;
+    e.stopPropagation();
+    e.preventDefault();
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setPickedArc(null);
+    const w = spot.w ?? TILE_W;
+    const h = spot.h ?? TILE_H;
+    const startWorld: Spot = { x: port === "out" ? spot.x + w : spot.x, y: spot.y + h / 2 };
+    const initialWorld = clientToWorld(e.clientX, e.clientY) ?? startWorld;
+    let latestTargetId: string | null = null;
+    let latestCheck: DepDropCheck | null = null;
+
+    setDepDrag({
+      sourceId,
+      port,
+      startWorld,
+      pointerWorld: initialWorld,
+      pointerClient: { x: e.clientX, y: e.clientY },
+      hoverTargetId: null,
+      check: null,
+    });
+
+    const move = (ev: PointerEvent) => {
+      const pw = clientToWorld(ev.clientX, ev.clientY) ?? startWorld;
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      const hitEl = els.find((el) => (el as HTMLElement).dataset?.["workId"]) as HTMLElement | undefined;
+      const targetId = hitEl?.dataset["workId"] ?? null;
+      const check = targetId ? validateDepLink(plan, sourceId, targetId, port) : null;
+      latestTargetId = targetId;
+      latestCheck = check;
+      let endWorld = pw;
+      if (targetId && check?.ok && layout.spots[targetId]) {
+        const ts = layout.spots[targetId]!;
+        const tw = ts.w ?? TILE_W;
+        const th = ts.h ?? TILE_H;
+        endWorld = { x: port === "out" ? ts.x : ts.x + tw, y: ts.y + th / 2 };
+      }
+      setDepDrag({
+        sourceId,
+        port,
+        startWorld,
+        pointerWorld: endWorld,
+        pointerClient: { x: ev.clientX, y: ev.clientY },
+        hoverTargetId: targetId,
+        check,
+      });
+    };
+
+    const end = (commit: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      setDepDrag(null);
+      if (!commit || !latestTargetId || !latestCheck) return;
+      if (latestCheck.ok) {
+        const preTitle = plan.cards[latestCheck.prereqId]?.title ?? "feature";
+        const depTitle = plan.cards[latestCheck.dependentId]?.title ?? "feature";
+        void act(addDepRequest(latestCheck.dependentId, latestCheck.prereqId), `Linking "${preTitle}" → "${depTitle}"`);
+      } else if (latestCheck.reason !== "self") {
+        toast.error(latestCheck.message, { duration: 4000 });
+      }
+    };
+    const onUp = () => end(true);
+    const onCancel = () => end(false);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const startSeqDrag = (e: ReactPointerEvent<HTMLButtonElement>, featureId: string) => {
+    if (e.button !== 0 || !plan || !layout) return;
+    const card = plan.cards[featureId];
+    const groupId = plan.parent[featureId];
+    if (!card || card.pencil || !groupId) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    let latestTarget: SeqDropTarget | null = null;
+    let latestResult: SeqDropResult | null = null;
+
+    const move = (ev: PointerEvent) => {
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        moved = true;
+        suppressTileClick.current = true;
+        takeControl();
+        setCtx(null);
+        setMenu(null);
+        setPickedArc(null);
+      }
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      let target: SeqDropTarget | null = null;
+      const workEl = els.find((el) => {
+        const wid = (el as HTMLElement).dataset?.["workId"];
+        return wid && wid !== featureId;
+      }) as HTMLElement | undefined;
+      if (workEl?.dataset["workId"]) {
+        const rect = workEl.getBoundingClientRect();
+        const position: "before" | "after" = ev.clientX - rect.left < rect.width / 2 ? "before" : "after";
+        target = { kind: "feature", targetId: workEl.dataset["workId"], position };
+      } else {
+        const stageEl = els.find((el) => (el as HTMLElement).dataset?.["seqStageStep"]) as HTMLElement | undefined;
+        if (stageEl?.dataset["seqStageStep"] && stageEl.dataset["seqStageGroup"]) {
+          target = {
+            kind: "stage",
+            groupId: stageEl.dataset["seqStageGroup"],
+            step: Number(stageEl.dataset["seqStageStep"]),
+          };
+        }
+      }
+      const result = target ? computeSequenceDrop(plan, featureId, target) : null;
+      latestTarget = target;
+      latestResult = result;
+      setSeqDrag({
+        featureId,
+        groupId,
+        pointerClient: { x: ev.clientX, y: ev.clientY },
+        target,
+        result,
+      });
+    };
+
+    const end = (commit: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      setSeqDrag(null);
+      if (moved) {
+        window.setTimeout(() => {
+          suppressTileClick.current = false;
+        }, 0);
+      }
+      if (!commit || !moved || !latestTarget || !latestResult) return;
+      if (latestResult.ok) {
+        if (latestResult.updates.length > 0) {
+          void (async () => {
+            for (const u of latestResult!.updates) {
+              const targetCard = plan.cards[u.refId];
+              if (!targetCard) continue;
+              await act(editRequest(PLAN, targetCard, { sequence: String(u.sequence) }), `Setting "${targetCard.title}" to Step ${u.sequence}`);
+            }
+          })();
+        }
+      } else if (latestResult.reason !== "self") {
+        toast.error(latestResult.message, { duration: 4000 });
+      }
+    };
+    const onUp = () => end(true);
+    const onCancel = () => end(false);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
   // Next: step through what needs the viewer on this board — the open questions on a goal's map,
   // the goals that have any on the map of them all.
@@ -1293,25 +1587,101 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 <path key={i} className={`sb-road-${r.kind}`} d={`M${r.a.x},${r.a.y} L${r.b.x},${r.b.y}`} />
               ))}
             </svg>
-            {layout.depArcs.length > 0 && (
-              <svg className="sb-deps" aria-hidden="true">
+            {seqDrag && (() => {
+              const plot = layout.plots.find((p) => p.groupId === seqDrag.groupId);
+              if (!plot) return null;
+              const stages = layout.stageLabels.filter((l) => l.groupId === seqDrag.groupId && typeof l.step === "number");
+              const nextStep = stages.length > 0 ? Math.max(...stages.map((l) => l.step!)) + 1 : 2;
+              return (
+                <>
+                  {stages.map((l) => {
+                    const active = seqDrag.target?.kind === "stage" && seqDrag.target.groupId === seqDrag.groupId && seqDrag.target.step === l.step;
+                    return (
+                      <div
+                        key={`drop-${l.groupId}-${l.step}`}
+                        className={`sb-stage-drop${active ? " sb-stage-drop-on" : ""}`}
+                        data-seq-stage-group={seqDrag.groupId}
+                        data-seq-stage-step={l.step}
+                        style={{ left: l.x - 6, top: plot.y + 6, width: l.w + 12, height: plot.h - 12 }}
+                      />
+                    );
+                  })}
+                  <div
+                    className={`sb-stage-drop sb-stage-drop-new${seqDrag.target?.kind === "stage" && seqDrag.target.groupId === seqDrag.groupId && seqDrag.target.step === nextStep ? " sb-stage-drop-on" : ""}`}
+                    data-seq-stage-group={seqDrag.groupId}
+                    data-seq-stage-step={nextStep}
+                    style={{
+                      left: plot.x + plot.w + 10,
+                      top: plot.y + 6,
+                      width: Math.min(120, MINI_TILE_W * 0.65),
+                      height: plot.h - 12,
+                    }}
+                  >
+                    <span>+ Step {nextStep}</span>
+                  </div>
+                </>
+              );
+            })()}
+            {(layout.depArcs.length > 0 || depDrag) && (
+              <svg className="sb-deps" aria-hidden={!layout.depArcs.length}>
                 <defs>
                   {(["done", "prog", "block", "idle"] as const).map((k) => (
                     <marker key={k} id={`sb-arr-${k}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
                       <path className={`sb-arr-${k}`} d="M0,1 L7,4 L0,7 Z" />
                     </marker>
                   ))}
+                  <marker id="sb-arr-preview-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                    <path className="sb-arr-prog" d="M0,1 L7,4 L0,7 Z" />
+                  </marker>
+                  <marker id="sb-arr-preview-bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                    <path className="sb-arr-block" d="M0,1 L7,4 L0,7 Z" />
+                  </marker>
                 </defs>
                 {layout.depArcs.map((a) => {
-                  const focused = hovered === a.from || hovered === a.to || picked === a.from || picked === a.to;
+                  const isPickedArc = pickedArc?.from === a.from && pickedArc?.to === a.to;
+                  const focused = isPickedArc || hovered === a.from || hovered === a.to || picked === a.from || picked === a.to;
                   if (a.cross && !showCrossArcs && !focused) return null;
                   const crossKind = a.kind === "done" ? "done" : "block";
                   const cls = a.cross
                     ? `sb-dep sb-dep-cross sb-dep-cross-${crossKind}${focused ? " sb-dep-lit" : ""}`
                     : `sb-dep sb-dep-${a.kind}${focused ? " sb-dep-lit" : ""}`;
                   const marker = a.cross ? `url(#sb-arr-${crossKind})` : `url(#sb-arr-${a.kind})`;
-                  return <path key={a.id} className={cls} d={a.d} markerEnd={marker} />;
+                  return (
+                    <g key={a.id}>
+                      <path className={cls} d={a.d} markerEnd={marker} />
+                      <path
+                        className="sb-dep-hit"
+                        d={a.d}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          const r = desk.current?.getBoundingClientRect();
+                          if (!r) return;
+                          takeControl();
+                          setCtx(null);
+                          setMenu(null);
+                          setPickedArc({
+                            from: a.from,
+                            to: a.to,
+                            x: Math.min(ev.clientX - r.left, r.width - 260),
+                            y: Math.min(ev.clientY - r.top, r.height - 140),
+                          });
+                        }}
+                      />
+                    </g>
+                  );
                 })}
+                {depDrag && (() => {
+                  const invalid = depDrag.check !== null && !depDrag.check.ok;
+                  const a = depDrag.port === "out" ? depDrag.startWorld : depDrag.pointerWorld;
+                  const b = depDrag.port === "out" ? depDrag.pointerWorld : depDrag.startWorld;
+                  return (
+                    <path
+                      className={`sb-dep-preview${invalid ? " sb-dep-preview-bad" : ""}`}
+                      d={previewCurve(a, b)}
+                      markerEnd={invalid ? "url(#sb-arr-preview-bad)" : "url(#sb-arr-preview-ok)"}
+                    />
+                  );
+                })()}
               </svg>
             )}
             {!goal && (
@@ -1331,6 +1701,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             )}
             {Object.entries(layout.spots).map(([id, s]) => {
               const on = (picked === id ? " sb-on" : "") + (presenter.fresh.has(id) ? " sb-fresh" : "");
+              if (id === ADD_MILESTONE_SPOT && goal && plan.cards[goal] && !plan.cards[goal]!.pencil) {
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-id={id}
+                    data-testid="ic-add-milestone-node"
+                    className="sb-add-ms-node"
+                    style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
+                    title="Add a milestone to this initiative"
+                    onClick={() => void addCard("group", plan.cards[goal])}
+                  >
+                    + Milestone
+                  </button>
+                );
+              }
               if (id === BRAINSTORM_SPOT && b && goal) {
                 const open = shelf.filter((q) => b.asks[q]!.open).length;
                 const decided = shelf.length - open;
@@ -1379,7 +1765,25 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
                     : STATE_WORD[c.state];
                 const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
-                const tileClass = `sb-tile sb-s-${c.state}${waiting ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}${busy}${pencil}${on}`;
+                const isDepSource = depDrag?.sourceId === id;
+                const isDepHover = depDrag?.hoverTargetId === id && id !== depDrag.sourceId;
+                const depDropCls = isDepHover
+                  ? depDrag!.check?.ok
+                    ? " sb-drop-valid"
+                    : " sb-drop-invalid"
+                  : "";
+                const isSeqDragging = seqDrag?.featureId === id;
+                const isSeqHover = seqDrag?.target?.kind === "feature" && seqDrag.target.targetId === id;
+                const seqDropCls = isSeqHover
+                  ? seqDrag!.result?.ok
+                    ? seqDrag!.target!.kind === "feature" && seqDrag!.target!.position === "before"
+                      ? " sb-drop-before"
+                      : " sb-drop-after"
+                    : " sb-drop-invalid"
+                  : "";
+                const tileClass =
+                  `sb-tile sb-tile-in-host sb-s-${c.state}${waiting ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}` +
+                  `${isDepSource ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${depDropCls}${seqDropCls}${busy}${pencil}${on}`;
                 const tileBody = (
                   <>
                     <span className="sb-tile-row">
@@ -1394,25 +1798,67 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
                   </>
                 );
-                if (crossPrereqs.length > 0) {
-                  const first = crossPrereqs[0]!;
-                  const firstCard = plan.cards[first];
-                  const firstDone = firstCard?.state === "done";
-                  const tag = milestoneTag(plan, first);
-                  const firstSeq = firstCard && typeof firstCard.props["sequence"] === "number" ? ` #${firstCard.seq}` : "";
-                  const pillText = `${firstDone ? "✓" : "←"} after ${tag ?? firstCard?.title ?? "upstream"}${firstSeq}${crossPrereqs.length > 1 ? ` +${crossPrereqs.length - 1}` : ""}`;
-                  const pillTooltip = `Depends on ${crossPrereqs.map((p) => `${milestoneTag(plan, p) ? `${milestoneTag(plan, p)} · ` : ""}${plan.cards[p]?.title ?? p}`).join(", ")} — click to jump`;
-                  return (
-                    <div
-                      key={id}
-                      className="sb-tile-host"
-                      style={{ left: s.x, top: s.y, width: s.w ?? TILE_W, height: s.h ?? TILE_H }}
-                      onMouseEnter={() => setHovered(id)}
-                      onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
+                const first = crossPrereqs[0];
+                const firstCard = first ? plan.cards[first] : undefined;
+                const firstDone = firstCard?.state === "done";
+                const tag = first ? milestoneTag(plan, first) : null;
+                const firstSeq = firstCard && typeof firstCard.props["sequence"] === "number" ? ` #${firstCard.seq}` : "";
+                const pillText = first
+                  ? `${firstDone ? "✓" : "←"} after ${tag ?? firstCard?.title ?? "upstream"}${firstSeq}${crossPrereqs.length > 1 ? ` +${crossPrereqs.length - 1}` : ""}`
+                  : "";
+                const pillTooltip = first
+                  ? `Depends on ${crossPrereqs.map((p) => `${milestoneTag(plan, p) ? `${milestoneTag(plan, p)} · ` : ""}${plan.cards[p]?.title ?? p}`).join(", ")} — click to jump`
+                  : "";
+                const canLink = !c.pencil && !id.startsWith("__pending_");
+                return (
+                  <div
+                    key={id}
+                    className={`sb-tile-host${depDrag ? " sb-tile-host-linking" : ""}`}
+                    data-work-id={id}
+                    style={{ left: s.x, top: s.y, width: s.w ?? TILE_W, height: s.h ?? TILE_H }}
+                    onMouseEnter={() => setHovered(id)}
+                    onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
+                  >
+                    <button
+                      type="button"
+                      data-id={id}
+                      data-work-id={id}
+                      className={tileClass}
+                      title={tileTitle}
+                      onPointerDown={canLink ? (e) => startSeqDrag(e, id) : undefined}
+                      onClick={() => {
+                        if (suppressTileClick.current) return;
+                        takeControl();
+                        setPicked(id);
+                      }}
                     >
-                      <button type="button" data-id={id} className={tileClass} title={tileTitle} onClick={() => (takeControl(), setPicked(id))}>
-                        {tileBody}
-                      </button>
+                      {tileBody}
+                    </button>
+                    {canLink && (
+                      <>
+                        <button
+                          type="button"
+                          className="sb-port sb-port-in"
+                          data-testid="ic-link-handle-in"
+                          data-port="in"
+                          aria-label={`Drag from ${c.title} to set a prerequisite`}
+                          title="Drag to a prerequisite feature (this depends on target)"
+                          onPointerDown={(e) => startDepDrag(e, id, "in")}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                        <button
+                          type="button"
+                          className="sb-port sb-port-out"
+                          data-testid="ic-link-handle-out"
+                          data-port="out"
+                          aria-label={`Drag from ${c.title} to link a dependent feature`}
+                          title="Drag to a feature that depends on this one"
+                          onPointerDown={(e) => startDepDrag(e, id, "out")}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </>
+                    )}
+                    {first && (
                       <button
                         type="button"
                         className={`sb-cross-pill${firstDone ? " sb-cross-pill-done" : " sb-cross-pill-wait"}`}
@@ -1422,35 +1868,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       >
                         {pillText}
                       </button>
-                    </div>
-                  );
-                }
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    data-id={id}
-                    className={tileClass}
-                    style={{ left: s.x, top: s.y, ...(s.w ? { width: s.w, height: s.h } : {}) }}
-                    title={tileTitle}
-                    onMouseEnter={() => setHovered(id)}
-                    onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
-                    onClick={() => (takeControl(), setPicked(id))}
-                  >
-                    {tileBody}
-                  </button>
+                    )}
+                  </div>
                 );
               }
               const draft = c.role === "goal" && c.state === "idle" ? " sb-draft" : "";
               const faded = layout.faded.includes(id) ? " sb-faded" : "";
               const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => b!.asks[q]!.open).length;
-              return (
+              const cardBtn = (
                 <button
-                  key={id}
+                  key={c.role === "group" && goal && !c.pencil ? undefined : id}
                   type="button"
                   data-id={id}
-                  className={`sb-card sb-${c.role} sb-s-${c.state}${draft}${faded}${busy}${pencil}${on}`}
-                  style={{ left: s.x, top: s.y }}
+                  className={`sb-card sb-${c.role} sb-s-${c.state}${draft}${faded}${busy}${pencil}${on}${c.role === "group" && goal && !c.pencil ? " sb-card-in-host" : ""}`}
+                  style={c.role === "group" && goal && !c.pencil ? undefined : { left: s.x, top: s.y }}
                   aria-pressed={id === goal ? sheet : undefined}
                   // On its own map, the initiative opens why it exists: its brief, stories and requirements.
                   onClick={() => (id === goal && why ? toggleWhy() : (takeControl(), setPicked(id)))}
@@ -1489,6 +1920,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   )}
                 </button>
               );
+              if (c.role === "group" && goal && !c.pencil) {
+                return (
+                  <div key={id} className="sb-card-host" style={{ left: s.x, top: s.y }}>
+                    {cardBtn}
+                    <button
+                      type="button"
+                      className="sb-ms-add"
+                      data-testid="ic-milestone-add-feature"
+                      aria-label={`Add feature to ${c.title}`}
+                      title={`Add feature to ${c.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openCreateFeature(id, { x: e.clientX, y: e.clientY });
+                      }}
+                    >
+                      +
+                    </button>
+                  </div>
+                );
+              }
+              return cardBtn;
             })}
           </>
         )}
@@ -1520,18 +1972,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => (takeControl(), setPalette(true))}>
           Find ⌘K
         </button>
-        {plan && (
+        {plan && !goal && (
           <>
             <i className="sb-sep" />
-            {goal && plan.cards[goal] ? (
-              <button type="button" className="sb-btn sb-addbtn" title="Add a milestone to this initiative" onClick={() => void addCard("group", plan.cards[goal])}>
-                + Milestone
-              </button>
-            ) : (
-              <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
-                + Initiative
-              </button>
-            )}
+            <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
+              + Initiative
+            </button>
           </>
         )}
       </div>
@@ -1792,149 +2238,58 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         </div>
       )}
       {pickedCard && plan && !pickedCard.pencil && (
-        <div className="sb-detail">
-          <span className="sb-meta">{metaOf(plan, pickedCard)}</span>
-          {(trail.length > 0 || plan.parent[pickedCard.id]) && (
-            <span className="sb-row-btns cv-nav">
-              {trail.length > 0 && (
-                <button type="button" className="sb-btn sb-small" onClick={goBack}>
-                  ← Back{plan.cards[trail[trail.length - 1]!] ? ` to ${plan.cards[trail[trail.length - 1]!]!.title}` : b?.asks[trail[trail.length - 1]!] ? " to the question" : ""}
-                </button>
-              )}
-              {goalOf(plan, pickedCard.id) && goalOf(plan, pickedCard.id) !== pickedCard.id && (
-                <button type="button" className="sb-btn sb-small" onClick={() => nav(goalOf(plan, pickedCard.id)!)}>
-                  ↑ Initiative: {plan.cards[goalOf(plan, pickedCard.id)!]!.title}
-                </button>
-              )}
-              {plan.parent[pickedCard.id] && plan.parent[pickedCard.id] !== goalOf(plan, pickedCard.id) && plan.cards[plan.parent[pickedCard.id]!] && (
-                <button type="button" className="sb-btn sb-small" onClick={() => nav(plan.parent[pickedCard.id]!)}>
-                  ↑ {plan.cards[plan.parent[pickedCard.id]!]!.title}
-                </button>
-              )}
-            </span>
-          )}
-          <FromCall id={pickedCard.id} />
-          {pickedCard.pencilEdit && (
-            <div className="sb-pencil-box">
-              <p>{pickedCard.pencilEdit.title}</p>
-              <span className="sb-row-btns">
-                <button type="button" className="sb-btn sb-small" onClick={() => void decideOne(pickedCard.pencilEdit!.proposalId, "accept")}>
-                  Accept
-                </button>
-                <button type="button" className="sb-btn sb-small" onClick={() => void decideOne(pickedCard.pencilEdit!.proposalId, "reject")}>
-                  Reject
-                </button>
-              </span>
-            </div>
-          )}
-          <CardFacts
-            card={pickedCard}
-            roles={PLAN}
-            act={act}
-            suggested={suggestedOf(pickedCard)}
-            onDismissLive={(st) => setDismissedLive((prev) => new Set(prev).add(`${pickedCard.id}:${st}`))}
-          />
-          {pickedCard.role === "work" && (
-            <DependenciesPanel
-              card={pickedCard}
-              plan={plan}
-              act={act}
-              onJump={(targetId) => (takeControl(), layout?.spots[targetId] ? show(targetId) : nav(targetId))}
-            />
-          )}
-          {working.get(pickedCard.id)?.job && (
-            <button type="button" className="sb-link sb-need" onClick={() => openJob(working.get(pickedCard.id)!.job)}>
-              Working now: {working.get(pickedCard.id)!.title}
-            </button>
-          )}
-          {pickedCard.role === "goal" && why?.brief[pickedCard.id] && <p className="sb-brief">{why.brief[pickedCard.id]}</p>}
-          {pickedCard.role === "goal" && goal === pickedCard.id && why && (
-            <button type="button" className="sb-btn" onClick={toggleWhy}>
-              {sheet ? "Close why" : "Why: brief, stories, requirements"}
-            </button>
-          )}
-          {pickedCard.role === "goal" && !goal && (
-            <button type="button" className="sb-btn sb-primary" onClick={() => (takeControl(), open(pickedCard.id))}>
-              Open its map
-            </button>
-          )}
-          {pickedCard.role !== "goal" && !goal && goalOf(plan, pickedCard.id) && (
-            <button type="button" className="sb-btn" onClick={() => (takeControl(), open(goalOf(plan, pickedCard.id)!))}>
-              Open its initiative
-            </button>
-          )}
-          {(plan.kids[pickedCard.id]?.length ?? 0) > 0 && (
-            <>
-              <span className="sb-meta">
-                {pickedCard.role === "goal" ? "Milestones" : "Features"} · {plan.kids[pickedCard.id]!.length}
-              </span>
-              <ul className="sb-kids">
-                {plan.kids[pickedCard.id]!.map((k) => (
-                  <li key={k}>
-                    <i className={`sb-dot sb-s-${plan.cards[k]!.state}`} title={STATE_WORD[plan.cards[k]!.state]} />
-                    <button type="button" className="sb-link" onClick={() => (takeControl(), layout?.spots[k] ? show(k) : nav(k))}>
-                      {plan.cards[k]!.title}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {why && pickedCard.role === "work" && (why.serves[pickedCard.id]?.length ?? 0) > 0 && (
-            <>
-              <span className="sb-meta">What it is for</span>
-              {why.serves[pickedCard.id]!.map((r) => (
-                <p key={r} className="sb-for">
-                  {why.requirements[r]!.text}
-                </p>
-              ))}
-            </>
-          )}
-          <BuildPanel
-            card={pickedCard}
-            {...((cardWork?.work?.[pickedCard.id] ?? work?.work?.[pickedCard.id]) ? { work: cardWork?.work?.[pickedCard.id] ?? work!.work[pickedCard.id]! } : {})}
-            jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
-            links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
-            loading={!cardWork}
-            act={act}
-            onOpenChat={(session) => {
-              takeControl();
-              setSheet(false);
-              setChat(true);
-              setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
-            }}
-            {...(why?.architecture[pickedCard.id] ? { architecture: why.architecture[pickedCard.id] } : {})}
-          />
-          {b && (b.byCard[pickedCard.id]?.length ?? 0) > 0 && (
-            <>
-              <span className="sb-meta">Questions about it</span>
-              {b.byCard[pickedCard.id]!.map((q) => (
-                <button key={q} type="button" className="sb-link" onClick={() => nav(q)}>
-                  {b.asks[q]!.open ? "" : "✓ "}
-                  {b.asks[q]!.text}
-                </button>
-              ))}
-            </>
-          )}
-          <span className="sb-row-btns">
-            {pickedCard.role === "goal" && (
-              <button type="button" className="sb-btn sb-small" onClick={() => void addCard("group", pickedCard)}>
-                + Milestone
-              </button>
-            )}
-            {pickedCard.role === "group" && (
-              <button type="button" className="sb-btn sb-small" onClick={() => void addCard("work", pickedCard)}>
-                + Feature
-              </button>
-            )}
-            <button type="button" className="sb-btn sb-small" onClick={() => void addNote(pickedCard)}>
-              + Sticky note
-            </button>
-            <button type="button" className="sb-btn sb-small" onClick={() => deleteCard(pickedCard)}>
-              Delete
-            </button>
-          </span>
-        </div>
+        <CardDetailsPanel
+          card={pickedCard}
+          plan={plan}
+          roles={PLAN}
+          act={act}
+          initiativeId={goalOf(plan, pickedCard.id)}
+          activeGoal={goal}
+          trail={trail}
+          trailBackLabel={
+            trail.length > 0
+              ? plan.cards[trail[trail.length - 1]!]?.title ?? (b?.asks[trail[trail.length - 1]!] ? "the question" : undefined)
+              : undefined
+          }
+          onGoBack={goBack}
+          onNav={nav}
+          onJump={(targetId) => (takeControl(), layout?.spots[targetId] ? show(targetId) : nav(targetId))}
+          onOpenInitiative={(id) => (takeControl(), open(id))}
+          sheet={sheet}
+          onToggleWhy={why ? toggleWhy : undefined}
+          brief={why?.brief[pickedCard.id]}
+          requirements={
+            why && pickedCard.role === "work" && (why.serves[pickedCard.id]?.length ?? 0) > 0
+              ? why.serves[pickedCard.id]!.map((r) => ({ id: r, text: why.requirements[r]!.text }))
+              : undefined
+          }
+          architecture={why?.architecture[pickedCard.id]}
+          questions={
+            b && (b.byCard[pickedCard.id]?.length ?? 0) > 0
+              ? b.byCard[pickedCard.id]!.map((q) => ({ id: q, text: b.asks[q]!.text, open: b.asks[q]!.open }))
+              : undefined
+          }
+          workingJob={working.get(pickedCard.id) ?? null}
+          onOpenJob={openJob}
+          suggested={suggestedOf(pickedCard)}
+          onDismissLive={(st) => setDismissedLive((prev) => new Set(prev).add(`${pickedCard.id}:${st}`))}
+          onDecideProposal={(proposalId, decision) => void decideOne(proposalId, decision)}
+          work={cardWork?.work?.[pickedCard.id] ?? work?.work?.[pickedCard.id]}
+          jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
+          links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
+          workLoading={!cardWork}
+          onOpenChat={(session) => {
+            takeControl();
+            setSheet(false);
+            setChat(true);
+            setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
+          }}
+          fromCall={<FromCall id={pickedCard.id} />}
+          onAddChild={(role, parent) => void addCard(role, parent)}
+          onAddNote={(c) => void addNote(c)}
+          onDelete={deleteCard}
+          stateWord={STATE_WORD}
+        />
       )}
       {/* A question is answered on the tree itself, never in a panel beside it. */}
 
@@ -1979,7 +2334,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 </button>
               )}
               {on?.role === "group" && (
-                <button type="button" role="menuitem" onClick={() => void addCard("work", on)}>
+                <button type="button" role="menuitem" onClick={(e) => openCreateFeature(on.id, { x: e.clientX, y: e.clientY })}>
+                  <span>Add feature</span>
+                </button>
+              )}
+              {!q && goal && goalMilestones.length > 0 && on?.role !== "group" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="ic-ctx-add-feature"
+                  onClick={(e) => {
+                    const preferred = on?.role === "work" ? plan.parent[on.id] : undefined;
+                    openCreateFeature(preferred, { x: e.clientX, y: e.clientY });
+                  }}
+                >
                   <span>Add feature</span>
                 </button>
               )}
@@ -2016,6 +2384,176 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </div>
           );
         })()}
+      {creatingFeature && plan && (
+        <form
+          className="sb-create-pop"
+          data-testid="ic-create-feature-dialog"
+          style={creatingFeature.anchor ? { left: creatingFeature.anchor.x, top: creatingFeature.anchor.y } : undefined}
+          onSubmit={(e) => void submitCreateFeature(e)}
+        >
+          <div className="sb-create-head">
+            <h4>New feature</h4>
+            <button type="button" className="sb-unlink" aria-label="Close" onClick={() => setCreatingFeature(null)}>
+              ×
+            </button>
+          </div>
+          <label className="sb-create-field">
+            <span>Feature name</span>
+            <input
+              type="text"
+              autoFocus
+              placeholder="e.g. OAuth sign-in flow"
+              data-testid="ic-create-feature-title"
+              value={creatingFeature.title}
+              onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, title: e.target.value, error: null } : null))}
+            />
+          </label>
+          <div className="sb-create-row">
+            <label className="sb-create-field sb-create-grow">
+              <span>Milestone</span>
+              <select
+                data-testid="ic-create-feature-milestone"
+                value={creatingFeature.milestoneId}
+                onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, milestoneId: e.target.value, error: null } : null))}
+              >
+                {goalMilestones.map((m, idx) => (
+                  <option key={m.id} value={m.id}>
+                    M{idx + 1} · {m.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="sb-create-field sb-create-step">
+              <span>Step</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                placeholder="Auto"
+                data-testid="ic-create-feature-sequence"
+                value={creatingFeature.sequence}
+                onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, sequence: e.target.value, error: null } : null))}
+              />
+            </label>
+          </div>
+          <label className="sb-create-field">
+            <span>Description (optional)</span>
+            <textarea
+              rows={2}
+              placeholder="Short summary of what this feature delivers"
+              data-testid="ic-create-feature-desc"
+              value={creatingFeature.description}
+              onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, description: e.target.value } : null))}
+            />
+          </label>
+          {creatingFeature.error && <span className="sb-seq-err">{creatingFeature.error}</span>}
+          <div className="sb-create-actions">
+            <button type="button" className="sb-btn sb-small" onClick={() => setCreatingFeature(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="sb-btn sb-primary sb-small" data-testid="ic-create-feature-submit" disabled={creatingFeature.submitting}>
+              {creatingFeature.submitting ? "Adding…" : "Create feature"}
+            </button>
+          </div>
+        </form>
+      )}
+      {pickedArc && plan && (() => {
+        const fromCard = plan.cards[pickedArc.from];
+        const toCard = plan.cards[pickedArc.to];
+        if (!fromCard || !toCard) return null;
+        const reversible = canReverseDep(plan, pickedArc.from, pickedArc.to);
+        return (
+          <div className="sb-menu sb-arc-pop" data-testid="ic-arc-popover" style={{ left: pickedArc.x, top: pickedArc.y }}>
+            <div className="sb-arc-title">
+              <strong>{fromCard.title}</strong>
+              <span aria-hidden="true"> → </span>
+              <strong>{toCard.title}</strong>
+            </div>
+            <div className="sb-arc-actions">
+              {reversible && (
+                <button
+                  type="button"
+                  className="sb-btn sb-small"
+                  data-testid="ic-arc-reverse"
+                  onClick={() => {
+                    const { from, to } = pickedArc;
+                    setPickedArc(null);
+                    void (async () => {
+                      const removed = await act(removeDepRequest(to, from), `Reversing link "${fromCard.title}" → "${toCard.title}"`);
+                      if (removed) await act(addDepRequest(from, to), `Linking "${toCard.title}" → "${fromCard.title}"`);
+                    })();
+                  }}
+                >
+                  Reverse
+                </button>
+              )}
+              <button
+                type="button"
+                className="sb-btn sb-small sb-arc-remove"
+                data-testid="ic-arc-remove"
+                onClick={() => {
+                  const { from, to } = pickedArc;
+                  setPickedArc(null);
+                  void act(removeDepRequest(to, from), `Removing link "${fromCard.title}" → "${toCard.title}"`);
+                }}
+              >
+                Remove link
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+      {depDrag && plan && (() => {
+        const srcTitle = plan.cards[depDrag.sourceId]?.title ?? "Feature";
+        const tgtTitle = depDrag.hoverTargetId ? plan.cards[depDrag.hoverTargetId]?.title : null;
+        let label = depDrag.port === "out" ? `Link "${srcTitle}" → drop on dependent feature` : `Drop on prerequisite for "${srcTitle}"`;
+        let bad = false;
+        if (depDrag.check) {
+          if (depDrag.check.ok) {
+            const pre = plan.cards[depDrag.check.prereqId]?.title ?? "Prerequisite";
+            const dep = plan.cards[depDrag.check.dependentId]?.title ?? "Dependent";
+            label = `Link: ${pre} → ${dep}`;
+          } else {
+            label = depDrag.check.message;
+            bad = depDrag.check.reason !== "self";
+          }
+        } else if (tgtTitle) {
+          label = `Link with ${tgtTitle}`;
+        }
+        return (
+          <div
+            className={`sb-drag-pill${bad ? " sb-drag-pill-bad" : depDrag.check?.ok ? " sb-drag-pill-ok" : ""}`}
+            data-testid="ic-drag-pill"
+            style={{ left: depDrag.pointerClient.x + 14, top: depDrag.pointerClient.y + 14 }}
+          >
+            {label}
+          </div>
+        );
+      })()}
+      {seqDrag && plan && (() => {
+        const title = plan.cards[seqDrag.featureId]?.title ?? "Feature";
+        let label = `Reorder "${title}" — drop on a step or sibling`;
+        let bad = false;
+        let ok = false;
+        if (seqDrag.result) {
+          if (seqDrag.result.ok) {
+            label = `${title}: ${seqDrag.result.label}`;
+            ok = seqDrag.result.updates.length > 0;
+          } else {
+            label = seqDrag.result.message;
+            bad = seqDrag.result.reason !== "self";
+          }
+        }
+        return (
+          <div
+            className={`sb-drag-pill${bad ? " sb-drag-pill-bad" : ok ? " sb-drag-pill-ok" : ""}`}
+            data-testid="ic-drag-pill"
+            style={{ left: seqDrag.pointerClient.x + 14, top: seqDrag.pointerClient.y + 14 }}
+          >
+            {label}
+          </div>
+        );
+      })()}
       {data?.truncated && <div className="sb-cut">Too many cards to show them all.</div>}
       {!think && goal && layout && (layout.depArcs.length > 0 || layout.plots.some((p) => p.miniRoad)) && (
         <div className="sb-legend" aria-label="Feature status legend">

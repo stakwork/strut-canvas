@@ -1,0 +1,17 @@
+- text: >-
+    Returns each spawned implementation job for a parent job with its status, summary text, artifacts, updates, and
+    proposals
+  checks:
+    - type: exec
+      config:
+        args:
+          - '-e'
+          - >-
+            const n = Number(process.argv[1]); const ok = Number.isFinite(n) && n >= 0; console.log(JSON.stringify({
+            supports: ok, content: ok ? `Returned ${n} spawned implementation job(s).` : "Missing jobs array in output."
+            }));
+          - '{{ input.output.jobs.length }}'
+        cmd: node
+      name: shape-check
+      when: run
+      policy: always

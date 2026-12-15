@@ -11,6 +11,7 @@ import { runToEnd, useLinkable, type CardJob, type CardLink, type CardWork } fro
 import type { Architecture } from "../lib/why";
 import type { Act } from "./Details";
 import { newSession } from "./Jamie";
+import { showBuildSummary } from "../lib/details";
 
 const STATE: Record<string, string> = { running: "working", done: "finished", failed: "failed", idle: "idle" };
 
@@ -68,6 +69,7 @@ export function BuildPanel({
   loading,
   act,
   onOpenChat,
+  hideArchitecture,
 }: {
   card: Card;
   work?: CardWork;
@@ -77,6 +79,7 @@ export function BuildPanel({
   loading?: boolean;
   act?: Act;
   onOpenChat?: (session: string) => void;
+  hideArchitecture?: boolean;
 }) {
   const host = useHost();
   const client = useStrutClient();
@@ -207,10 +210,18 @@ export function BuildPanel({
       (parsedPaste.kind !== "chat" && pickerJobs.some((j) => j.job === parsedPaste.id))
     );
 
+  const hasAnyWork =
+    showBuildSummary(work) ||
+    chats.length > 0 ||
+    jobs.length > 0 ||
+    (work?.prs.length ?? 0) > 0 ||
+    (work?.artifacts.length ?? 0) > 0 ||
+    other.length > 0;
+
   return (
     <>
       {loading && <span className="sb-meta">Reading its build…</span>}
-      {architecture && (
+      {architecture && !hideArchitecture && (
         <>
           <span className="sb-meta">Architecture</span>
           <button type="button" className="sb-link" onClick={() => setShowArch((v) => !v)}>
@@ -220,12 +231,13 @@ export function BuildPanel({
           {showArch && architecture.diagram && <pre className="ic-diagram">{architecture.diagram}</pre>}
         </>
       )}
-      {work && (work.started || work.prs.length > 0) && (
+      {showBuildSummary(work) && work && (
         <>
           <span className="sb-meta">Build</span>
           <p className={work.state === "blocked" ? "sb-need" : ""}>{work.line}</p>
         </>
       )}
+      {!loading && !hasAnyWork && <p className="sb-quiet">No linked chats, jobs, or pull requests yet.</p>}
       {chats.length > 0 && (
         <>
           <span className="sb-meta">Jamie chats · {chats.length}</span>

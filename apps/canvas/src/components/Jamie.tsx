@@ -12,11 +12,11 @@
 // jobs and proposals, and reading job updates/proposals for any jobs it started.
 import { Component, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ExternalLink, Info, Loader2, Square } from "lucide-react";
+import { Bot, ExternalLink, Info, Loader2, Square } from "lucide-react";
 import { assistantJobs, filesData, isInFlight, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "strut/jamie/components/Markdown";
-import { JobCard } from "strut/jamie/components/JobCard";
+import { JobCard, useJob } from "strut/jamie/components/JobCard";
 import { ArtifactCard } from "strut/jamie/components/ArtifactCard";
 import { Deliverables } from "strut/jamie/components/Deliverables";
 import { ProposalCard } from "strut/jamie/components/ProposalCard";
@@ -26,12 +26,16 @@ import { SecretBox } from "strut/jamie/components/SecretBox";
 import { SignInCard } from "strut/jamie/components/SignInCard";
 import { ErrorCard } from "strut/jamie/components/ErrorCard";
 import { TurnAttachments } from "strut/jamie/components/Attachments";
-import { CopyButton, IconButton, Notice, errorText } from "strut/jamie/components/bits";
+import { Plan } from "strut/jamie/components/Concepts";
+import { CopyButton, IconButton, Notice, Pill, errorText } from "strut/jamie/components/bits";
 import { useModelPick, useStop } from "strut/jamie/hooks";
 import { DEFAULT_EFFORT, NEW_CHAT, modelParams, pickedAgent, pickedAgentModel, sendRefusal, signInOf, silentReply, turnContext, withoutAsk, type SendRefusal } from "strut/jamie/lib/chat";
 import { carded, threadCardKey, type Shown } from "strut/jamie/lib/artifacts";
+import { askMarkdown, cardTurn, jobLook, jobRunWorkflow, liveStrip, settledChecklist, type LiveUpdate } from "strut/jamie/lib/jobs";
+import { prOf } from "strut/jamie/lib/pr";
+import { planConcepts } from "strut/jamie/lib/trace";
 import type { ArtifactRef, ProposalBrief, TurnJob } from "strut/jamie/lib/types";
-import { attachmentsFromRun, extractAsk, mergeProposals, proposalsFromEvents, proposalsFromJobUpdates, threadCardsForRuns, turnRunsFor } from "../lib/jamie";
+import { attachmentsFromRun, extractAsk, implementRunsOf, jobSummaryParts, mergeProposals, proposalsFromEvents, proposalsFromJobUpdates, threadCardsForRuns, turnRunsFor, type JobRunEntry } from "../lib/jamie";
 
 const say = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ASSISTANT = "orchestrator";
@@ -369,11 +373,11 @@ function CanvasProposalCard({ brief }: { brief: ProposalBrief }) {
 }
 
 /** Reads proposals emitted by a job started in this turn (from job/updates for this runId, plus proposal/list on the job's newest card). */
-function JobProposals({ job, runId, includeListed, exclude }: { job: string; runId: string; includeListed: boolean; exclude: ReadonlySet<string> }) {
+function JobProposals({ job, runId, includeListed, settled, exclude }: { job: string; runId: string; includeListed: boolean; settled?: boolean; exclude: ReadonlySet<string> }) {
   const client = useStrutClient();
   const { updates } = useJobUpdates(job, { live: false });
   const listed = useQuery({
-    queryKey: ["ic", "job-proposals", job],
+    queryKey: ["ic", "job-proposals", job, settled ? "done" : "live"],
     enabled: includeListed,
     queryFn: () => client.run<{ proposals?: ProposalBrief[] }>("proposal/list", { job, limit: 50 }).catch(() => ({ proposals: [] })),
     staleTime: 15_000,
@@ -390,6 +394,237 @@ function JobProposals({ job, runId, includeListed, exclude }: { job: string; run
         <CanvasProposalCard key={p.id} brief={p} />
       ))}
     </>
+  );
+}
+
+const EMPTY_IDS: ReadonlySet<string> = new Set();
+
+interface SpawnedImplementJob {
+  job: string;
+  title: string;
+  workflow: string;
+  runId: string | null;
+  status: string;
+  running: boolean;
+  text: string;
+  ask?: unknown;
+  error?: string | null;
+  artifacts: ArtifactRef[];
+  updates: LiveUpdate[];
+  proposals: ProposalBrief[];
+}
+
+/** Renders a spawned implementation job (created via `stadeum/canvas/implement`) with its live status/checklist, completion summary, deliverables, and proposals. */
+function SpawnedImplementCard({ item, excludeProposals }: { item: SpawnedImplementJob; excludeProposals: ReadonlySet<string> }) {
+  const ask = useMemo(() => extractAsk(item.ask).message, [item.ask]);
+  const look = jobLook(item.status, ask);
+  const strip = useMemo(() => liveStrip(item.updates, item.runId ?? undefined), [item.updates, item.runId]);
+  const plan = useMemo(() => planConcepts(settledChecklist(strip.items, item.status)), [strip.items, item.status]);
+  const hasPlan = plan.steps.length > 0;
+  const ended = !item.running && (item.status === "success" || item.status === "error");
+  const cleanedText = useMemo(() => {
+    if (!ended) return "";
+    const cleaned = withoutAsk(item.text, ask).trim();
+    return cleaned && !silentReply(cleaned) ? cleaned : "";
+  }, [ended, item.text, ask]);
+
+  const cardedArts = useMemo(() => (item.artifacts ?? []).filter(carded), [item.artifacts]);
+  const prsAndCaptchas = useMemo(() => cardedArts.filter((a) => a.kind === "captcha" || !!prOf(a)), [cardedArts]);
+  const bodyArts = useMemo(
+    () => (ended ? cardedArts.filter((a) => a.kind !== "captcha" && a.kind !== "prd" && !prOf(a)) : []),
+    [ended, cardedArts],
+  );
+  const implRuns = useMemo(() => {
+    const wf = item.workflow || "job";
+    return {
+      byJob: new Map(item.runId ? [[item.job, { workflow: wf, runId: item.runId }]] : []),
+      byRun: new Map(item.runId ? [[item.runId, { workflow: wf, runId: item.runId }]] : []),
+    };
+  }, [item.job, item.workflow, item.runId]);
+  const friendly = item.error && item.status === "error" ? friendlyError(item.error) : null;
+  const proposals = useMemo(
+    () => mergeProposals(item.proposals ?? []).filter((p) => !excludeProposals.has(p.id)),
+    [item.proposals, excludeProposals],
+  );
+
+  return (
+    <div className="space-y-2" data-testid="ic-tracked-job" data-job={item.job} data-spawned="implement">
+      <div className="rounded-lg border bg-card text-card-foreground" data-testid="job-card" data-job={item.job} data-status={item.status}>
+        <div className="flex min-w-0 items-center gap-2 px-3 py-2.5">
+          <Bot className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium" title={item.title}>
+            {item.title}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">build</span>
+          <Pill tone={look.tone} spin={item.running}>
+            {look.label}
+          </Pill>
+        </div>
+        {item.running && (strip.status || hasPlan) && (
+          <div className="space-y-1 border-t px-3 py-2" data-testid="job-live">
+            {strip.status && (
+              <div className="truncate text-xs text-foreground/80" title={strip.status}>
+                {strip.status}
+              </div>
+            )}
+            {hasPlan && <Plan steps={plan.steps} running />}
+          </div>
+        )}
+        {!item.running && hasPlan && (
+          <div className="space-y-1 border-t px-3 py-2" data-testid="job-plan">
+            <Plan steps={plan.steps} running={false} />
+          </div>
+        )}
+        {ask && (
+          <div className="border-t px-3 py-2">
+            <Markdown text={askMarkdown(ask)} />
+          </div>
+        )}
+        {item.error && item.status === "error" && (
+          friendly ? (
+            <div className="border-t px-3 py-2">
+              <ErrorCard error={friendly} compact />
+            </div>
+          ) : (
+            <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{item.error}</p>
+          )
+        )}
+        {prsAndCaptchas.map((a) => (
+          <div key={a.id} className="border-t px-3 py-2">
+            <ArtifactCard artifact={a} runs={implRuns} job={item.job} />
+          </div>
+        ))}
+      </div>
+      {cleanedText && (
+        <div data-chat-bubble="assistant" data-testid="ic-job-summary" data-job={item.job} className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
+          <Markdown text={cleanedText} />
+          <CopyButton text={cleanedText} label="Copy summary" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+        </div>
+      )}
+      {bodyArts.length > 0 && (
+        <Deliverables
+          items={bodyArts.map((artifact) => ({ artifact, job: item.job }))}
+          runs={implRuns}
+          card={({ artifact }, opened) => <ArtifactCard key={`${item.job}:${artifact.id}`} artifact={artifact} runs={implRuns} job={item.job} defaultOpen={!!opened} />}
+        />
+      )}
+      {proposals.map((p) => (
+        <CanvasProposalCard key={p.id} brief={p} />
+      ))}
+    </div>
+  );
+}
+
+/** Reads implementation jobs spawned by a parent job's `stadeum/canvas/implement` child runs via server-side `stadeum/canvas/implement-jobs`. */
+function SpawnedImplementJobs({
+  parentJob,
+  parentRunId,
+  runs,
+  excludeProposals,
+}: {
+  parentJob: string;
+  parentRunId: string;
+  runs: readonly JobRunEntry[] | undefined;
+  excludeProposals: ReadonlySet<string>;
+}) {
+  const client = useStrutClient();
+  const childRuns = useMemo(() => implementRunsOf(runs, parentRunId), [runs, parentRunId]);
+  const query = useQuery({
+    queryKey: ["ic", "implement-jobs", parentJob, parentRunId, childRuns.map((r) => r.runId).join(",")],
+    enabled: childRuns.length > 0,
+    queryFn: () =>
+      client
+        .run<{ jobs?: SpawnedImplementJob[] }>("stadeum/canvas/implement-jobs", { job: parentJob, runId: parentRunId })
+        .catch(() => ({ jobs: [] })),
+    refetchInterval: (q) => (q.state.data?.jobs?.some((j) => j.running) ? 5_000 : false),
+    staleTime: 5_000,
+  });
+  const jobs = query.data?.jobs ?? [];
+  if (!jobs.length) return null;
+  return (
+    <>
+      {jobs.map((item) => (
+        <SpawnedImplementCard key={item.job} item={item} excludeProposals={excludeProposals} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * A job card plus its completion summary, deliverables, proposals, and any child implementation jobs
+ * spawned via `stadeum/canvas/implement`. Strut suppresses wake turns for non-first-party apps and
+ * `JobCard` stays collapsed by default, so showing the settled summary inline gives the person the
+ * full outcome in the chat thread without having to manually expand every card.
+ */
+function TrackedJob({
+  job,
+  runId,
+  workflow,
+  details,
+  follows,
+  excludeProposals,
+}: {
+  job: string;
+  runId: string;
+  workflow?: string;
+  details: boolean;
+  follows: boolean;
+  excludeProposals: ReadonlySet<string>;
+}) {
+  // Shares React Query cache with JobCard's own useJob and useRun calls (no duplicate polling).
+  const view = useJob(job, false);
+  const resolvedWorkflow = jobRunWorkflow(runId, workflow, view.isError ? null : view.data);
+  const turn = cardTurn({ ...(resolvedWorkflow ? { workflow: resolvedWorkflow } : {}), runId }, view.data?.runs, follows);
+  const run = useRun(turn.workflow ?? "", turn.runId, { live: true });
+  const ended = !!run.data && !isInFlight(run.data);
+  const showOutcome = ended && (run.data.status === "success" || run.data.status === "error");
+
+  const { text, artifacts } = useMemo(
+    () => (showOutcome ? jobSummaryParts(run.data, view.data) : { text: "", artifacts: [] as ArtifactRef[] }),
+    [showOutcome, run.data, view.data],
+  );
+  const threadCards = useContext(ThreadCards);
+  const items = useMemo<Shown[]>(() => {
+    if (!artifacts.length) return [];
+    return artifacts
+      .map((artifact) => ({ artifact, job }))
+      .filter(({ artifact }) => {
+        const key = threadCardKey(artifact);
+        return !key || !threadCards.has(key) || threadCards.get(key)?.runId === turn.runId;
+      });
+  }, [artifacts, job, threadCards, turn.runId]);
+  const jobRuns = useMemo(() => {
+    const wf = turn.workflow ?? "job";
+    return {
+      byJob: new Map([[job, { workflow: wf, runId: turn.runId }]]),
+      byRun: new Map([[turn.runId, { workflow: wf, runId: turn.runId }]]),
+    };
+  }, [job, turn.workflow, turn.runId]);
+
+  return (
+    <div className="space-y-2" data-testid="ic-tracked-job" data-job={job}>
+      <JobCard job={job} runId={runId} {...(workflow ? { workflow } : {})} showDetails={details} follows={follows} />
+      {showOutcome && text && (
+        <div data-chat-bubble="assistant" data-testid="ic-job-summary" data-job={job} className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
+          <Markdown text={text} />
+          <CopyButton text={text} label="Copy summary" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+        </div>
+      )}
+      {showOutcome && items.length > 0 && (
+        <Deliverables
+          items={items}
+          runs={jobRuns}
+          card={({ artifact }, opened) => <ArtifactCard key={`${job}:${artifact.id}`} artifact={artifact} runs={jobRuns} job={job} defaultOpen={!!opened} />}
+        />
+      )}
+      <JobProposals job={job} runId={turn.runId} includeListed={follows} settled={ended} exclude={excludeProposals} />
+      <SpawnedImplementJobs
+        parentJob={job}
+        parentRunId={turn.runId}
+        runs={view.data?.runs as JobRunEntry[] | undefined}
+        excludeProposals={excludeProposals}
+      />
+    </div>
   );
 }
 
@@ -488,26 +723,18 @@ function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, o
       )}
       {run.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
       {jobs.map((j) => (
-        <JobCard
+        <TrackedJob
           key={`${j.job}:${j.runId}`}
           job={j.job}
           runId={j.runId}
           {...(j.workflow ? { workflow: j.workflow } : {})}
-          showDetails={details}
+          details={details}
           follows={!newestJobRun || newestJobRun.get(j.job) === j.runId}
+          excludeProposals={eventProposalIds}
         />
       ))}
       {eventProposals.map((p) => (
         <CanvasProposalCard key={p.id} brief={p} />
-      ))}
-      {jobs.map((j) => (
-        <JobProposals
-          key={`jp:${j.job}:${j.runId}`}
-          job={j.job}
-          runId={j.runId}
-          includeListed={!newestJobRun || newestJobRun.get(j.job) === j.runId}
-          exclude={eventProposalIds}
-        />
       ))}
       {items.length > 0 && (
         <Deliverables
@@ -832,7 +1059,14 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
             {focus && !focus.inThread && focus.runId && (
               <div className="space-y-1" data-testid="ic-jamie-focus">
                 <span className="sb-meta">Working now</span>
-                <JobCard job={focus.job} runId={focus.runId} {...(focus.workflow ? { workflow: focus.workflow } : {})} showDetails={details} follows />
+                <TrackedJob
+                  job={focus.job}
+                  runId={focus.runId}
+                  {...(focus.workflow ? { workflow: focus.workflow } : {})}
+                  details={details}
+                  follows
+                  excludeProposals={EMPTY_IDS}
+                />
               </div>
             )}
             {!count && !focus && <p className="text-sm text-muted-foreground">Ask Jamie about what you have picked on the canvas, or open an earlier conversation from Chats.</p>}

@@ -28,6 +28,7 @@ grants:
     # live updates (a recording's frames): the transcript's result cards. Their files are read through `job`'s run/files.
     - stadeum/canvas/call-work
     - stadeum/canvas/work-updates
+    - stadeum/canvas/implement-jobs
     # Needs you and Working now; pending plan changes drawn in pencil, decided here.
     - job/list
     - proposal/list

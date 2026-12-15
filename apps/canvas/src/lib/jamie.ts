@@ -2,9 +2,11 @@
 // proposals from run events and job updates, resolving ask/secret payloads,
 // building TurnRuns and ThreadCards maps, and tracking each job's newest turn.
 import type { RunSummary } from "@strut/kit";
-import { threadCardKey } from "strut/jamie/lib/artifacts";
+import { carded, threadCardKey } from "strut/jamie/lib/artifacts";
+import { silentReply, withoutAsk } from "strut/jamie/lib/chat";
+import { prOf } from "strut/jamie/lib/pr";
 import type { TurnRuns } from "strut/jamie/components/ArtifactCard";
-import type { ArtifactRef, ProposalBrief, ProposalStatus, TurnJob } from "strut/jamie/lib/types";
+import type { ArtifactRef, JobView, ProposalBrief, ProposalStatus, TurnJob } from "strut/jamie/lib/types";
 
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const STATUSES = new Set<ProposalStatus>(["pending", "accepted", "rejected", "applied", "failed"]);
@@ -141,3 +143,72 @@ export function attachmentsFromRun(run: RunSummary | undefined): Array<{ name: s
   }
   return out;
 }
+
+export const IMPLEMENT_WORKFLOW = "stadeum/canvas/implement";
+
+export interface JobRunEntry {
+  workflow: string;
+  runId: string;
+  status?: string;
+  parentRunId?: string;
+}
+
+/** Child runs of a job that ran `stadeum/canvas/implement` and succeeded, oldest first. */
+export function implementRunsOf(runs: readonly JobRunEntry[] | undefined, parentRunId?: string): JobRunEntry[] {
+  if (!Array.isArray(runs) || !runs.length) return [];
+  const out: JobRunEntry[] = [];
+  const seen = new Set<string>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i]!;
+    if (r.workflow !== IMPLEMENT_WORKFLOW || r.status !== "success") continue;
+    if (parentRunId && r.parentRunId && r.parentRunId !== parentRunId) continue;
+    if (seen.has(r.runId)) continue;
+    seen.add(r.runId);
+    out.push(r);
+  }
+  return out;
+}
+
+/** Extract the spawned implementation job id and metadata from a `stadeum/canvas/implement` run summary. */
+export function implementedJobFromRun(run: RunSummary | undefined): { job: string; title?: string; workflow?: string } | null {
+  const out = isRec(run?.output) ? run!.output : undefined;
+  if (!out || out["dry_run"] === true) return null;
+  const job = str(out["job"]);
+  if (!job) return null;
+  const title = str(out["title"]);
+  const workflow = str(out["workflow"]);
+  return { job, ...(title ? { title } : {}), ...(workflow ? { workflow } : {}) };
+}
+
+/** The newest top-level turn of a job (first entry without `parentRunId`). */
+export function newestTurnOf(runs: readonly JobRunEntry[] | undefined): { runId: string; workflow: string } | null {
+  if (!Array.isArray(runs)) return null;
+  const turn = runs.find((r) => !r.parentRunId && r.runId && r.workflow);
+  return turn ? { runId: turn.runId, workflow: turn.workflow } : null;
+}
+
+/**
+ * Extract the summary text and non-duplicated deliverables for a settled job so the
+ * docked Infinite Canvas chat can show them inline (since strut suppresses wake turns
+ * for non-first-party apps and `JobCard` stays collapsed by default).
+ *
+ * Strips any `ask` (already shown collapsed on `JobCard`) and omits pull requests and
+ * captchas (also already shown collapsed on `JobCard`).
+ */
+export function jobSummaryParts(
+  run: RunSummary | undefined,
+  view?: Pick<JobView, "text" | "artifacts"> | undefined,
+): { text: string; artifacts: ArtifactRef[] } {
+  const out = isRec(run?.output) ? run!.output : undefined;
+  const rawText = (typeof out?.["text"] === "string" ? out["text"] : undefined) ?? (typeof view?.text === "string" ? view.text : "");
+  const ask = extractAsk(out?.["ask"]).message;
+  const cleaned = withoutAsk(rawText, ask).trim();
+  const text = cleaned && !silentReply(cleaned) ? cleaned : "";
+
+  const runArts = Array.isArray(run?.artifacts) ? (run!.artifacts as ArtifactRef[]) : [];
+  const viewArts = Array.isArray(view?.artifacts) ? (view!.artifacts as ArtifactRef[]) : [];
+  const source = runArts.length > 0 ? runArts : viewArts;
+  const artifacts = source.filter((a) => carded(a) && a.kind !== "captcha" && a.kind !== "prd" && !prOf(a));
+  return { text, artifacts };
+}
+

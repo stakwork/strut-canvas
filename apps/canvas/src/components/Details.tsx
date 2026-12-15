@@ -3,7 +3,7 @@
 // dependencies, mark it blocked. Each change is one `ops` run on the card's
 // own node, as the viewer; what was typed stays on screen until the plan is
 // read again.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   addDepRequest,
   editRequest,
@@ -20,10 +20,13 @@ import {
   type Plan,
   type Roles,
 } from "../lib/plan";
-import { suggestionDiffers, type SuggestedStatus } from "../lib/read";
+import { suggestionDiffers, type CardJob, type CardLink, type CardWork, type SuggestedStatus } from "../lib/read";
+import type { Architecture } from "../lib/why";
 import { fontOf } from "../lib/font";
 import { authorName, authorOf } from "../lib/author";
+import { breadcrumbsForCard, countCardWork, statusTone, tabsForCard, type DetailsTabId } from "../lib/details";
 import { Byline } from "./Byline";
+import { BuildPanel } from "./Build";
 
 /** Run one write; null when it did not happen. */
 export type Act = (input: OpsInput, label: string) => Promise<Record<string, unknown> | null>;
@@ -517,3 +520,646 @@ export function DependenciesPanel({
     </div>
   );
 }
+
+/** Redesigned right-hand Details panel (Direction A — Compact Header + Tabs):
+ *  - Pinned header with single-line breadcrumb, top-right overflow menu (⋯), editable title, and inline Status / Step / Blocked pill strip
+ *  - Three focused tabs with live counts (Overview, Work, Dependencies on Features; Overview, Milestones/Features, Work on Initiatives/Milestones)
+ *  - Quiet provenance footer pinned at the bottom */
+export function CardDetailsPanel({
+  card,
+  plan,
+  roles,
+  act,
+  initiativeId,
+  activeGoal,
+  trail,
+  trailBackLabel,
+  onGoBack,
+  onNav,
+  onJump,
+  onOpenInitiative,
+  sheet,
+  onToggleWhy,
+  brief,
+  requirements,
+  architecture,
+  questions,
+  workingJob,
+  onOpenJob,
+  suggested,
+  onDismissLive,
+  onDecideProposal,
+  work,
+  jobs,
+  links,
+  workLoading,
+  onOpenChat,
+  fromCall,
+  onAddChild,
+  onAddNote,
+  onDelete,
+  stateWord,
+}: {
+  card: Card;
+  plan: Plan;
+  roles: Roles;
+  act: Act;
+  initiativeId: string | null;
+  activeGoal: string | null;
+  trail: string[];
+  trailBackLabel?: string;
+  onGoBack: () => void;
+  onNav: (id: string) => void;
+  onJump: (id: string) => void;
+  onOpenInitiative: (id: string) => void;
+  sheet: boolean;
+  onToggleWhy?: () => void;
+  brief?: string;
+  requirements?: { id: string; text: string }[];
+  architecture?: Architecture;
+  questions?: { id: string; text: string; open: boolean }[];
+  workingJob?: { job: string; title: string } | null;
+  onOpenJob: (job: string) => void;
+  suggested?: SuggestedStatus | null;
+  onDismissLive?: (status: string) => void;
+  onDecideProposal?: (proposalId: string, decision: "accept" | "reject") => void;
+  work?: CardWork;
+  jobs: CardJob[];
+  links: CardLink[];
+  workLoading?: boolean;
+  onOpenChat?: (session: string) => void;
+  fromCall?: ReactNode;
+  onAddChild?: (role: "group" | "work", parent: Card) => void;
+  onAddNote: (card: Card) => void;
+  onDelete: (card: Card) => void;
+  stateWord: Record<Card["state"], string>;
+}) {
+  const [typed, setTyped] = useState<Record<string, unknown>>({});
+  const [busySuggest, setBusySuggest] = useState(false);
+  const storedSeq = typeof card.props["sequence"] === "number" && Number.isFinite(card.props["sequence"]) ? String(card.props["sequence"]) : "";
+  const [seqDraft, setSeqDraft] = useState(storedSeq);
+  const [seqErr, setSeqErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<DetailsTabId>("overview");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showArch, setShowArch] = useState(false);
+  const keepDepsTabRef = useRef(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setTyped({});
+    setBusySuggest(false);
+    setSeqDraft(storedSeq);
+    setSeqErr(null);
+  }, [card.id, card.props, storedSeq]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+    setShowArch(false);
+    if (keepDepsTabRef.current && card.role === "work") {
+      keepDepsTabRef.current = false;
+      setTab("deps");
+    } else {
+      keepDepsTabRef.current = false;
+      setTab("overview");
+    }
+  }, [card.id, card.role]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  const p = { ...card.props, ...typed };
+  const write = async (fact: Fact, shown: Record<string, unknown>, label: string) => {
+    const before = typed;
+    setTyped({ ...typed, ...shown });
+    const done = await act(editRequest(roles, card, fact), label);
+    if (!done) setTyped(before);
+    return !!done;
+  };
+
+  const currentSeq = typeof p["sequence"] === "number" && Number.isFinite(p["sequence"]) ? String(p["sequence"]) : "";
+  const commitSeq = async () => {
+    const trimmed = seqDraft.trim();
+    if (trimmed === currentSeq) {
+      setSeqErr(null);
+      return;
+    }
+    if (!trimmed) {
+      setSeqErr(null);
+      const ok = await write({ sequence: "" }, { sequence: undefined }, "Clearing step order");
+      if (!ok) setSeqDraft(currentSeq);
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n < 1) {
+      setSeqErr("Enter a whole number (1 or higher).");
+      return;
+    }
+    setSeqErr(null);
+    const ok = await write({ sequence: String(n) }, { sequence: n }, `Setting step to ${n}`);
+    if (!ok) setSeqDraft(currentSeq);
+  };
+  const clearSeq = async () => {
+    setSeqErr(null);
+    setSeqDraft("");
+    const ok = await write({ sequence: "" }, { sequence: undefined }, "Clearing step order");
+    if (!ok) setSeqDraft(currentSeq);
+  };
+
+  const status = str(p["status"]);
+  const statuses = roles.statuses[card.role];
+  const options = status && !statuses.some((s) => s.toLowerCase() === status.toLowerCase()) ? [status, ...statuses] : statuses;
+  const dueKey = roles.due[card.role];
+  const due = dueKey ? day(p[dueKey]) : null;
+  const created = day(p["created_at"]) ?? day(p["date_added_to_graph"]);
+  const completed = day(p["completed_at"]);
+  const blocked = p[roles.blocked] === true || p[roles.blocked] === "true";
+  const tone = statusTone(status, blocked);
+  const showSuggested = suggested && suggestionDiffers(status, blocked, suggested);
+
+  const confirmSuggested = async () => {
+    if (!suggested || busySuggest) return;
+    setBusySuggest(true);
+    try {
+      if (suggested.source === "stored") {
+        await act({ op: "confirm_status", ref_id: card.id }, `Confirming status: ${words(suggested.status)}`);
+      } else {
+        await act(
+          { op: "set_status", ref_id: card.id, value: suggested.status, ...(suggested.reason ? { reason: suggested.reason } : {}) },
+          `Setting status to ${words(suggested.status)}`,
+        );
+      }
+    } finally {
+      setBusySuggest(false);
+    }
+  };
+  const dismissSuggested = async () => {
+    if (!suggested || busySuggest) return;
+    if (suggested.source === "live") {
+      onDismissLive?.(suggested.status);
+      return;
+    }
+    setBusySuggest(true);
+    try {
+      await act({ op: "dismiss_status", ref_id: card.id }, "Dismissing suggested status");
+    } finally {
+      setBusySuggest(false);
+    }
+  };
+
+  const crumbs = useMemo(() => breadcrumbsForCard(card, plan, initiativeId), [card, plan, initiativeId]);
+  const workCounts = useMemo(() => countCardWork(work, jobs, links), [work, jobs, links]);
+  const tabs = useMemo(() => tabsForCard(card, plan, workCounts.total), [card, plan, workCounts.total]);
+  const depCount = (plan.deps[card.id]?.length ?? 0) + (plan.blocks[card.id]?.length ?? 0);
+  const childIds = plan.kids[card.id] ?? [];
+  const waiting = card.role === "work" && isWaiting(plan, card.id);
+  const unfinished = waiting ? waitingOn(plan, card.id) : [];
+  const author = authorOf(card.props);
+  const hasAuthor = !!authorName(author);
+  const roleLabel = card.role === "goal" ? "Initiative" : card.role === "group" ? "Milestone" : "Feature";
+
+  const handleDepJump = (targetId: string) => {
+    keepDepsTabRef.current = true;
+    onJump(targetId);
+  };
+
+  const hasFooter = !!(created || completed || hasAuthor || fromCall);
+
+  return (
+    <div className="sb-detail sb-detail-a" data-testid="ic-detail-panel">
+      <div className="sb-da-head">
+        <div className="sb-da-topbar">
+          <nav className="sb-da-crumbs" aria-label="Card path">
+            {trail.length > 0 && (
+              <button
+                type="button"
+                className="sb-da-back"
+                title={trailBackLabel ? `Back to ${trailBackLabel}` : "Back"}
+                aria-label={trailBackLabel ? `Back to ${trailBackLabel}` : "Back"}
+                onClick={onGoBack}
+              >
+                ←
+              </button>
+            )}
+            {crumbs.length > 0 ? (
+              crumbs.map((c, idx) => (
+                <Fragment key={c.id}>
+                  {idx > 0 && <span className="sb-da-sep" aria-hidden="true">/</span>}
+                  <button
+                    type="button"
+                    className="sb-da-crumb"
+                    data-testid={`ic-crumb-${c.kind}`}
+                    title={c.title}
+                    onClick={() => onNav(c.id)}
+                  >
+                    {c.title}
+                  </button>
+                </Fragment>
+              ))
+            ) : (
+              <span className="sb-da-role">{roleLabel}</span>
+            )}
+          </nav>
+
+          <div className="sb-da-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="sb-da-more"
+              data-testid="ic-detail-more"
+              aria-label="More actions"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              ⋯
+            </button>
+            {menuOpen && (
+              <div className="sb-da-menu" role="menu" data-testid="ic-detail-menu">
+                {card.role === "goal" && onAddChild && (
+                  <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAddChild("group", card); }}>
+                    + Milestone
+                  </button>
+                )}
+                {card.role === "group" && onAddChild && (
+                  <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAddChild("work", card); }}>
+                    + Feature
+                  </button>
+                )}
+                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAddNote(card); }}>
+                  + Sticky note
+                </button>
+                <div className="sb-da-menu-sep" />
+                <button type="button" role="menuitem" className="sb-da-danger" onClick={() => { setMenuOpen(false); onDelete(card); }}>
+                  Delete
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <Editable
+          hand={fontOf("plan", card.by) === "hand"}
+          className="sb-edit-title"
+          label="Title"
+          value={str(p["name"]) || card.title}
+          placeholder="Untitled"
+          onSave={(name) => name && void write({ name }, { name }, "Renaming")}
+        />
+
+        <div className="sb-da-props">
+          <span className={`sb-da-status sb-da-tone-${tone}`}>
+            <i className={`sb-dot sb-s-${tone}`} aria-hidden="true" />
+            <select
+              aria-label="Status"
+              value={options.find((s) => s.toLowerCase() === status.toLowerCase()) ?? ""}
+              onChange={(e) => void write({ status: e.target.value }, { status: e.target.value }, `Setting status to ${words(e.target.value)}`)}
+            >
+              {!status && <option value="">Not set</option>}
+              {options.map((s) => (
+                <option key={s} value={s}>
+                  {words(s)}
+                </option>
+              ))}
+            </select>
+          </span>
+
+          {card.role === "work" && (
+            <label className="sb-da-chip sb-da-step" title="Step order">
+              <span>Step</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                className="sb-da-step-input"
+                aria-label="Step order"
+                data-testid="ic-feature-sequence"
+                placeholder="Auto"
+                value={seqDraft}
+                onChange={(e) => {
+                  setSeqDraft(e.target.value);
+                  if (seqErr) setSeqErr(null);
+                }}
+                onBlur={() => void commitSeq()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitSeq();
+                  }
+                  if (e.key === "Escape") {
+                    setSeqDraft(currentSeq);
+                    setSeqErr(null);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+              />
+              {currentSeq && (
+                <button
+                  type="button"
+                  className="sb-da-chip-x"
+                  title="Clear step order"
+                  aria-label="Clear step order"
+                  data-testid="ic-clear-sequence"
+                  onClick={(e) => { e.preventDefault(); void clearSeq(); }}
+                >
+                  ×
+                </button>
+              )}
+            </label>
+          )}
+
+          {dueKey && (
+            <label className="sb-da-chip sb-da-due" title="Due date">
+              <span>Due</span>
+              <input
+                type="date"
+                aria-label="Due date"
+                value={due ? due.toISOString().slice(0, 10) : ""}
+                onChange={(e) => void write({ due: e.target.value }, { [dueKey]: e.target.value }, "Setting the date")}
+              />
+            </label>
+          )}
+
+          <button
+            type="button"
+            className={`sb-da-chip${blocked ? " sb-da-chip-on" : ""}`}
+            aria-pressed={blocked}
+            data-testid="ic-toggle-blocked"
+            onClick={() =>
+              void (blocked
+                ? write({ blocked: false }, { [roles.blocked]: false, [roles.blockedReason]: "" }, "Clearing blocked")
+                : write({ blocked: true }, { [roles.blocked]: true }, "Marking it blocked"))
+            }
+          >
+            <i className={`sb-dot${blocked ? " sb-s-block" : ""}`} aria-hidden="true" />
+            {blocked ? "Blocked" : "Not blocked"}
+          </button>
+        </div>
+
+        {seqErr && <small className="sb-seq-err">{seqErr}</small>}
+
+        {card.pencilEdit && onDecideProposal && (
+          <div className="sb-pencil-box">
+            <p>{card.pencilEdit.title}</p>
+            <span className="sb-row-btns">
+              <button type="button" className="sb-btn sb-small" onClick={() => onDecideProposal(card.pencilEdit!.proposalId, "accept")}>
+                Accept
+              </button>
+              <button type="button" className="sb-btn sb-small" onClick={() => onDecideProposal(card.pencilEdit!.proposalId, "reject")}>
+                Reject
+              </button>
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="sb-da-tabs" role="tablist" aria-label="Details sections">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            className="sb-da-tab"
+            aria-selected={tab === t.id}
+            data-testid={`ic-tab-${t.id}`}
+            onClick={() => setTab(t.id)}
+          >
+            <span>{t.label}</span>
+            {typeof t.count === "number" && <span className="sb-da-count">{t.count}</span>}
+          </button>
+        ))}
+      </div>
+
+      <div className="sb-da-scroll">
+        <div className="sb-da-body">
+          {tab === "overview" && (
+            <>
+              <Editable
+                long
+                className="sb-edit-text"
+                label="Description"
+                value={str(p[roles.description])}
+                placeholder="Add a description"
+                onSave={(description) => void write({ description }, { [roles.description]: description }, "Saving the description")}
+              />
+
+              {blocked && (
+                <div className="sb-da-block-box">
+                  <Editable
+                    long
+                    className="sb-edit-text"
+                    label="Why it is blocked"
+                    value={str(p[roles.blockedReason])}
+                    placeholder="Say what blocks it"
+                    onSave={(r) => void write({ blocked: true, reason: r }, { [roles.blockedReason]: r }, "Saving why it is blocked")}
+                  />
+                </div>
+              )}
+
+              {showSuggested && (
+                <div className="sb-suggest" data-testid="ic-suggested-status">
+                  <div className="sb-suggest-head">
+                    <i className={`sb-dot sb-s-${stateOf(suggested.status, suggested.status === "blocked")}`} />
+                    <span>
+                      <strong>Suggested: {words(suggested.status)}</strong>
+                      {suggested.reason ? <span className="sb-suggest-why"> — {suggested.reason}</span> : null}
+                    </span>
+                  </div>
+                  <span className="sb-row-btns">
+                    <button type="button" className="sb-btn sb-small sb-primary" disabled={busySuggest} data-testid="ic-confirm-status" onClick={() => void confirmSuggested()}>
+                      Confirm
+                    </button>
+                    <button type="button" className="sb-btn sb-small" disabled={busySuggest} data-testid="ic-dismiss-status" onClick={() => void dismissSuggested()}>
+                      Dismiss
+                    </button>
+                  </span>
+                </div>
+              )}
+
+              {waiting && (
+                <button type="button" className="sb-wait-banner sb-da-wait-btn" data-testid="ic-waiting-banner" onClick={() => setTab("deps")}>
+                  <i className="sb-wait-dot" aria-hidden="true" />
+                  <span>
+                    {unfinished.length === 1
+                      ? <>Waiting on <strong>{plan.cards[unfinished[0]!]?.title}</strong></>
+                      : <>Waiting on <strong>{unfinished.length} unfinished prerequisites</strong></>}
+                  </span>
+                </button>
+              )}
+
+              {workingJob && (
+                <button type="button" className="sb-link sb-need" onClick={() => onOpenJob(workingJob.job)}>
+                  Working now: {workingJob.title}
+                </button>
+              )}
+
+              {card.role === "goal" && brief && <p className="sb-brief">{brief}</p>}
+
+              {(card.role === "goal" || card.role === "group" || (!activeGoal && initiativeId)) && (
+                <div className="sb-row-btns">
+                  {card.role === "goal" && !activeGoal && (
+                    <button type="button" className="sb-btn sb-primary sb-small" onClick={() => onOpenInitiative(card.id)}>
+                      Open its map
+                    </button>
+                  )}
+                  {card.role === "goal" && activeGoal === card.id && onToggleWhy && (
+                    <button type="button" className="sb-btn sb-small" onClick={onToggleWhy}>
+                      {sheet ? "Close why" : "Why: brief, stories, requirements"}
+                    </button>
+                  )}
+                  {card.role !== "goal" && !activeGoal && initiativeId && (
+                    <button type="button" className="sb-btn sb-small" onClick={() => onOpenInitiative(initiativeId)}>
+                      Open its initiative
+                    </button>
+                  )}
+                  {card.role === "goal" && onAddChild && (
+                    <button type="button" className="sb-btn sb-small" onClick={() => onAddChild("group", card)}>
+                      + Milestone
+                    </button>
+                  )}
+                  {card.role === "group" && onAddChild && (
+                    <button type="button" className="sb-btn sb-small" onClick={() => onAddChild("work", card)}>
+                      + Feature
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {card.role === "work" && requirements && requirements.length > 0 && (
+                <div className="sb-da-sec">
+                  <span className="sb-meta">What it is for</span>
+                  {requirements.map((r) => (
+                    <p key={r.id} className="sb-for">
+                      {r.text}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {architecture && (
+                <div className="sb-da-sec">
+                  <div className="sb-da-sec-head">
+                    <span className="sb-meta">Architecture</span>
+                    <button type="button" className="sb-da-inline-btn" onClick={() => setShowArch((v) => !v)}>
+                      {showArch ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                  <button type="button" className="sb-link" onClick={() => setShowArch((v) => !v)}>
+                    {architecture.name}
+                  </button>
+                  {showArch && architecture.description && <p className="ic-pre">{architecture.description}</p>}
+                  {showArch && architecture.diagram && <pre className="ic-diagram">{architecture.diagram}</pre>}
+                </div>
+              )}
+
+              {questions && questions.length > 0 && (
+                <div className="sb-da-sec">
+                  <span className="sb-meta">Questions about it</span>
+                  {questions.map((q) => (
+                    <button key={q.id} type="button" className="sb-link" onClick={() => onNav(q.id)}>
+                      {q.open ? "" : "✓ "}
+                      {q.text}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {card.role === "work" && (
+                <div className="sb-da-quick">
+                  <button type="button" className="sb-btn sb-small" onClick={() => setTab("deps")}>
+                    {depCount} {depCount === 1 ? "dependency" : "dependencies"} →
+                  </button>
+                  <button type="button" className="sb-btn sb-small" onClick={() => setTab("work")}>
+                    {workCounts.total} linked {workCounts.total === 1 ? "item" : "items"} →
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "work" && (
+            <BuildPanel
+              card={card}
+              work={work}
+              jobs={jobs}
+              links={links}
+              loading={workLoading}
+              act={act}
+              onOpenChat={onOpenChat}
+              architecture={architecture}
+              hideArchitecture
+            />
+          )}
+
+          {tab === "deps" && card.role === "work" && (
+            <DependenciesPanel card={card} plan={plan} act={act} onJump={handleDepJump} />
+          )}
+
+          {tab === "children" && card.role !== "work" && (
+            <div className="sb-da-sec">
+              <div className="sb-da-sec-head">
+                <span className="sb-meta">
+                  {card.role === "goal" ? "Milestones" : "Features"} · {childIds.length}
+                </span>
+                {onAddChild && (
+                  <button
+                    type="button"
+                    className="sb-da-inline-btn"
+                    onClick={() => onAddChild(card.role === "goal" ? "group" : "work", card)}
+                  >
+                    {card.role === "goal" ? "+ Milestone" : "+ Feature"}
+                  </button>
+                )}
+              </div>
+              {childIds.length > 0 ? (
+                <ul className="sb-kids">
+                  {childIds.map((k) => {
+                    const child = plan.cards[k];
+                    if (!child) return null;
+                    return (
+                      <li key={k}>
+                        <i className={`sb-dot sb-s-${child.state}`} title={stateWord[child.state]} />
+                        <button type="button" className="sb-link" onClick={() => onJump(k)}>
+                          {child.title}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="sb-quiet">No {card.role === "goal" ? "milestones" : "features"} yet.</p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {hasFooter && (
+        <div className="sb-da-foot" data-testid="ic-detail-footer">
+          <div className="sb-da-foot-main">
+            {hasAuthor && <Byline author={author} prefix="" />}
+            {fromCall}
+          </div>
+          {(completed || created) && (
+            <span className="sb-da-foot-date" title={created && completed ? `Written ${shortDay(created)} · Done ${shortDay(completed)}` : undefined}>
+              {completed ? `Done ${shortDay(completed)}` : created ? shortDay(created) : ""}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+

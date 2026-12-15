@@ -6,7 +6,9 @@ steps:
   - open: .
   - expect: { text: ["+ Initiative"], no_errors: true }
   - tap: "+ Initiative"
-  - expect: { text: ["New initiative", "+ Link chat or job"], no_errors: true }
+  - expect: { text: ["New initiative", "Work"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-tab-work']" }
+  - expect: { text: ["+ Link chat or job"], no_errors: true }
   - tap: "+ Link chat or job"
   - expect: { selector: ["[data-testid='ic-link-picker']"], no_errors: true }
   - fill: { selector: "[data-testid='ic-link-search']", value: "canvas-journey-test-chat" }

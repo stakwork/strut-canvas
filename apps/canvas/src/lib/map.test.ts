@@ -12,7 +12,7 @@ import {
   type RawEdge,
   type RawNode,
 } from "./plan.ts";
-import { boundsOf, goalMap, miniRoadColumns, SPAN, TILE_W } from "./map.ts";
+import { ADD_MILESTONE_SPOT, boundsOf, goalMap, miniRoadColumns, SPAN, TILE_W } from "./map.ts";
 
 const goal = (id: string, name = id): RawNode => ({ ref_id: id, name, properties: { name, status: "active" } });
 const ms = (id: string, name: string, sequence: number): RawNode => ({
@@ -264,4 +264,13 @@ test("backwards compatibility: unsequenced milestones with no dependencies keep 
   assert.equal(layout.plots[0]!.w, 2 * TILE_W + 8 + 28);
   assert.equal(layout.stageLabels.length, 0);
   assert.equal(layout.depArcs.length, 0);
+  assert.ok(layout.spots[ADD_MILESTONE_SPOT], "contextual + Milestone node sits at the end of the roadmap");
+  assert.ok(layout.spots[ADD_MILESTONE_SPOT]!.x > layout.spots["m2"]!.x, "+ Milestone node is placed after the last milestone");
+});
+
+test("contextual + Milestone node is placed beside an empty initiative", () => {
+  const p = buildPlan({ goal: [goal("g")], group: [], work: [] }, []);
+  const layout = goalMap(p, "g");
+  assert.ok(layout.spots[ADD_MILESTONE_SPOT]);
+  assert.ok(layout.spots[ADD_MILESTONE_SPOT]!.x > layout.spots["g"]!.x);
 });

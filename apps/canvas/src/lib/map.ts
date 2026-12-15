@@ -35,6 +35,12 @@ export interface StageLabel {
   y: number;
   w: number;
   text: string;
+  /** Milestone / group this stage belongs to, for drag-and-drop sequence zones. */
+  groupId?: string;
+  /** 1-based step number for this column. */
+  step?: number;
+  plotY?: number;
+  plotH?: number;
 }
 export interface DepArc {
   id: string;
@@ -397,7 +403,7 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
         const colH = sp.colHeights[colIdx]!;
         const colTopY = plotY + MINI_PAD_TOP + Math.round((sp.innerH - colH) / 2);
         const labelText = col.length > 1 ? `Step ${colIdx + 1} · Parallel (${col.length})` : `Step ${colIdx + 1}`;
-        out.stageLabels.push({ x: colX, y: plotY + 10, w: MINI_TILE_W, text: labelText });
+        out.stageLabels.push({ x: colX, y: plotY + 10, w: MINI_TILE_W, text: labelText, groupId: sp.id, step: colIdx + 1, plotY, plotH: sp.plotH });
         col.forEach((f, r) => {
           colByFeature.set(f, colIdx);
           out.spots[f] = {
@@ -489,6 +495,12 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
     }
   }
 
+  if (prev) {
+    const addX = Math.round(prev.x + 96);
+    out.spots[ADD_MILESTONE_SPOT] = { x: addX, y: -26, w: 156, h: 52 };
+    out.roads.push({ a: prev, b: { x: addX, y: 0 }, kind: "idle" });
+  }
+
   if (shelf.length) {
     // One card under the gate opens the brainstorm tree; the questions themselves are drawn there, not as a list here.
     out.spots[BRAINSTORM_SPOT] = { x: -(CARD_W + 116), y: groups.length ? 110 : -44 };
@@ -498,6 +510,8 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
 
 /** The map's one brainstorm card, under the gate: what the brainstorm holds, and the way into its tree. */
 export const BRAINSTORM_SPOT = "__brainstorm";
+/** Contextual "+ Milestone" card at the end of an initiative's roadmap track. */
+export const ADD_MILESTONE_SPOT = "__add_milestone";
 
 /** The box a layout fills, for fitting it to a window. Null when it shows nothing. */
 export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: number; y1: number } | null {

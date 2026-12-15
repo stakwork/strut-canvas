@@ -9,8 +9,34 @@ import type { Brainstorms } from "./brainstorm";
 
 const without = (list: string[] | undefined, gone: ReadonlySet<string>) => (list ?? []).filter((x) => !gone.has(x));
 
-/** The plan with one act applied: a rename, a status, the blocked flag, a dependency, a removal. */
+/** The plan with one act applied: a rename, a status, the blocked flag, a dependency, a removal, or an added feature. */
 export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
+  if (input.op === "add" && input.kind === "feature" && input.parent && input.text?.trim()) {
+    const parent = plan.cards[input.parent];
+    if (!parent || parent.pencil || parent.role !== "group") return null;
+    const title = input.text.trim();
+    const baseId = `__pending_feature_${parent.id}_${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32)}`;
+    let tempId = baseId;
+    let suffix = 1;
+    while (plan.cards[tempId]) tempId = `${baseId}_${++suffix}`;
+    const nextCard: Card = {
+      id: tempId,
+      role: "work",
+      title,
+      state: "idle",
+      status: "planned",
+      seq: Number.MAX_SAFE_INTEGER,
+      at: Date.now(),
+      by: "person",
+      props: { name: title, status: "planned" },
+    };
+    return {
+      ...plan,
+      cards: { ...plan.cards, [tempId]: nextCard },
+      kids: { ...plan.kids, [parent.id]: [...(plan.kids[parent.id] ?? []), tempId] },
+      parent: { ...plan.parent, [tempId]: parent.id },
+    };
+  }
   const c = input.ref_id ? plan.cards[input.ref_id] : undefined;
   if (!c || c.pencil) return null;
   if (input.op === "remove") {

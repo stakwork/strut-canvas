@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attachmentsFromRun, extractAsk, mergeProposals, proposalsFromEvents, proposalsFromJobUpdates, turnRunsFor } from "./jamie";
+import {
+  attachmentsFromRun,
+  extractAsk,
+  implementRunsOf,
+  implementedJobFromRun,
+  jobSummaryParts,
+  mergeProposals,
+  newestTurnOf,
+  proposalsFromEvents,
+  proposalsFromJobUpdates,
+  turnRunsFor,
+} from "./jamie";
 
 test("extractAsk handles string, object with message, and valid/invalid secret names", () => {
   assert.deepEqual(extractAsk("Which repo?"), { message: "Which repo?" });
@@ -55,4 +66,52 @@ test("turnRunsFor maps turn and started jobs", () => {
 test("attachmentsFromRun extracts valid attachment entries", () => {
   const run = { runId: "r1", attachments: [{ name: "a.png", mediaType: "image/png", size: 123, path: "attachments/a.png" }] } as unknown as Parameters<typeof attachmentsFromRun>[0];
   assert.deepEqual(attachmentsFromRun(run), [{ name: "a.png", mediaType: "image/png", size: 123, path: "attachments/a.png" }]);
+});
+
+test("implementRunsOf returns settled implement child runs oldest-first", () => {
+  const runs = [
+    { workflow: "stadeum/canvas/implement", runId: "imp-2", parentRunId: "turn-1", status: "success" },
+    { workflow: "stadeum/canvas/implement", runId: "imp-err", parentRunId: "turn-1", status: "error" },
+    { workflow: "stadeum/canvas/canvas", runId: "c-1", parentRunId: "turn-1", status: "success" },
+    { workflow: "stadeum/canvas/implement", runId: "imp-1", parentRunId: "turn-1", status: "success" },
+    { workflow: "stadeum/canvas/implement", runId: "imp-other", parentRunId: "turn-0", status: "success" },
+    { workflow: "job", runId: "turn-1", status: "success" },
+  ];
+  assert.deepEqual(
+    implementRunsOf(runs, "turn-1").map((r) => r.runId),
+    ["imp-1", "imp-2"],
+  );
+});
+
+test("implementedJobFromRun ignores dry runs and extracts job metadata", () => {
+  assert.equal(implementedJobFromRun({ runId: "r1", output: { dry_run: true, job: "j1" } } as unknown as Parameters<typeof implementedJobFromRun>[0]), null);
+  assert.deepEqual(
+    implementedJobFromRun({ runId: "r2", output: { dry_run: false, job: "d63b", title: "Implement X", workflow: "builder" } } as unknown as Parameters<typeof implementedJobFromRun>[0]),
+    { job: "d63b", title: "Implement X", workflow: "builder" },
+  );
+});
+
+test("newestTurnOf picks the newest non-child run", () => {
+  const runs = [
+    { workflow: "stadeum/canvas/implement", runId: "c1", parentRunId: "t1", status: "success" },
+    { workflow: "job", runId: "t1", status: "success" },
+    { workflow: "job", runId: "t0", status: "success" },
+  ];
+  assert.deepEqual(newestTurnOf(runs), { runId: "t1", workflow: "job" });
+});
+
+test("jobSummaryParts strips ask and omits PR/captcha/PRD artifacts already shown elsewhere", () => {
+  const run = {
+    runId: "r1",
+    output: { text: "Built the feature.\n\nShould we deploy?", ask: { message: "Should we deploy?" } },
+    artifacts: [
+      { id: "app1", kind: "app", title: "DevOps", app: { name: "stadeum/devops/app", version: "v26" } },
+      { id: "pr1", kind: "pull_request", title: "PR #1", url: "https://github.com/stakwork/strut/pull/1" },
+      { id: "cap1", kind: "captcha", title: "Captcha", url: "/jobs/j1/files/captcha.json" },
+      { id: "prd1", kind: "prd", title: "Requirements", url: "/jobs/j1/files/prd.json" },
+    ],
+  } as unknown as Parameters<typeof jobSummaryParts>[0];
+  const out = jobSummaryParts(run);
+  assert.equal(out.text, "Built the feature.");
+  assert.deepEqual(out.artifacts.map((a) => a.id), ["app1"]);
 });

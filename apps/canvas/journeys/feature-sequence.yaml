@@ -10,19 +10,21 @@ steps:
   - tap: "+ Milestone"
   - expect: { text: ["New milestone", "+ Feature"], no_errors: true }
   - tap: "+ Feature"
-  - expect: { text: ["New feature", "+ Add prerequisite"], no_errors: true }
+  - expect: { text: ["New feature", "Dependencies"], no_errors: true }
   - tap: { selector: "[aria-label='Title: press to edit']" }
   - fill: { selector: "textarea[aria-label='Title']", value: "Get data first" }
   - press: Enter
   - expect: { text: ["Get data first"], no_errors: true }
-  - tap: "↑ New milestone"
+  - tap: { selector: "[data-testid='ic-crumb-milestone']" }
   - expect: { text: ["New milestone", "+ Feature"], no_errors: true }
   - tap: "+ Feature"
-  - expect: { text: ["New feature", "+ Add prerequisite"], no_errors: true }
+  - expect: { text: ["New feature", "Dependencies"], no_errors: true }
   - tap: { selector: "[aria-label='Title: press to edit']" }
   - fill: { selector: "textarea[aria-label='Title']", value: "Ingest x.com" }
   - press: Enter
-  - expect: { text: ["Ingest x.com", "+ Add prerequisite"], no_errors: true }
+  - expect: { text: ["Ingest x.com"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-tab-deps']" }
+  - expect: { text: ["+ Add prerequisite"], no_errors: true }
   - tap: "+ Add prerequisite"
   - expect: { selector: ["[data-testid='ic-dep-picker']"], no_errors: true }
   - tap: "Get data first"
