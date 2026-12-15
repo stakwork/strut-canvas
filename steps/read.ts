@@ -11,7 +11,7 @@ const PROPS = ["text", "title", "status", "blocked", "blocked_reason", "descript
 export default defineStep({
   type: "stadeum/canvas/read",
   effect: "read",
-  description: "Read a canvas card and its initiative: the brief, stories with their requirements, milestones (by sequence) with their features (each with what it SATISFIES and its architecture), and the brainstorms about the initiative, milestone or feature. Removed cards are left out. `about` is optional: with none the level is 'top' (a new initiative may be created).",
+  description: "Read a canvas card and its initiative: the brief, stories with their requirements, milestones (by sequence) with their features (each with sequence, depends_on, blocks, SATISFIES and architecture), and the brainstorms about the initiative, milestone or feature. Removed cards are left out. `about` is optional: with none the level is 'top' (a new initiative may be created).",
   input: z.object({
     about: z.string().optional(),
     prompt: z.string().optional(),
@@ -120,13 +120,37 @@ export default defineStep({
     const g = (r: string) => names.get(r);
     // Removed cards (and what hangs only under them) are not on the canvas.
     const on = (x: { ref_id: string }) => names.has(x.ref_id);
+    const liveFeatSet = new Set<string>(allFeatures.filter(on).map((f: any) => f.ref_id));
+    const depOn = new Map<string, Set<string>>();
+    const blocksMap = new Map<string, Set<string>>();
+    const liveFeatIds = [...liveFeatSet];
+    for (let i = 0; i < liveFeatIds.length; i += 1000) {
+      const batch = liveFeatIds.slice(i, i + 1000);
+      const rest = liveFeatIds.length > 1000 ? [...liveFeatIds.slice(0, i), ...liveFeatIds.slice(i + 1000)] : [];
+      const er: any = await call(ctx, "graph/graph-edges", { ref_ids: batch, ...(rest.length ? { among: rest.slice(0, 5000) } : {}) });
+      if (typeof er === "string") throw new Error(`stadeum/canvas/read: could not read feature dependencies: ${er}`);
+      for (const e of er?.edges ?? []) {
+        if (e.edge_type !== "DEPENDS_ON") continue;
+        if (!liveFeatSet.has(e.source) || !liveFeatSet.has(e.target) || e.source === e.target) continue;
+        if (!depOn.has(e.source)) depOn.set(e.source, new Set());
+        depOn.get(e.source)!.add(e.target);
+        if (!blocksMap.has(e.target)) blocksMap.set(e.target, new Set());
+        blocksMap.get(e.target)!.add(e.source);
+      }
+    }
     initiative.node = g(initRef);
     initiative.briefs = briefs.filter(on).map((b) => g(b.ref_id));
     initiative.stories = stories.filter(on).map((s) => ({ ...g(s.ref_id), requirements: storyReqs[s.ref_id].filter(on).map((r) => g(r.ref_id)) }));
-    const feat = (f: any) => ({ ...g(f.ref_id), satisfies: featSat[f.ref_id].map((r) => r.ref_id), architecture: featArch[f.ref_id].filter(on).map((a) => g(a.ref_id)) });
-    initiative.milestones = milestones.filter(on).map((m) => ({ ...g(m.ref_id), features: msFeatures[m.ref_id].filter(on).map(feat) }))
+    const feat = (f: any) => ({
+      ...g(f.ref_id),
+      satisfies: featSat[f.ref_id].map((r) => r.ref_id),
+      depends_on: [...(depOn.get(f.ref_id) ?? [])],
+      blocks: [...(blocksMap.get(f.ref_id) ?? [])],
+      architecture: featArch[f.ref_id].filter(on).map((a) => g(a.ref_id)),
+    });
+    initiative.milestones = milestones.filter(on).map((m) => ({ ...g(m.ref_id), features: msFeatures[m.ref_id].filter(on).map(feat).sort((a, b) => (a.sequence ?? 1e9) - (b.sequence ?? 1e9)) }))
       .sort((a, b) => (a.sequence ?? 1e9) - (b.sequence ?? 1e9));
-    initiative.features = loose.filter(on).map(feat);
+    initiative.features = loose.filter(on).map(feat).sort((a, b) => (a.sequence ?? 1e9) - (b.sequence ?? 1e9));
     const brainstorms = Object.entries(brainstormRoots).flatMap(([lab, qs]) => qs.filter(on).map((q) => ({ about_level: lab, ...g(q.ref_id) })));
     const requirements = initiative.stories.flatMap((s: any) => s.requirements.map((r: any) => ({ ...r, story: s.ref_id })));
     const index: Record<string, any> = {};

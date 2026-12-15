@@ -41,7 +41,7 @@ const isHidden = (s: string) => HIDDEN.some((h) => s === h || s.startsWith(`${h}
 /** A new conversation's id, named as the earlier Infinite Canvas named them, so old and new list together. */
 export const newSession = () => `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-/** One of the viewer's conversations held in this app, as `threads` reads them in place. */
+/** One of the viewer's conversations held in this app or in Jamie, as `threads` reads them in place. */
 export interface Thread {
   session: string;
   title: string;
@@ -50,6 +50,7 @@ export interface Thread {
   turns: number;
   runIds: string[];
   running: boolean;
+  source?: "canvas" | "jamie";
 }
 
 /** A turn this page sent: shown the moment it is sent, with its run once the launch answers. */
@@ -572,24 +573,81 @@ const when = (iso: string) => {
   return Number.isNaN(+d) ? "" : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
-/** The viewer's conversations here, newest first, as the Jamie app lists them: pick one to read it and go on in it. */
+/** The viewer's conversations here and in Jamie, newest first: canvas chats open inline, Jamie chats open in Jamie. */
 function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string) => void }) {
+  const host = useHost();
+  const [query, setQuery] = useState("");
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const filtered = useMemo(() => {
+    if (!words.length) return jamie.threads;
+    return jamie.threads.filter((t) => {
+      const hay = `${t.title} ${t.session}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+  }, [jamie.threads, query]);
+  const hasBoth = useMemo(() => jamie.threads.some((t) => t.source === "jamie") && jamie.threads.some((t) => t.source !== "jamie"), [jamie.threads]);
   return (
-    <div className="flex-1 overflow-y-auto" data-testid="ic-jamie-chats">
-      {jamie.threadsLoading && <p className="p-3 text-sm text-muted-foreground">Reading your conversations…</p>}
-      {jamie.threadsError && <p className="sb-need p-3 text-sm">{jamie.threadsError}</p>}
-      {!jamie.threadsLoading && !jamie.threads.length && !jamie.threadsError && <p className="p-3 text-sm text-muted-foreground">No earlier conversations here yet.</p>}
-      {jamie.threads.map((t) => (
-        <button key={t.session} type="button" data-session={t.session} onClick={() => onPick(t.session)} className="block w-full border-b px-3 py-2.5 text-left transition-colors hover:bg-muted">
-          <span className="line-clamp-2 block text-sm font-medium">{t.title}</span>
-          <span className="mt-0.5 block text-xs text-muted-foreground">
-            {when(t.lastAt)} · {t.turns} {t.turns === 1 ? "message" : "messages"}
-            {t.running ? " · working" : ""}
-            {t.session === jamie.thread ? " · open" : ""}
-          </span>
-        </button>
-      ))}
-      {jamie.threadsCut && <p className="p-3 text-xs text-muted-foreground">Showing the conversations in your latest 300 messages; older ones are not listed.</p>}
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="ic-jamie-chats">
+      {jamie.threads.length > 0 && (
+        <div className="shrink-0 border-b px-2.5 py-2" onKeyDown={(e) => e.stopPropagation()}>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search conversations…"
+            aria-label="Search conversations"
+            data-testid="ic-jamie-chats-search"
+            className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+          />
+        </div>
+      )}
+      <div className="flex-1 overflow-y-auto">
+        {jamie.threadsLoading && <p className="p-3 text-sm text-muted-foreground">Reading your conversations…</p>}
+        {jamie.threadsError && <p className="sb-need p-3 text-sm">{jamie.threadsError}</p>}
+        {!jamie.threadsLoading && !jamie.threads.length && !jamie.threadsError && <p className="p-3 text-sm text-muted-foreground">No earlier conversations here yet.</p>}
+        {!jamie.threadsLoading && jamie.threads.length > 0 && !filtered.length && (
+          <p className="p-3 text-sm text-muted-foreground">No conversations match “{query.trim()}”.</p>
+        )}
+        {filtered.map((t) => {
+          const isExternal = t.source === "jamie";
+          const onClick = () => {
+            if (isExternal) void host.openLink(`?app=strut/jamie&input=session%3D${encodeURIComponent(t.session)}`);
+            else onPick(t.session);
+          };
+          return (
+            <button
+              key={t.session}
+              type="button"
+              data-session={t.session}
+              data-source={t.source ?? "canvas"}
+              onClick={onClick}
+              className="block w-full border-b px-3 py-2.5 text-left transition-colors hover:bg-muted"
+            >
+              <span className="line-clamp-2 block text-sm font-medium">{t.title}</span>
+              <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">
+                  {[
+                    when(t.lastAt),
+                    t.turns > 0 ? `${t.turns} ${t.turns === 1 ? "message" : "messages"}` : "",
+                    t.running ? "working" : "",
+                    t.session === jamie.thread ? "open" : "",
+                    hasBoth && !isExternal ? "Canvas" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                {isExternal && (
+                  <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground">
+                    Jamie
+                    <ExternalLink className="size-3" />
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+        {jamie.threadsCut && <p className="p-3 text-xs text-muted-foreground">Showing the conversations in your latest 300 messages; older ones are not listed.</p>}
+      </div>
     </div>
   );
 }
@@ -611,6 +669,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
   const [liveRuns, setLiveRuns] = useState<Record<string, RunSummary>>({});
   const [jobsByTurn, setJobsByTurn] = useState<Record<string, TurnJob[]>>({});
   useEffect(() => {
+    setListing(false);
     setLiveRuns({});
     setJobsByTurn({});
     setStoppingRunId(null);

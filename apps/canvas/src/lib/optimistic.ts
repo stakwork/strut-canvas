@@ -3,13 +3,13 @@
 // run (or the change feed) replaces it with what the graph holds; a refused
 // act reads the graph again and the toast says why. Each returns null when
 // the act changes nothing it knows how to draw. Pure.
-import { stateOf, type Card, type OpsInput, type Plan } from "./plan";
+import { stateOf, wouldCreateCycle, type Card, type OpsInput, type Plan } from "./plan";
 import type { Why } from "./why";
 import type { Brainstorms } from "./brainstorm";
 
 const without = (list: string[] | undefined, gone: ReadonlySet<string>) => (list ?? []).filter((x) => !gone.has(x));
 
-/** The plan with one act applied: a rename, a status, the blocked flag, a removal. */
+/** The plan with one act applied: a rename, a status, the blocked flag, a dependency, a removal. */
 export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
   const c = input.ref_id ? plan.cards[input.ref_id] : undefined;
   if (!c || c.pencil) return null;
@@ -23,12 +23,48 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
     const cards = Object.fromEntries(Object.entries(plan.cards).filter(([id]) => !gone.has(id)));
     const kids = Object.fromEntries(Object.entries(plan.kids).filter(([id]) => !gone.has(id)).map(([id, ks]) => [id, without(ks, gone)]));
     const parent = Object.fromEntries(Object.entries(plan.parent).filter(([id]) => !gone.has(id)));
-    return { cards, kids, parent, goals: without(plan.goals, gone) };
+    const deps = Object.fromEntries(Object.entries(plan.deps).filter(([id]) => !gone.has(id)).map(([id, ds]) => [id, without(ds, gone)]).filter(([, ds]) => ds.length > 0));
+    const blocks = Object.fromEntries(Object.entries(plan.blocks).filter(([id]) => !gone.has(id)).map(([id, bs]) => [id, without(bs, gone)]).filter(([, bs]) => bs.length > 0));
+    return { cards, kids, parent, deps, blocks, goals: without(plan.goals, gone) };
+  }
+  if (input.op === "add_dep" && input.target) {
+    const target = plan.cards[input.target];
+    if (!target || target.pencil || c.role !== "work" || target.role !== "work") return null;
+    if ((plan.deps[c.id] ?? []).includes(target.id)) return null;
+    if (wouldCreateCycle(plan, c.id, target.id)) return null;
+    const deps = { ...plan.deps, [c.id]: [...(plan.deps[c.id] ?? []), target.id] };
+    const blocks = { ...plan.blocks, [target.id]: [...(plan.blocks[target.id] ?? []), c.id] };
+    return { ...plan, deps, blocks };
+  }
+  if (input.op === "remove_dep" && input.target) {
+    const curDeps = plan.deps[c.id] ?? [];
+    if (!curDeps.includes(input.target)) return null;
+    const nextDeps = curDeps.filter((x) => x !== input.target);
+    const nextBlocks = (plan.blocks[input.target] ?? []).filter((x) => x !== c.id);
+    const deps = { ...plan.deps };
+    if (nextDeps.length) deps[c.id] = nextDeps;
+    else delete deps[c.id];
+    const blocks = { ...plan.blocks };
+    if (nextBlocks.length) blocks[input.target] = nextBlocks;
+    else delete blocks[input.target];
+    return { ...plan, deps, blocks };
   }
   let next: Card | null = null;
   if (input.op === "edit" && input.field && input.value !== undefined) {
-    const props = { ...c.props, [input.field]: input.value };
-    next = { ...c, props, ...(input.field === "name" && input.value ? { title: input.value } : {}) };
+    if (input.field === "sequence") {
+      const trimmed = input.value.trim();
+      if (!trimmed) {
+        const { sequence: _seq, ...rest } = c.props;
+        next = { ...c, seq: Number.MAX_SAFE_INTEGER, props: rest };
+      } else {
+        const n = Number(trimmed);
+        if (!Number.isFinite(n) || (c.role === "work" && (!Number.isInteger(n) || n < 1))) return null;
+        next = { ...c, seq: n, props: { ...c.props, sequence: n } };
+      }
+    } else {
+      const props = { ...c.props, [input.field]: input.value };
+      next = { ...c, props, ...(input.field === "name" && input.value ? { title: input.value } : {}) };
+    }
   } else if (input.op === "set_status" && input.value) {
     const v = input.value.toLowerCase();
     const { suggested_status: _s, suggested_status_reason: _sr, suggested_status_at: _sa, ...rest } = c.props;
@@ -47,7 +83,26 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
     next = { ...c, props: rest };
   }
   if (!next) return null;
-  return { ...plan, cards: { ...plan.cards, [c.id]: next } };
+  const cards = { ...plan.cards, [c.id]: next };
+  if (input.op === "edit" && input.field === "sequence") {
+    const pid = plan.parent[c.id];
+    if (pid && plan.kids[pid]) {
+      const sorted = [...plan.kids[pid]!].sort((x, y) => {
+        const a = cards[x]!, b = cards[y]!;
+        if (a.role !== "work" || b.role !== "work") return a.seq - b.seq || a.title.localeCompare(b.title);
+        const sa = typeof a.props["sequence"] === "number", sb = typeof b.props["sequence"] === "number";
+        if (sa !== sb) return sa ? -1 : 1;
+        if (sa && sb && a.seq !== b.seq) return a.seq - b.seq;
+        if (!sa) {
+          const pa = stateOf(a.status) === "idle" ? 1 : 0, pb = stateOf(b.status) === "idle" ? 1 : 0;
+          if (pa !== pb) return pa - pb;
+        }
+        return a.seq - b.seq || a.title.localeCompare(b.title);
+      });
+      return { ...plan, cards, kids: { ...plan.kids, [pid]: sorted } };
+    }
+  }
+  return { ...plan, cards };
 }
 
 /** The why with one act applied: a requirement accepted, dropped or undecided; a story's, requirement's or brief's

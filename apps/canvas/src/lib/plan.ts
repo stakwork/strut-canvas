@@ -23,6 +23,8 @@ export interface Roles {
   /** The flag and its reason that say a card is blocked (they sit beside the status). */
   blocked: string;
   blockedReason: string;
+  /** The edge type for feature dependencies: (dependent)-[:DEPENDS_ON]->(prerequisite). */
+  dependsOn?: string;
   /** How a person adds a card of each role: the kind the write path (the `ops` workflow's `add`) takes. */
   make: Record<Role, { kind: string }>;
 }
@@ -33,6 +35,7 @@ export const PLAN: Roles = {
   group: "Milestone",
   work: "Feature",
   contains: ["HAS_MILESTONE", "HAS_FEATURE"],
+  dependsOn: "DEPENDS_ON",
   statuses: {
     goal: ["planned", "active", "done", "dropped"],
     group: ["planned", "active", "done", "dropped"],
@@ -89,6 +92,10 @@ export interface Plan {
   /** A card's children, in order. */
   kids: Record<string, string[]>;
   parent: Record<string, string>;
+  /** Feature dependencies within the same goal: dependent id -> prerequisite ids. */
+  deps: Record<string, string[]>;
+  /** Reverse dependencies within the same goal: prerequisite id -> dependent ids. */
+  blocks: Record<string, string[]>;
   /** Every goal: the ones in progress first, then the fullest, then the newest. */
   goals: string[];
 }
@@ -179,7 +186,42 @@ export function buildPlan(nodes: Record<Role, RawNode[]>, edges: RawEdge[], role
       return base(x, y);
     });
   }
-  return { cards, kids, parent, goals: goalsOf(cards, kids) };
+  const depEdge = roles.dependsOn ?? "DEPENDS_ON";
+  const deps: Record<string, string[]> = {};
+  const blocks: Record<string, string[]> = {};
+  const goalOfRaw = (id: string): string | null => {
+    let at: string | undefined = id;
+    for (let i = 0; at && i < 8; i++) {
+      if (cards[at]?.role === "goal") return at;
+      at = parent[at];
+    }
+    return null;
+  };
+  const depSeen = new Set<string>();
+  for (const e of edges) {
+    if (e.edge_type !== depEdge) continue;
+    const a = cards[e.source];
+    const b = cards[e.target];
+    if (!a || !b || a.role !== "work" || b.role !== "work" || a.id === b.id) continue;
+    const ga = goalOfRaw(a.id);
+    const gb = goalOfRaw(b.id);
+    if (!ga || ga !== gb) continue;
+    const k = `${a.id}|${b.id}`;
+    if (depSeen.has(k)) continue;
+    depSeen.add(k);
+    (deps[a.id] ??= []).push(b.id);
+    (blocks[b.id] ??= []).push(a.id);
+  }
+  const depOrder = (x: string, y: string) => {
+    const px = parent[x] ? cards[parent[x]!] : undefined;
+    const py = parent[y] ? cards[parent[y]!] : undefined;
+    const msDiff = (px?.role === "group" ? px.seq : Number.MAX_SAFE_INTEGER) - (py?.role === "group" ? py.seq : Number.MAX_SAFE_INTEGER);
+    if (msDiff !== 0) return msDiff;
+    return cards[x]!.seq - cards[y]!.seq || cards[x]!.title.localeCompare(cards[y]!.title);
+  };
+  for (const list of Object.values(deps)) list.sort(depOrder);
+  for (const list of Object.values(blocks)) list.sort(depOrder);
+  return { cards, kids, parent, deps, blocks, goals: goalsOf(cards, kids) };
 }
 
 /** The plan with proposed cards drawn in (in pencil, after their siblings) and proposed renames on their cards. */
@@ -198,7 +240,76 @@ export function withPencils(plan: Plan, made: Array<{ id: string; role: Role; ti
       kids[m.parent] = [...(kids[m.parent] ?? []), m.id];
     }
   }
-  return { cards, kids, parent, goals: goalsOf(cards, kids) };
+  return { cards, kids, parent, deps: plan.deps, blocks: plan.blocks, goals: goalsOf(cards, kids) };
+}
+
+/** Prerequisite feature ids of `id` that are not yet done. */
+export function waitingOn(plan: Plan, id: string): string[] {
+  return (plan.deps[id] ?? []).filter((p) => {
+    const c = plan.cards[p];
+    return !!c && !c.pencil && c.state !== "done";
+  });
+}
+
+/** True when a planned (idle) feature is waiting on one or more unfinished prerequisites.
+ *  Manual `blocked`, active (`prog`), and `done` states stay distinct. */
+export function isWaiting(plan: Plan, id: string): boolean {
+  const c = plan.cards[id];
+  if (!c || c.role !== "work" || c.pencil || c.state !== "idle") return false;
+  return waitingOn(plan, id).length > 0;
+}
+
+/** True if adding `fromId -> toId` (fromId depends on toId) would create a self-edge or cycle. */
+export function wouldCreateCycle(plan: Plan, fromId: string, toId: string): boolean {
+  if (fromId === toId) return true;
+  const seen = new Set<string>([toId]);
+  const q: string[] = [toId];
+  while (q.length) {
+    const cur = q.shift()!;
+    for (const next of plan.deps[cur] ?? []) {
+      if (next === fromId) return true;
+      if (!seen.has(next)) {
+        seen.add(next);
+        q.push(next);
+      }
+    }
+  }
+  return false;
+}
+
+/** All live (non-pencil) work card ids in the same goal as `id`, ordered by milestone then feature order. */
+export function initiativeWorkIds(plan: Plan, id: string): string[] {
+  const g = goalOf(plan, id);
+  if (!g) return [];
+  const out: string[] = [];
+  for (const k of plan.kids[g] ?? []) {
+    const c = plan.cards[k];
+    if (!c || c.pencil) continue;
+    if (c.role === "group") {
+      for (const f of plan.kids[k] ?? []) {
+        const fc = plan.cards[f];
+        if (fc && fc.role === "work" && !fc.pencil) out.push(f);
+      }
+    } else if (c.role === "work") {
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** Short label for a feature's milestone (e.g. "M2"), or null if it hangs directly off the initiative. */
+export function milestoneTag(plan: Plan, featureId: string): string | null {
+  const p = plan.parent[featureId];
+  const ms = p ? plan.cards[p] : undefined;
+  if (!ms || ms.role !== "group") return null;
+  if (Number.isFinite(ms.seq) && ms.seq < Number.MAX_SAFE_INTEGER) return `M${ms.seq}`;
+  const g = goalOf(plan, featureId);
+  if (g) {
+    const groups = (plan.kids[g] ?? []).filter((k) => plan.cards[k]?.role === "group");
+    const idx = groups.indexOf(ms.id);
+    if (idx >= 0) return `M${idx + 1}`;
+  }
+  return ms.title.length > 16 ? `${ms.title.slice(0, 15)}…` : ms.title;
 }
 
 /** The goal a card belongs to (itself, for a goal); null for a card under no goal. */
@@ -275,11 +386,12 @@ export function addRequest(roles: Roles, role: Role, title: string, under?: Card
 }
 
 /** A person's change to one of a card's facts, as the `ops` call that makes it. */
-export type Fact = { name: string } | { status: string } | { description: string } | { due: string } | { blocked: boolean; reason?: string };
+export type Fact = { name: string } | { status: string } | { description: string } | { due: string } | { sequence: string } | { blocked: boolean; reason?: string };
 
 export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
   if ("name" in fact) return { op: "edit", ref_id: card.id, field: "name", value: fact.name };
   if ("description" in fact) return { op: "edit", ref_id: card.id, field: roles.description, value: fact.description };
+  if ("sequence" in fact) return { op: "edit", ref_id: card.id, field: "sequence", value: fact.sequence };
   if ("due" in fact) {
     const field = roles.due[card.role];
     if (!field) throw new Error(`A ${card.role} has no date to set`);
@@ -290,4 +402,12 @@ export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
   if (fact.blocked) return { op: "set_status", ref_id: card.id, value: "BLOCKED", ...(fact.reason ? { reason: fact.reason } : {}) };
   const current = String(card.props["status"] ?? "") || roles.statuses[card.role][0]!;
   return { op: "set_status", ref_id: card.id, value: current };
+}
+
+export function addDepRequest(fromId: string, toId: string): OpsInput {
+  return { op: "add_dep", ref_id: fromId, target: toId };
+}
+
+export function removeDepRequest(fromId: string, toId: string): OpsInput {
+  return { op: "remove_dep", ref_id: fromId, target: toId };
 }

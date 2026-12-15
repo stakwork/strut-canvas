@@ -17,23 +17,43 @@ const IN_FLIGHT = new Set(["running", "queued", "pending", "paused", "cancelling
 /** A settled turn never changes: its session and first words, read once per viewer. */
 const seen = new Map<string, { session: string | null; prompt: string; at: string }>();
 
+const isoOf = (v: unknown): string => {
+  if (typeof v === "string" && v.trim()) return v.trim();
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return new Date(n > 1e12 ? n : n * 1000).toISOString();
+};
+
 /**
- * The viewer's conversations with Jamie (the `orchestrator`) that this app holds: every turn of theirs the
- * app's calls may read (run/list as the viewer and the app, the newest `limit`), each read once (run/get),
- * grouped by the session the page named. Nothing is copied anywhere: the turns stay the runs they are, and a
- * page reads a conversation's turns itself (run/get) when it opens one. `hide` leaves sessions out.
+ * The viewer's conversations with Jamie (the `orchestrator`):
+ * 1. Canvas-local turns (`run/list` as the viewer and the app, grouped by session, with `runIds`, `source: "canvas"`).
+ * 2. The viewer's other Jamie conversations from the graph (`StrutChat` nodes whose `chat_id` starts with `<actor>/`,
+ *    `source: "jamie"`, `runIds: []`), so older chats from the Jamie app and Peel also appear in the Infinite Canvas
+ *    chat list and can be opened in Jamie.
  */
 export default defineStep({
   type: "stadeum/canvas/threads",
   effect: "read",
-  description: "The viewer's Jamie conversations held in this app: their orchestrator turns read in place (run/list + run/get, as the viewer and the app) and grouped by session, newest first. Input { limit?, hide?: [session name; also hides name-…] }. Output { threads: [{ session, title, startedAt, lastAt, turns, runIds (oldest first), running }], scanned, cut }. Read-only; copies nothing.",
+  description: "The viewer's Jamie conversations: canvas-local orchestrator threads (source: 'canvas', with runIds) plus the viewer's other Jamie chats from StrutChat (source: 'jamie'), newest first. Input { limit?, hide?: [session name; also hides name-…] }. Output { threads: [{ session, title, startedAt, lastAt, turns, runIds, running, source }], scanned, cut }. Read-only; copies nothing.",
   input: z.object({ limit: z.number().int().positive().max(500).default(300), hide: z.array(z.string()).default([]) }),
   output: z.any(),
   async run(cfg, ctx: any) {
-    const listed: any = await call(ctx, "run/list", { workflow: "orchestrator", limit: cfg.limit });
+    const actor = typeof ctx.actor === "string" && ctx.actor.trim() ? ctx.actor.trim() : "";
+    const prefix = actor ? `${actor}/` : "";
+    const [listed, graphChats] = await Promise.all([
+      call(ctx, "run/list", { workflow: "orchestrator", limit: cfg.limit }).catch(() => ({ runs: [] })),
+      actor
+        ? call(ctx, "graph/find", {
+            node_type: "StrutChat",
+            where: { chat_id: { contains: prefix } },
+            limit: 200,
+          }).catch(() => ({ nodes: [] }))
+        : Promise.resolve({ nodes: [] }),
+    ]);
+
     const recent: any[] = Array.isArray(listed) ? listed : listed?.runs ?? [];
     const runs: any[] = recent;
-    const who = String(ctx.actor ?? "anon");
+    const who = actor || "anon";
     const read = await pool(runs, 8, async (r: any) => {
       const key = `${who}:${r.runId}`;
       const live = IN_FLIGHT.has(String(r.status));
@@ -54,7 +74,16 @@ export default defineStep({
       if (!x.session || hidden(x.session)) continue;
       (by.get(x.session) ?? by.set(x.session, []).get(x.session)!).push(x);
     }
-    const threads = [...by.entries()].map(([session, xs]) => {
+    const threads: Array<{
+      session: string;
+      title: string;
+      startedAt: string;
+      lastAt: string;
+      turns: number;
+      runIds: string[];
+      running: boolean;
+      source: "canvas" | "jamie";
+    }> = [...by.entries()].map(([session, xs]) => {
       xs.sort((a, b) => a.at.localeCompare(b.at));
       const first = xs.find((x) => x.prompt)?.prompt.replace(/\s+/g, " ").trim() ?? "";
       return {
@@ -65,8 +94,34 @@ export default defineStep({
         turns: xs.length,
         runIds: xs.map((x) => x.r.runId),
         running: xs.some((x) => IN_FLIGHT.has(String(x.r.status))),
+        source: "canvas" as const,
       };
     });
+
+    const knownSessions = new Set(threads.map((t) => t.session));
+    for (const n of (graphChats as any)?.nodes ?? []) {
+      const p = n?.properties ?? {};
+      const id = String(p.chat_id ?? p.log_ref ?? "").trim();
+      if (!id || hidden(id) || knownSessions.has(id)) continue;
+      if (prefix && !id.startsWith(prefix)) continue;
+      knownSessions.add(id);
+      const lastAt = isoOf(p.last_active_at ?? p.updated_at ?? p.created_at);
+      const startedAt = isoOf(p.started_at ?? p.created_at ?? p.last_active_at) || lastAt;
+      const rawTitle = String(p.title ?? n?.name ?? "").replace(/\s+/g, " ").trim();
+      const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 78)}…` : rawTitle) : "Chat";
+      const st = String(p.status ?? "").toLowerCase();
+      threads.push({
+        session: id,
+        title,
+        startedAt,
+        lastAt,
+        turns: Math.max(0, Number(p.turn_count ?? 0) || 0),
+        runIds: [],
+        running: IN_FLIGHT.has(st),
+        source: "jamie",
+      });
+    }
+
     threads.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
     return { threads, scanned: runs.length, cut: recent.length >= cfg.limit };
   },

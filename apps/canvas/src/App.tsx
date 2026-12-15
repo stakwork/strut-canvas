@@ -21,8 +21,8 @@ import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
 import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
-import { addRequest, goalOf, PLAN, mapGoals, openingGoals, progress, type Card, type Plan, type Role, type State } from "./lib/plan";
-import { CardFacts, words } from "./components/Details";
+import { addRequest, goalOf, isWaiting, milestoneTag, PLAN, mapGoals, openingGoals, progress, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { CardFacts, DependenciesPanel, words } from "./components/Details";
 import { asksIn, jobsByCard, openByGoal } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { authorOf, directoryOf } from "./lib/author";
@@ -67,7 +67,13 @@ function metaOf(plan: Plan, c: Card): string {
   const p = progress(plan, c.id);
   const done = p.total ? ` · ${p.done} of ${p.total} done` : "";
   if (c.role === "goal") return `${ROLE_WORD.goal}${c.state === "block" ? " · blocked" : c.status ? ` · ${c.status.replace(/_/g, " ")}` : ""}${done}`;
-  return `${ROLE_WORD[c.role]} · ${STATE_WORD[c.state]}${done}`;
+  if (c.role === "work") {
+    const seq = typeof c.props["sequence"] === "number" ? ` · Step ${c.seq}` : "";
+    const stateText = isWaiting(plan, c.id) ? "Waiting" : STATE_WORD[c.state];
+    return `${ROLE_WORD.work}${seq} · ${stateText}`;
+  }
+  const msNum = c.role === "group" && Number.isFinite(c.seq) && c.seq < Number.MAX_SAFE_INTEGER ? `M${c.seq} · ` : "";
+  return `${msNum}${ROLE_WORD[c.role]} · ${STATE_WORD[c.state]}${done}`;
 }
 
 /** A failure anywhere on the canvas says what it was, on the desk, instead of leaving a blank page. */
@@ -516,6 +522,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [focusJob, setFocusJob] = useState<{ job: string; n: number } | null>(null);
   const [everything, setEverything] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [showCrossArcs, setShowCrossArcs] = useState(false);
   const [menu, setMenu] = useState<Menu>(null);
   const [chat, setChat] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -744,8 +752,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const s = layout?.spots[id];
     const role = plan?.cards[id]?.role;
     if (!s || !role) return null;
-    const w = role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W;
-    return { x0: s.x, y0: s.y, x1: s.x + w, y1: s.y + (role === "work" ? TILE_H : 110) };
+    const w = s.w ?? (role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W);
+    const h = s.h ?? (role === "work" ? TILE_H : 110);
+    return { x0: s.x, y0: s.y, x1: s.x + w, y1: s.y + h };
   };
   // A card picked where its own details would cover it is brought out from under them.
   useLayoutEffect(() => {
@@ -1132,6 +1141,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       cards: layout ? Object.keys(layout.spots).length : 0,
       roads: layout?.roads.length ?? 0,
       plots: layout?.plots.map((p) => p.state) ?? [],
+      miniRoadPlots: layout?.plots.filter((p) => p.miniRoad).length ?? 0,
+      depArcs: layout?.depArcs.length ?? 0,
+      crossArcs: layout?.depArcs.filter((a) => a.cross).length ?? 0,
+      waiting: plan && goal ? Object.keys(layout?.spots ?? {}).filter((id) => isWaiting(plan, id)).length : 0,
       picked,
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
@@ -1263,7 +1276,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               <div key={i} className="sb-ring" style={{ left: -r.rx, top: -r.ry, width: r.rx * 2, height: r.ry * 2 }} />
             ))}
             {layout.plots.map((p, i) => (
-              <div key={i} className={`sb-plot sb-plot-${p.state}`} style={{ left: p.x, top: p.y, width: p.w, height: p.h }} />
+              <div key={i} className={`sb-plot sb-plot-${p.state}${p.miniRoad ? " sb-plot-mini" : ""}`} style={{ left: p.x, top: p.y, width: p.w, height: p.h }} />
+            ))}
+            {layout.stageLabels.map((l, i) => (
+              <div key={i} className="sb-stage-label" style={{ left: l.x, top: l.y, width: l.w }}>
+                {l.text}
+              </div>
             ))}
             {layout.labels.map((l, i) => (
               <div key={i} className="sb-label" style={{ left: l.x, top: l.y }}>
@@ -1275,6 +1293,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 <path key={i} className={`sb-road-${r.kind}`} d={`M${r.a.x},${r.a.y} L${r.b.x},${r.b.y}`} />
               ))}
             </svg>
+            {layout.depArcs.length > 0 && (
+              <svg className="sb-deps" aria-hidden="true">
+                <defs>
+                  {(["done", "prog", "block", "idle"] as const).map((k) => (
+                    <marker key={k} id={`sb-arr-${k}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                      <path className={`sb-arr-${k}`} d="M0,1 L7,4 L0,7 Z" />
+                    </marker>
+                  ))}
+                </defs>
+                {layout.depArcs.map((a) => {
+                  const focused = hovered === a.from || hovered === a.to || picked === a.from || picked === a.to;
+                  if (a.cross && !showCrossArcs && !focused) return null;
+                  const crossKind = a.kind === "done" ? "done" : "block";
+                  const cls = a.cross
+                    ? `sb-dep sb-dep-cross sb-dep-cross-${crossKind}${focused ? " sb-dep-lit" : ""}`
+                    : `sb-dep sb-dep-${a.kind}${focused ? " sb-dep-lit" : ""}`;
+                  const marker = a.cross ? `url(#sb-arr-${crossKind})` : `url(#sb-arr-${a.kind})`;
+                  return <path key={a.id} className={cls} d={a.d} markerEnd={marker} />;
+                })}
+              </svg>
+            )}
             {!goal && (
               <>
                 <div className="sb-centre">
@@ -1329,19 +1368,76 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const blockedWork = work?.work?.[id]?.state === "blocked" || linksOf(id).some((l) => l.state === "failed");
               const hand = fontOf("plan", c.by) === "hand" ? " ic-hand" : "";
               if (c.role === "work") {
+                const waiting = isWaiting(plan, id);
+                const waitingList = waiting ? waitingOn(plan, id) : [];
+                const hasSeq = typeof c.props["sequence"] === "number" && Number.isFinite(c.props["sequence"]);
+                const crossPrereqs = (plan.deps[id] ?? []).filter((p) => plan.parent[p] !== plan.parent[id]);
+                const isMini = s.w !== undefined;
+                const stateSummary = c.pencil
+                  ? "proposed"
+                  : waiting
+                    ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
+                    : STATE_WORD[c.state];
+                const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
+                const tileClass = `sb-tile sb-s-${c.state}${waiting ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}${busy}${pencil}${on}`;
+                const tileBody = (
+                  <>
+                    <span className="sb-tile-row">
+                      {hasSeq && (
+                        <span className="sb-step-num" data-testid="ic-tile-seq">
+                          {c.seq}
+                        </span>
+                      )}
+                      <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
+                    </span>
+                    {sug && <span className="ic-suggest-dot" title={`Suggested: ${words(sug.status)}`} data-testid="ic-map-suggest-dot" />}
+                    {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
+                  </>
+                );
+                if (crossPrereqs.length > 0) {
+                  const first = crossPrereqs[0]!;
+                  const firstCard = plan.cards[first];
+                  const firstDone = firstCard?.state === "done";
+                  const tag = milestoneTag(plan, first);
+                  const firstSeq = firstCard && typeof firstCard.props["sequence"] === "number" ? ` #${firstCard.seq}` : "";
+                  const pillText = `${firstDone ? "✓" : "←"} after ${tag ?? firstCard?.title ?? "upstream"}${firstSeq}${crossPrereqs.length > 1 ? ` +${crossPrereqs.length - 1}` : ""}`;
+                  const pillTooltip = `Depends on ${crossPrereqs.map((p) => `${milestoneTag(plan, p) ? `${milestoneTag(plan, p)} · ` : ""}${plan.cards[p]?.title ?? p}`).join(", ")} — click to jump`;
+                  return (
+                    <div
+                      key={id}
+                      className="sb-tile-host"
+                      style={{ left: s.x, top: s.y, width: s.w ?? TILE_W, height: s.h ?? TILE_H }}
+                      onMouseEnter={() => setHovered(id)}
+                      onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
+                    >
+                      <button type="button" data-id={id} className={tileClass} title={tileTitle} onClick={() => (takeControl(), setPicked(id))}>
+                        {tileBody}
+                      </button>
+                      <button
+                        type="button"
+                        className={`sb-cross-pill${firstDone ? " sb-cross-pill-done" : " sb-cross-pill-wait"}`}
+                        data-testid="ic-cross-pill"
+                        title={pillTooltip}
+                        onClick={() => (takeControl(), layout?.spots[first] ? show(first) : nav(first))}
+                      >
+                        {pillText}
+                      </button>
+                    </div>
+                  );
+                }
                 return (
                   <button
                     key={id}
                     type="button"
                     data-id={id}
-                    className={`sb-tile sb-s-${c.state}${busy}${pencil}${on}`}
-                    style={{ left: s.x, top: s.y }}
-                    title={`${c.title} · ${c.pencil ? "proposed" : STATE_WORD[c.state]}${linkedN ? ` · ${linkedN} linked` : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`}
+                    className={tileClass}
+                    style={{ left: s.x, top: s.y, ...(s.w ? { width: s.w, height: s.h } : {}) }}
+                    title={tileTitle}
+                    onMouseEnter={() => setHovered(id)}
+                    onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
                     onClick={() => (takeControl(), setPicked(id))}
                   >
-                    <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
-                    {sug && <span className="ic-suggest-dot" title={`Suggested: ${words(sug.status)}`} data-testid="ic-map-suggest-dot" />}
-                    {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
+                    {tileBody}
                   </button>
                 );
               }
@@ -1569,6 +1665,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </button>
           )}
         </div>
+        {!think && goal && layout?.depArcs.some((a) => a.cross) && (
+          <>
+            <i className="sb-sep" />
+            <button
+              type="button"
+              className="sb-btn sb-quietbtn"
+              aria-pressed={showCrossArcs}
+              data-testid="ic-cross-links-toggle"
+              title={showCrossArcs ? "Hide cross-milestone arcs until hovered or selected" : "Show all cross-milestone dependency arcs"}
+              onClick={() => (takeControl(), setShowCrossArcs((v) => !v))}
+            >
+              Cross-links
+            </button>
+          </>
+        )}
         <i className="sb-sep" />
         <button type="button" className="sb-btn" aria-label="Zoom in" onClick={() => (takeControl(), zoomAt(1.25, center().x, center().y))}>
           +
@@ -1723,6 +1834,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             suggested={suggestedOf(pickedCard)}
             onDismissLive={(st) => setDismissedLive((prev) => new Set(prev).add(`${pickedCard.id}:${st}`))}
           />
+          {pickedCard.role === "work" && (
+            <DependenciesPanel
+              card={pickedCard}
+              plan={plan}
+              act={act}
+              onJump={(targetId) => (takeControl(), layout?.spots[targetId] ? show(targetId) : nav(targetId))}
+            />
+          )}
           {working.get(pickedCard.id)?.job && (
             <button type="button" className="sb-link sb-need" onClick={() => openJob(working.get(pickedCard.id)!.job)}>
               Working now: {working.get(pickedCard.id)!.title}
@@ -1898,6 +2017,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           );
         })()}
       {data?.truncated && <div className="sb-cut">Too many cards to show them all.</div>}
+      {!think && goal && layout && (layout.depArcs.length > 0 || layout.plots.some((p) => p.miniRoad)) && (
+        <div className="sb-legend" aria-label="Feature status legend">
+          <span><i className="sb-dot sb-s-done" /> Done</span>
+          <span><i className="sb-dot sb-s-prog" /> Active</span>
+          <span><i className="sb-wait-dot" /> Waiting</span>
+          <span className="sb-legend-arrow">→ Prerequisite</span>
+        </div>
+      )}
     </div>
   );
 }

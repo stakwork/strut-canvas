@@ -428,6 +428,8 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "dismiss_status":
     case "link_work":
     case "unlink_work":
+    case "add_dep":
+    case "remove_dep":
       return PLAN_READS;
   }
   const id = input.ref_id;

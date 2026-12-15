@@ -22,9 +22,11 @@ attributes:
   source_job: ?string
   chats: ?string
   unlinked_work: ?string
+  sequence: ?int
 key_spec: ref_id
 index: [name, description]
 title_key: name
 edges:
   - [SATISFIES, Requirement]
   - [HAS_ARCHITECTURE, Architecture]
+  - [DEPENDS_ON, Feature]

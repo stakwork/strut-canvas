@@ -1,0 +1,36 @@
+claim: A person wires a feature dependency in the Details panel, sees the left-to-right mini-roadmap and waiting state on the canvas, jumps between prerequisite and dependent, and removes the dependency
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { text: ["New initiative", "+ Milestone"], no_errors: true }
+  - tap: "+ Milestone"
+  - expect: { text: ["New milestone", "+ Feature"], no_errors: true }
+  - tap: "+ Feature"
+  - expect: { text: ["New feature", "+ Add prerequisite"], no_errors: true }
+  - tap: { selector: "[aria-label='Title: press to edit']" }
+  - fill: { selector: "textarea[aria-label='Title']", value: "Get data first" }
+  - press: Enter
+  - expect: { text: ["Get data first"], no_errors: true }
+  - tap: "↑ New milestone"
+  - expect: { text: ["New milestone", "+ Feature"], no_errors: true }
+  - tap: "+ Feature"
+  - expect: { text: ["New feature", "+ Add prerequisite"], no_errors: true }
+  - tap: { selector: "[aria-label='Title: press to edit']" }
+  - fill: { selector: "textarea[aria-label='Title']", value: "Ingest x.com" }
+  - press: Enter
+  - expect: { text: ["Ingest x.com", "+ Add prerequisite"], no_errors: true }
+  - tap: "+ Add prerequisite"
+  - expect: { selector: ["[data-testid='ic-dep-picker']"], no_errors: true }
+  - tap: "Get data first"
+  - expect: { text: ["Depends on · 1", "Waiting on", "Step 1", "Step 2"], no_errors: true }
+  - expect: { debug: { "board.miniRoadPlots": 1, "board.depArcs": 1, "board.waiting": 1 }, no_errors: true }
+  - tap: { selector: "[data-testid='ic-depends-on-list'] button.sb-link" }
+  - expect: { text: ["Blocks · 1", "Ingest x.com"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-blocks-list'] button.sb-link" }
+  - expect: { text: ["Depends on · 1"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-remove-dep']" }
+  - expect: { no_text: ["Depends on · 1", "Waiting on"], no_errors: true }

@@ -37,6 +37,39 @@ test("an act the plan does not draw changes nothing", () => {
   assert.equal(patchPlan(plan, { op: "edit", ref_id: "nope", field: "name", value: "x" }), null);
 });
 
+test("optimistic feature sequence, add_dep (with cycle guard), and remove_dep update the plan at once", () => {
+  const p2 = buildPlan(
+    {
+      goal: [node("g", { name: "Goal", status: "active" })],
+      group: [node("m", { name: "M1", status: "active", sequence: 1 })],
+      work: [node("f1", { name: "F1", status: "planned" }), node("f2", { name: "F2", status: "planned" })],
+    },
+    [
+      { source: "g", target: "m", edge_type: "HAS_MILESTONE" },
+      { source: "m", target: "f1", edge_type: "HAS_FEATURE" },
+      { source: "m", target: "f2", edge_type: "HAS_FEATURE" },
+    ],
+  );
+  const seqSet = patchPlan(p2, { op: "edit", ref_id: "f2", field: "sequence", value: "1" })!;
+  assert.equal(seqSet.cards["f2"]!.seq, 1);
+  assert.equal(seqSet.cards["f2"]!.props["sequence"], 1);
+  assert.deepEqual(seqSet.kids["m"], ["f2", "f1"]);
+
+  const seqCleared = patchPlan(seqSet, { op: "edit", ref_id: "f2", field: "sequence", value: "" })!;
+  assert.equal(seqCleared.cards["f2"]!.props["sequence"], undefined);
+  assert.equal(seqCleared.cards["f2"]!.seq, Number.MAX_SAFE_INTEGER);
+
+  const withDep = patchPlan(p2, { op: "add_dep", ref_id: "f2", target: "f1" })!;
+  assert.deepEqual(withDep.deps["f2"], ["f1"]);
+  assert.deepEqual(withDep.blocks["f1"], ["f2"]);
+  // Cycle rejected optimistically
+  assert.equal(patchPlan(withDep, { op: "add_dep", ref_id: "f1", target: "f2" }), null);
+  // Remove clears both maps
+  const withoutDep = patchPlan(withDep, { op: "remove_dep", ref_id: "f2", target: "f1" })!;
+  assert.equal(withoutDep.deps["f2"], undefined);
+  assert.equal(withoutDep.blocks["f1"], undefined);
+});
+
 const why = buildWhy(
   { briefs: [node("b", { text: "Why" })], stories: [node("s", { text: "A story" })], requirements: [node("r1", { text: "One" }), node("r2", { text: "Two", status: "accepted" })] },
   [

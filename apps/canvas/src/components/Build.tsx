@@ -10,6 +10,7 @@ import type { Card } from "../lib/plan";
 import { runToEnd, useLinkable, type CardJob, type CardLink, type CardWork } from "../lib/read";
 import type { Architecture } from "../lib/why";
 import type { Act } from "./Details";
+import { newSession } from "./Jamie";
 
 const STATE: Record<string, string> = { running: "working", done: "finished", failed: "failed", idle: "idle" };
 
@@ -155,6 +156,26 @@ export function BuildPanel({
         setPickerOpen(false);
         setQuery("");
         setDebouncedQuery("");
+      }
+    } finally {
+      setLinkingId(null);
+    }
+  };
+
+  const startNewChat = async () => {
+    if (!act || linkingId) return;
+    const session = newSession();
+    setLinkingId(`chat:${session}`);
+    try {
+      const res = await act(
+        { op: "link_work", ref_id: card.id, kind: "chat", value: session, text: card.title },
+        "Starting new chat",
+      );
+      if (res) {
+        setPickerOpen(false);
+        setQuery("");
+        setDebouncedQuery("");
+        onOpenChat?.(session);
       }
     } finally {
       setLinkingId(null);
@@ -393,6 +414,21 @@ export function BuildPanel({
                 ))}
               </div>
               <div className="sb-link-results">
+                {filter !== "job" && (
+                  <button
+                    type="button"
+                    className="sb-link-option sb-link-new-chat"
+                    disabled={!!linkingId}
+                    data-testid="ic-start-new-chat"
+                    onClick={() => void startNewChat()}
+                  >
+                    <span className="sb-link-new-icon" aria-hidden="true">
+                      +
+                    </span>
+                    <span className="sb-link-option-title">Start new chat</span>
+                    <small className="sb-quiet">Linked to this card</small>
+                  </button>
+                )}
                 {linkable.isLoading && <p className="sb-quiet">Loading recent chats and jobs…</p>}
                 {linkable.error && <p className="sb-need">Could not load chats/jobs.</p>}
                 {hasPasteFallback && parsedPaste && (
