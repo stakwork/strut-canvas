@@ -6,14 +6,19 @@ description: >-
   schedule. Tidy: each model-written card in scope against older live cards of its type in its initiative; one
   model call, reading the Canvas Upkeep page, judges every close pair, and duplicates are removed (restorable).
   Link: active and finished jobs and recent Jamie chats against live Initiatives, Milestones, and Features
-  (preferring the most specific match, skipping unlinked_work); one model call judges candidate pairs, records
-  matched jobs and chats (linked_by: auto, why), and writes suggested_status* (including Milestone/Initiative
-  rollups) without overwriting status directly or suggesting on dropped cards. Output { scope, judged, merged,
-  linked, chats_linked, removed, left, links, chat_links, suggestions, text }.
+  (preferring the most specific match, leaving out cards they are linked to); one model call judges candidate
+  pairs, links matched jobs and chats with strut's about/link as this pass, with why (a link a person removed
+  stays removed), and writes suggested_status* (including Milestone/Initiative rollups) without overwriting
+  status directly or suggesting on dropped cards. First, once per box, the links cards kept themselves are
+  copied into strut's (links-copy). Output { scope, judged, merged, linked, chats_linked, removed, left, links,
+  chat_links, suggestions, text }.
 input:
   call: { type: string, required: false, description: "A recorded call's job, call-…: that call's pass" }
   since: { type: string, required: false, description: "A time (ISO, or a day YYYY-MM-DD): what changed since" }
 steps:
+  # Once per box: the links cards kept themselves, copied into strut's (a pass after the first finds none).
+  - id: copy
+    type: links-copy
   - id: scope
     type: upkeep-scope
     config:
@@ -132,4 +137,4 @@ steps:
       links: "{{ link?.linked }}"
       chat_links: "{{ link?.chats_linked }}"
       suggestions: "{{ link?.suggestions }}"
-      text: "{{ scope.text + (tidy ? '\\n' + tidy.text : '') + (link ? '\\n' + link.text : '') }}"
+      text: "{{ (copy.text ? copy.text + '\\n' : '') + scope.text + (tidy ? '\\n' + tidy.text : '') + (link ? '\\n' + link.text : '') }}"

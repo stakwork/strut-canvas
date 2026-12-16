@@ -1,15 +1,7 @@
 import { z, defineStep } from "strut";
-import { FEATURE, HAS_FEATURE, HAS_MILESTONE, INITIATIVE, MILESTONE, PLAN_TYPES, call, clip, getNode, getNodes, isTrue, jobsOf, linked, live } from "./_canvas.js";
+import { FEATURE, HAS_FEATURE, HAS_MILESTONE, INITIATIVE, MILESTONE, PLAN_TYPES, call, clip, getNode, getNodes, isTrue, linkWork, linked, live } from "./_canvas.js";
 
 const WHO = "stadeum/canvas/link-apply";
-
-interface ChatLink {
-  session: string;
-  title?: string | null;
-  linked_by?: "person" | "auto";
-  linked_at?: string;
-  why?: string | null;
-}
 
 interface PrInfo {
   url?: string;
@@ -77,50 +69,6 @@ const alreadyLinkedSchema = z.object({
   prs: z.array(prSchema).default([]),
   card_ref: z.string(),
 }).passthrough();
-
-function chatsOf(raw: unknown): ChatLink[] {
-  if (!raw) return [];
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return [];
-    const out: ChatLink[] = [];
-    const seen = new Set<string>();
-    for (const item of parsed) {
-      if (typeof item === "string") {
-        const s = item.trim();
-        if (s && !seen.has(s)) { seen.add(s); out.push({ session: s }); }
-      } else if (item && typeof item === "object") {
-        const s = String((item as any).session ?? "").trim();
-        if (s && !seen.has(s)) {
-          seen.add(s);
-          const entry: ChatLink = { session: s };
-          if ((item as any).title != null && String((item as any).title).trim()) entry.title = String((item as any).title).trim();
-          if ((item as any).linked_by === "person" || (item as any).linked_by === "auto") entry.linked_by = (item as any).linked_by;
-          if ((item as any).linked_at != null && String((item as any).linked_at).trim()) entry.linked_at = String((item as any).linked_at).trim();
-          if ((item as any).why != null && String((item as any).why).trim()) entry.why = String((item as any).why).trim();
-          out.push(entry);
-        }
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-function unlinkedOf(raw: unknown): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return out;
-    for (const item of parsed) {
-      const s = String(item ?? "").trim();
-      if (s) out.add(s);
-    }
-  } catch { /* ignore */ }
-  return out;
-}
 
 function inferStatusFromSignals(
   curStatus: string,
@@ -281,8 +229,8 @@ function rollupFromChildren(
 export default defineStep({
   type: "stadeum/canvas/link-apply",
   description:
-    "Link's last step, code only: records matched jobs and Jamie chats (plus originating chats of matched jobs) on Initiative, Milestone, and Feature cards " +
-    "(with linked_by: 'auto' and why, always skipping unlinked_work), and writes suggested_status / suggested_status_reason / suggested_status_at " +
+    "Link's last step, code only: links matched jobs and Jamie chats (plus originating chats of matched jobs) to Initiative, Milestone, and Feature cards " +
+    "(about/link, as the pass, with why; a link a person removed strut refuses, and it is skipped), and writes suggested_status / suggested_status_reason / suggested_status_at " +
     "(including parent Milestone and Initiative rollups) whenever inferred status differs from current status — never overwriting status directly and never suggesting on dropped cards.",
   effect: "write",
   input: z.object({
@@ -312,6 +260,13 @@ export default defineStep({
       list.push(sig);
       signalsByCard.set(ref, list);
     };
+    /** The chat a job was started from, linked to the card the job is on. */
+    const linkOrigin = async (card: string, nodeType: string, name: string, origin: string | undefined, job: string, why?: string) => {
+      const session = String(origin ?? "").trim();
+      if (!session) return;
+      const text = why || `Originating chat for job ${job}`;
+      if ((await linkWork(ctx, card, "chat", session, text, WHO)) === "linked") linkedChats.push({ session, card, node_type: nodeType, name, why: text });
+    };
 
     // 1. Apply newly judged matches
     for (const g of groups) {
@@ -329,52 +284,16 @@ export default defineStep({
       for (const p of matchedPairs) {
         const n = await getNode(ctx, p.ref_id, WHO);
         if (!n || !live(n.properties) || !PLAN_TYPES.includes(n.node_type)) continue;
-        const unlinked = unlinkedOf(n.properties["unlinked_work"]);
-        if (unlinked.has(id)) continue;
-
         const name = String(n.properties["name"] ?? n.name ?? "").trim();
         const why = String(p.why ?? "").trim();
-        const patch: Record<string, unknown> = {};
-
+        // Linked as the pass: strut refuses a link a person removed, and a chat or job that is gone is no link.
+        const done = await linkWork(ctx, p.ref_id, kind, id, why, WHO);
+        if (done === "refused" || done === "missing") continue;
         if (kind === "job") {
-          const jobs = jobsOf(n.properties["jobs"]);
-          if (!jobs.includes(id)) {
-            patch["jobs"] = JSON.stringify([...jobs, id]);
-          }
-          // Also auto-link originating Jamie chat if present and not unlinked
-          const orig = g.originating_session ? String(g.originating_session).trim() : "";
-          if (orig && !unlinked.has(orig)) {
-            const chats = chatsOf(n.properties["chats"]);
-            if (!chats.some((c) => c.session === orig)) {
-              const entry: ChatLink = {
-                session: orig,
-                ...(g.title ? { title: g.title } : {}),
-                linked_by: "auto",
-                linked_at: nowIso,
-                why: why || `Originating chat for job ${id}`,
-              };
-              patch["chats"] = JSON.stringify([...chats, entry]);
-              linkedChats.push({ session: orig, card: p.ref_id, node_type: n.node_type, name, why: entry.why ?? "" });
-            }
-          }
-          if (Object.keys(patch).length) {
-            await call(ctx, "graph/edit-node", { ref_id: p.ref_id, node_data: patch }, WHO);
-          }
           linkedJobs.push({ job: id, feature: p.ref_id, card: p.ref_id, node_type: n.node_type, name, why });
-        } else {
-          const chats = chatsOf(n.properties["chats"]);
-          if (!chats.some((c) => c.session === id)) {
-            const entry: ChatLink = {
-              session: id,
-              ...(g.title ? { title: g.title } : {}),
-              linked_by: "auto",
-              linked_at: nowIso,
-              ...(why ? { why } : {}),
-            };
-            patch["chats"] = JSON.stringify([...chats, entry]);
-            await call(ctx, "graph/edit-node", { ref_id: p.ref_id, node_data: patch }, WHO);
-            linkedChats.push({ session: id, card: p.ref_id, node_type: n.node_type, name, why });
-          }
+          await linkOrigin(p.ref_id, n.node_type, name, g.originating_session, id, why);
+        } else if (done === "linked") {
+          linkedChats.push({ session: id, card: p.ref_id, node_type: n.node_type, name, why });
         }
 
         pushSignal(p.ref_id, {
@@ -402,23 +321,7 @@ export default defineStep({
       if (al.kind === "job" && al.originating_session) {
         const n = await getNode(ctx, al.card_ref, WHO);
         if (n && live(n.properties) && PLAN_TYPES.includes(n.node_type)) {
-          const unlinked = unlinkedOf(n.properties["unlinked_work"]);
-          const orig = String(al.originating_session).trim();
-          if (orig && !unlinked.has(orig)) {
-            const chats = chatsOf(n.properties["chats"]);
-            if (!chats.some((c) => c.session === orig)) {
-              const name = String(n.properties["name"] ?? n.name ?? "").trim();
-              const entry: ChatLink = {
-                session: orig,
-                ...(al.title ? { title: al.title } : {}),
-                linked_by: "auto",
-                linked_at: nowIso,
-                why: `Originating chat for job ${al.id}`,
-              };
-              await call(ctx, "graph/edit-node", { ref_id: al.card_ref, node_data: { chats: JSON.stringify([...chats, entry]) } }, WHO);
-              linkedChats.push({ session: orig, card: al.card_ref, node_type: n.node_type, name, why: entry.why ?? "" });
-            }
-          }
+          await linkOrigin(al.card_ref, n.node_type, String(n.properties["name"] ?? n.name ?? "").trim(), al.originating_session, al.id);
         }
       }
     }

@@ -20,7 +20,7 @@ import { useAppState, useHost, useToolInput } from "@strut/kit";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { CardDetailsPanel, words } from "./components/Details";
 import { asksIn, jobsByCard, openByGoal } from "./lib/brainstorm";
@@ -496,7 +496,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   useEffect(() => onAuthors(authorDir), [authorKey]);
   const live = useLiveJobs().data ?? [];
   const act = useOps();
-  const linkChatSilent = useLinkChatSilent();
   const [dismissedLive, setDismissedLive] = useState<Set<string>>(() => new Set());
   const decide = useDecide();
   const toolInput = useToolInput<Record<string, string>>();
@@ -2214,11 +2213,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           setChat(true);
         }}
         onClose={() => setChat(false)}
-        onSent={({ session, prompt }) => {
-          if (subject && plan?.cards[subject] && !plan.cards[subject]!.pencil) {
-            linkChatSilent(subject, session, prompt);
-          }
-        }}
       />
 
       {pickedCard && plan && pickedCard.pencil && (
@@ -2278,12 +2272,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
           links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
           workLoading={!cardWork}
-          onOpenChat={(session) => {
-            takeControl();
-            setSheet(false);
-            setChat(true);
-            setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
-          }}
           fromCall={<FromCall id={pickedCard.id} />}
           onAddChild={(role, parent) => void addCard(role, parent)}
           onAddNote={(c) => void addNote(c)}

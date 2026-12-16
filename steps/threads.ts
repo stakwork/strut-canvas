@@ -27,28 +27,20 @@ const isoOf = (v: unknown): string => {
 /**
  * The viewer's conversations with Jamie (the `orchestrator`):
  * 1. Canvas-local turns (`run/list` as the viewer and the app, grouped by session, with `runIds`, `source: "canvas"`).
- * 2. The viewer's other Jamie conversations from the graph (`StrutChat` nodes whose `chat_id` starts with `<actor>/`,
- *    `source: "jamie"`, `runIds: []`), so older chats from the Jamie app and Peel also appear in the Infinite Canvas
- *    chat list and can be opened in Jamie.
+ * 2. The viewer's Jamie conversations (`conversation/list`, the viewer's own; `source: "jamie"`, `runIds: []`), so
+ *    chats from the Jamie app and Peel also appear in the Infinite Canvas chat list and can be opened in Jamie.
  */
 export default defineStep({
   type: "stadeum/canvas/threads",
   effect: "read",
-  description: "The viewer's Jamie conversations: canvas-local orchestrator threads (source: 'canvas', with runIds) plus the viewer's other Jamie chats from StrutChat (source: 'jamie'), newest first. Input { limit?, hide?: [session name; also hides name-…] }. Output { threads: [{ session, title, startedAt, lastAt, turns, runIds, running, source }], scanned, cut }. Read-only; copies nothing.",
+  description: "The viewer's Jamie conversations: canvas-local orchestrator threads (source: 'canvas', with runIds) plus the viewer's Jamie chats (conversation/list, source: 'jamie'), newest first. Input { limit?, hide?: [session name; also hides name-…] }. Output { threads: [{ session, title, startedAt, lastAt, turns, runIds, running, source }], scanned, cut }. Read-only; copies nothing.",
   input: z.object({ limit: z.number().int().positive().max(500).default(300), hide: z.array(z.string()).default([]) }),
   output: z.any(),
   async run(cfg, ctx: any) {
     const actor = typeof ctx.actor === "string" && ctx.actor.trim() ? ctx.actor.trim() : "";
-    const prefix = actor ? `${actor}/` : "";
-    const [listed, graphChats] = await Promise.all([
+    const [listed, jamieChats] = await Promise.all([
       call(ctx, "run/list", { workflow: "orchestrator", limit: cfg.limit }).catch(() => ({ runs: [] })),
-      actor
-        ? call(ctx, "graph/find", {
-            node_type: "StrutChat",
-            where: { chat_id: { contains: prefix } },
-            limit: 200,
-          }).catch(() => ({ nodes: [] }))
-        : Promise.resolve({ nodes: [] }),
+      actor ? call(ctx, "conversation/list", { limit: 200 }).catch(() => ({ conversations: [] })) : Promise.resolve({ conversations: [] }),
     ]);
 
     const recent: any[] = Array.isArray(listed) ? listed : listed?.runs ?? [];
@@ -99,25 +91,22 @@ export default defineStep({
     });
 
     const knownSessions = new Set(threads.map((t) => t.session));
-    for (const n of (graphChats as any)?.nodes ?? []) {
-      const p = n?.properties ?? {};
-      const id = String(p.chat_id ?? p.log_ref ?? "").trim();
+    for (const c of (jamieChats as any)?.conversations ?? []) {
+      const id = String(c?.id ?? "").trim();
       if (!id || hidden(id) || knownSessions.has(id)) continue;
-      if (prefix && !id.startsWith(prefix)) continue;
       knownSessions.add(id);
-      const lastAt = isoOf(p.last_active_at ?? p.updated_at ?? p.created_at);
-      const startedAt = isoOf(p.started_at ?? p.created_at ?? p.last_active_at) || lastAt;
-      const rawTitle = String(p.title ?? n?.name ?? "").replace(/\s+/g, " ").trim();
+      const lastAt = isoOf(c.updatedAt);
+      const startedAt = isoOf(c.createdAt) || lastAt;
+      const rawTitle = String(c.title ?? "").replace(/\s+/g, " ").trim();
       const title = rawTitle ? (rawTitle.length > 80 ? `${rawTitle.slice(0, 78)}…` : rawTitle) : "Chat";
-      const st = String(p.status ?? "").toLowerCase();
       threads.push({
         session: id,
         title,
         startedAt,
         lastAt,
-        turns: Math.max(0, Number(p.turn_count ?? 0) || 0),
+        turns: Math.max(0, Number(c.turns ?? 0) || 0),
         runIds: [],
-        running: IN_FLIGHT.has(st),
+        running: Boolean(c.running) || IN_FLIGHT.has(String(c.status ?? "").toLowerCase()),
         source: "jamie",
       });
     }

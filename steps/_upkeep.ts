@@ -1,8 +1,8 @@
 /**
  * The canvas's upkeep (plans/synthesis.md §4 in stakwork/strut), shared by its code steps: which cards may repeat
- * an older one (tidy), which features a job may have built part of (link), and what is done once a model judged
- * them. Code finds candidates by the words two texts share (./_similar.ts); a model decides, reading the Canvas
- * Upkeep page; code applies. Every read is a strut step, so it is the same on Neo4j and LadybugDB.
+ * an older one (tidy), and what is done once a model judged them. Code finds candidates by the words two texts
+ * share (./_similar.ts); a model decides, reading the Canvas Upkeep page; code applies. Every read is a strut
+ * step, so it is the same on Neo4j and LadybugDB.
  */
 import {
   DOWN,
@@ -18,10 +18,8 @@ import {
   call,
   clip,
   getNodes,
-  jobsOf,
   linkedLive,
   live,
-  step,
   type Node,
 } from "./_canvas.js";
 import { initiativeOf, removeCard } from "./_remove.js";
@@ -179,7 +177,6 @@ export async function applyTidy(ctx: any, card: { ref_id: string; text?: string 
     const edge = others.find((x) => x.ref_id === first.ref_id)?.edge_type ?? "a link";
     return leave(`${n.node_type} "${name}" has ${linked.length} card(s) linked to it besides its parent (${edge} ${first.node_type} "${clip(textOf(first) || first.ref_id, 40)}")`, keep.v.ref_id);
   }
-  if (n.node_type === FEATURE && jobsOf(n.properties["jobs"]).length) return leave(`work has started on the feature "${name}" (a job is on it)`, keep.v.ref_id);
 
   const reason = `the same as the ${n.node_type} "${keptName}" (${keep.v.ref_id}), which was kept: ${clip(keep.v.why || "judged the same", 300)}`;
   try {
@@ -192,70 +189,5 @@ export async function applyTidy(ctx: any, card: { ref_id: string; text?: string 
   }
 }
 
-// ── link ───────────────────────────────────────────────────────────────
-
-export interface Feature { ref_id: string; name: string; description: string; jobs: string[] }
-/** Every live feature, with the jobs on it. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function liveFeatures(ctx: any, who: string): Promise<Feature[]> {
-  return (await findAll(ctx, FEATURE, { removed_at: null }, who)).map((n) => {
-    const p = (n.properties ?? n) as Record<string, unknown>;
-    return { ref_id: n.ref_id, name: String(p["name"] ?? n.name ?? ""), description: String(p["description"] ?? ""), jobs: jobsOf(p["jobs"]) };
-  });
-}
-
+/** What a job delivered, as a judge is shown it. */
 export interface Artifact { title: string; kind?: string; url?: string; summary?: string }
-export interface JobEnd { job: string; status: string; title?: string; text?: string; artifacts: Artifact[] }
-export interface FeatureCandidate { ref_id: string; name: string; description: string; score: number }
-export interface LinkFound { stop: boolean; reason: string; job: string; candidates: FeatureCandidate[]; delivered: Artifact[] }
-
-/**
- * One job turn's end against the live features: stops when the turn failed, it delivered nothing but canvas
- * cards, the job is already on a feature, or nothing shares enough words; else the top 5.
- */
-export function linkCandidates(end: JobEnd, features: Feature[], threshold = SIMILAR): LinkFound {
-  const stop = (reason: string, delivered: Artifact[] = []): LinkFound => ({ stop: true, reason, job: end.job, candidates: [], delivered });
-  if (end.status !== "success") return stop(`the turn ended ${end.status || "without a status"}, not in success`);
-  const delivered = end.artifacts.filter((a) => a.kind !== "graph" && String(a.title ?? "").trim());
-  if (!delivered.length) return stop(end.artifacts.length ? "it delivered nothing but canvas cards" : "it delivered nothing");
-  const on = features.find((f) => f.jobs.includes(end.job));
-  if (on) return stop(`the job is already on the feature "${clip(on.name, 60)}" (${on.ref_id})`, delivered);
-  const texts = [end.title ?? "", ...delivered.map((a) => a.title)].map((t) => t.trim()).filter(Boolean);
-  const candidates = features
-    .map((f) => ({ ref_id: f.ref_id, name: f.name, description: f.description, score: Math.max(0, ...texts.flatMap((t) => [similarity(t, f.name), f.description ? similarity(t, f.description) : 0])) }))
-    .filter((f) => f.score >= threshold)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, TOP)
-    .map((f) => ({ ...f, score: scoreOf(f.score) }));
-  if (!candidates.length) return stop("no feature shares enough words with the job or what it delivered", delivered);
-  return { stop: false, reason: `${candidates.length} feature(s) close to the job`, job: end.job, candidates, delivered };
-}
-
-/** The jobs a judge is shown: each job, what it delivered, and the features it may have built part of, as data. */
-export const linkCards = (groups: Array<{ job: string; title?: string; text?: string; delivered: Artifact[]; candidates: FeatureCandidate[] }>): string =>
-  groups
-    .map((g) =>
-      [
-        `## Job ${g.job}: ${JSON.stringify(g.title ?? "")}`,
-        ...(g.text ? [`Its reply: ${JSON.stringify(clip(g.text, 1500))}`] : []),
-        "What it delivered:",
-        ...g.delivered.map((a) => `* ${JSON.stringify(a.title)}${a.kind ? ` (${a.kind})` : ""}${a.url ? ` ${a.url}` : ""}${a.summary ? `: ${JSON.stringify(clip(a.summary, 300))}` : ""}`),
-        "The features it may have built part of:",
-        ...g.candidates.map((f) => `- ${f.ref_id}: ${JSON.stringify(f.name)}${f.description ? ` — ${JSON.stringify(clip(f.description, 300))}` : ""}`),
-      ].join("\n"),
-    )
-    .join("\n\n");
-
-export interface LinkVerdict { ref_id: string; built: boolean; why?: string }
-/** job-started for each feature a model judged the job built part of; a feature that was no candidate is ignored. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function applyLink(ctx: any, job: string, candidates: Array<{ ref_id: string; name?: string }>, verdicts: LinkVerdict[], who: string) {
-  const names = new Map(candidates.map((c) => [c.ref_id, c.name ?? c.ref_id]));
-  const chosen = [...new Map(verdicts.filter((v) => v.built && names.has(v.ref_id)).map((v) => [v.ref_id, v])).values()];
-  const linked: Array<{ job: string; feature: string; name: string; why: string }> = [];
-  for (const v of chosen) {
-    await call(ctx, step("job-started"), { feature: v.ref_id, job }, who);
-    linked.push({ job, feature: v.ref_id, name: names.get(v.ref_id)!, why: v.why ?? "" });
-  }
-  return { job, linked, text: linked.length ? `link: ${job} is on ${linked.map((l) => `"${l.name}"`).join(", ")}` : `link: ${job} built part of no feature; nothing linked` };
-}

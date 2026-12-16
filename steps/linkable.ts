@@ -44,57 +44,15 @@ export default defineStep({
 
     const [convRes, jobRes] = await Promise.all([
       wantChats
-        ? call(ctx, "conversation/list", { limit: fetchLimit, ...(q ? { q } : {}) }).catch(() => null)
+        ? call(ctx, "conversation/list", { limit: fetchLimit, ...(q ? { q } : {}) })
         : Promise.resolve({ conversations: [] }),
       wantJobs
         ? call(ctx, "job/list", { limit: fetchLimit, ...(q ? { q } : {}) }).catch(() => ({ jobs: [] }))
         : Promise.resolve({ jobs: [] }),
     ]);
 
-    let rawConvs: any[] = Array.isArray((convRes as any)?.conversations) ? (convRes as any).conversations : [];
-    // When called from an app page (e.g. Infinite Canvas), conversation/list may be restricted to strut's own apps;
-    // fall back to StrutChat nodes in the graph (plus canvas-local threads).
-    if (wantChats && !rawConvs.length) {
-      const [chatNodes, canvasThreads] = await Promise.all([
-        call(ctx, "graph/find", { node_type: "StrutChat", limit: Math.min(200, fetchLimit) }).catch(() => ({ nodes: [] })),
-        call(ctx, "stadeum/canvas/threads", { limit: 100, hide: ["infinite-canvas"] }).catch(() => ({ threads: [] })),
-      ]);
-      const seen = new Set<string>();
-      const fallback: any[] = [];
-      for (const n of (chatNodes as any)?.nodes ?? []) {
-        const p = n?.properties ?? {};
-        const id = String(p.chat_id ?? p.log_ref ?? "").trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        const lastSec = Number(p.last_active_at ?? 0);
-        const updatedAt = lastSec > 0 ? new Date(lastSec > 1e12 ? lastSec : lastSec * 1000).toISOString() : null;
-        fallback.push({
-          id,
-          title: String(p.title ?? n.name ?? id),
-          status: String(p.status ?? "done"),
-          running: ["running", "paused", "queued", "pending"].includes(String(p.status ?? "").toLowerCase()),
-          turns: Number(p.turn_count ?? 0),
-          updatedAt,
-          jobs: [],
-        });
-      }
-      for (const t of (canvasThreads as any)?.threads ?? []) {
-        const id = String(t?.session ?? "").trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        fallback.push({
-          id,
-          title: String(t.title ?? id),
-          status: t.running ? "running" : "done",
-          running: Boolean(t.running),
-          turns: Number(t.turns ?? 0),
-          updatedAt: t.lastAt ? String(t.lastAt) : null,
-          jobs: [],
-        });
-      }
-      fallback.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-      rawConvs = fallback;
-    }
+    // The viewer's own chats: a page granted conversation/list lists them (never anyone else's).
+    const rawConvs: any[] = Array.isArray((convRes as any)?.conversations) ? (convRes as any).conversations : [];
     const chats = rawConvs
       .filter((c) => c?.id && matchesQuery(q, c.title, c.id))
       .slice(0, cfg.limit)

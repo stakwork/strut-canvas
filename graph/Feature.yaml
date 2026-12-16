@@ -1,4 +1,4 @@
-type_description: "A piece of the solution, under a milestone: it SATISFIES requirements and HAS_ARCHITECTURE. jobs is a JSON list of the jobs started on it. status is planned, active, done or dropped. Kept by the stadeum/canvas package."
+type_description: "A piece of the solution, under a milestone: it SATISFIES requirements and HAS_ARCHITECTURE. status is planned, active, done or dropped. Kept by the stadeum/canvas package."
 attributes:
   name: string
   description: ?string
@@ -6,7 +6,6 @@ attributes:
   blocked: ?boolean
   blocked_reason: ?string
   completed_at: ?string
-  jobs: ?string
   author: ?string
   created_by_kind: ?string
   removed_at: ?int
@@ -20,8 +19,6 @@ attributes:
   suggested_status_reason: ?string
   suggested_status_at: ?string
   source_job: ?string
-  chats: ?string
-  unlinked_work: ?string
   sequence: ?int
 key_spec: ref_id
 index: [name, description]
