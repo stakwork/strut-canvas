@@ -1,5 +1,5 @@
 import { z, defineStep } from "strut";
-import { FEATURE, INITIATIVE, MILESTONE, REQUIREMENT, STORY, call, clip, getNodes, isTrue, jobsOf, live } from "./_canvas.js";
+import { FEATURE, INITIATIVE, MILESTONE, REQUIREMENT, STORY, call, clip, getNodes, isTrue, live } from "./_canvas.js";
 import { SIMILAR } from "./_similar.js";
 import { TIDIED, byModel, findAll, newReads, tidyCandidates, tidyCards, type Artifact, type Candidate, type Card } from "./_upkeep.js";
 
@@ -72,7 +72,7 @@ interface RunLine { runId: string; status?: string; at?: string; durationMs?: nu
 interface JobView { title?: string; text?: string; runs?: RunLine[]; artifacts?: Array<Record<string, unknown>> }
 const endOf = (r: RunLine | undefined): number => (r && !LIVE.has(String(r.status)) && Number.isFinite(ms(r.at)) ? ms(r.at) + (r.durationMs ?? 0) : NaN);
 const newestTurn = (v: JobView): RunLine | undefined => (v.runs ?? []).find((r) => !r.parentRunId) ?? (v.runs ?? [])[0];
-interface Listed { job: string; title?: string; usedAt?: string; createdAt?: string; busy?: unknown }
+interface Listed { job: string; title?: string; usedAt?: string; createdAt?: string; busy?: unknown; about?: string[] }
 
 interface PrInfo {
   url: string;
@@ -90,9 +90,6 @@ interface GoalCard {
   description: string;
   status: string;
   blocked: boolean;
-  jobs: Set<string>;
-  chats: Set<string>;
-  unlinked: Set<string>;
   tokens: Set<string>;
 }
 
@@ -153,37 +150,6 @@ function similarity(workTokens: Set<string>, cardTokens: Set<string>): number {
   return Math.round(((containment * 0.6 + cardCoverage * 0.4) * 100)) / 100;
 }
 
-function chatIdsOf(raw: unknown): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return out;
-    for (const item of parsed) {
-      if (typeof item === "string" && item.trim()) out.add(item.trim());
-      else if (item && typeof item === "object" && (item as any).session) {
-        const s = String((item as any).session).trim();
-        if (s) out.add(s);
-      }
-    }
-  } catch { /* ignore */ }
-  return out;
-}
-
-function unlinkedOf(raw: unknown): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return out;
-    for (const item of parsed) {
-      const s = String(item ?? "").trim();
-      if (s) out.add(s);
-    }
-  } catch { /* ignore */ }
-  return out;
-}
-
 const isCanvasArtifact = (a: Record<string, unknown>): boolean => {
   const kind = String(a["kind"] ?? "");
   if (kind === "graph" || kind === "prd") return true;
@@ -215,20 +181,14 @@ function parsePrs(artifacts: Array<Record<string, unknown>>): PrInfo[] {
   return prs;
 }
 
-function matchGoals(
-  kind: "job" | "chat",
-  id: string,
-  text: string,
-  goals: GoalCard[],
-  threshold: number,
-): GoalCandidate[] {
+/** The live cards a job's or chat's words are close to, the most specific first, leaving out the cards it is linked to
+ *  already. A card a person unlinked it from is judged again: strut refuses the pass that link (link-apply). */
+function matchGoals(text: string, goals: GoalCard[], threshold: number, linkedTo: ReadonlySet<string>): GoalCandidate[] {
   const tokens = tokenize(text);
   if (!tokens.size) return [];
   const scored: Array<{ cand: GoalCandidate; rank: number }> = [];
   for (const g of goals) {
-    if (g.unlinked.has(id)) continue;
-    if (kind === "job" && g.jobs.has(id)) continue;
-    if (kind === "chat" && g.chats.has(id)) continue;
+    if (linkedTo.has(g.ref_id)) continue;
     const score = similarity(tokens, g.tokens);
     if (score < threshold) continue;
     const bonus = SPECIFICITY[g.node_type] ?? 0;
@@ -291,9 +251,6 @@ async function liveGoalCards(ctx: any): Promise<GoalCard[]> {
         description,
         status,
         blocked: isTrue(p["blocked"]),
-        jobs: new Set(jobsOf(p["jobs"])),
-        chats: chatIdsOf(p["chats"]),
-        unlinked: unlinkedOf(p["unlinked_work"]),
         tokens: tokenize(`${name} ${description}`),
       });
     }
@@ -306,6 +263,8 @@ interface RecentChat {
   title: string;
   summary: string;
   state: "running" | "done" | "failed";
+  /** The cards it is linked to, when its row says (the run's own chats); a chat read from the graph does not. */
+  about?: string[];
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -363,6 +322,7 @@ async function recentChatsSince(ctx: any, sinceMs: number): Promise<RecentChat[]
         title: title || prev?.title || "",
         summary: prev?.summary || "",
         state,
+        ...(Array.isArray(c.about) ? { about: c.about.map(String) } : {}),
       });
     }
   } catch {
@@ -378,7 +338,7 @@ export default defineStep({
     "The upkeep pass's first step, code only: what a pass looks at and what a model must judge. Scope { call: call-… } or { since: a time }. " +
     "Tidy: each model-written card in scope against older live cards of its type in its initiative. " +
     "Link: active/in-progress and finished jobs in scope (with their originating Jamie chats), plus all recent Jamie chats updated since `since`, " +
-    "matched against live Initiatives, Milestones, and Features (preferring the most specific match) while skipping any (card, id) in `unlinked_work`. " +
+    "matched against live Initiatives, Milestones, and Features (preferring the most specific match), leaving out the cards each is linked to already. " +
     "Output { scope, tidy: { groups, cards, scanned, more }, link: { groups, already_linked, cards, scanned, scanned_jobs, scanned_chats, more }, any, text }.",
   effect: "read",
   input: z.object({
@@ -483,8 +443,9 @@ export default defineStep({
       const originatingSession = (v.runs ?? []).find((r) => r.startedBy?.session)?.startedBy?.session;
 
       // Record any cards this job is ALREADY linked to so link-apply can refresh suggested_status & originating chat
+      const linkedTo = new Set(j.about ?? []);
       for (const g of goals) {
-        if (g.jobs.has(j.job)) {
+        if (linkedTo.has(g.ref_id)) {
           alreadyLinked.push({
             kind: "job",
             id: j.job,
@@ -499,7 +460,7 @@ export default defineStep({
 
       const hay = [title ?? "", ...rawArts.filter((a) => !isCanvasArtifact(a)).map((a) => `${String(a["title"] ?? "")} ${typeof a["summary"] === "string" ? a["summary"] : ""}`)].join(" ").trim();
       if (!hay) continue;
-      const candidates = matchGoals("job", j.job, hay, goals, cfg.threshold);
+      const candidates = matchGoals(hay, goals, cfg.threshold, linkedTo);
       if (candidates.length) {
         linkGroups.push({
           kind: "job",
@@ -518,8 +479,9 @@ export default defineStep({
 
     // Match recent Jamie chats against live Initiatives, Milestones, Features
     for (const c of chats) {
+      const linkedTo = new Set(c.about ?? []);
       for (const g of goals) {
-        if (g.chats.has(c.session)) {
+        if (linkedTo.has(g.ref_id)) {
           alreadyLinked.push({
             kind: "chat",
             id: c.session,
@@ -531,7 +493,7 @@ export default defineStep({
       }
       const hay = `${c.title} ${c.summary}`.trim();
       if (!hay) continue;
-      const candidates = matchGoals("chat", c.session, hay, goals, cfg.threshold);
+      const candidates = matchGoals(hay, goals, cfg.threshold, linkedTo);
       if (candidates.length) {
         linkGroups.push({
           kind: "chat",

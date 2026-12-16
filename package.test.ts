@@ -359,8 +359,10 @@ describe("stadeum/canvas", () => {
     assert.equal((await run(IMPLEMENT, { feature: ids["feature"], dry_run: true })).workflow, "builder");
     await assert.rejects(ops({ op: "edit", ref_id: arch.ref_id, field: "builds_in", value: "somewhere" }), /builds_in is repo .* or strut/);
     await assert.rejects(canvas({ about: ids["feature"], plan: { architectures: [{ feature: ids["feature"], name: "x", builds_in: "strut", repos: ["https://example.com/a/b"] }] } }), /has no repos/);
-    // A job on the feature (as `implement` records it) is work: the feature, and what it is under, cannot be removed.
-    await strut.workspace.publishWorkflowByContent("test/record", `steps:\n  - id: s\n    type: stadeum/canvas/job-started\n    config: ${JSON.stringify({ feature: ids["feature"], job: "job-build-1" })}\n`);
+    // A job linked to the feature (as `implement` links it) is work: the feature, and what it is under, cannot be removed.
+    const built = await strut.run(CANVAS, { mode: "read" }, { actor: "ada", principal: "ada", job: "job-build-1", title: "Implement: Setup checklist" });
+    assert.equal(built.status, "success", JSON.stringify(built.error));
+    await strut.workspace.publishWorkflowByContent("test/record", `steps:\n  - id: s\n    type: about/link\n    config: ${JSON.stringify({ node: ids["feature"], job: "job-build-1" })}\n`);
     const rec = await strut.run("test/record", {}, { actor: "ada", principal: "ada" });
     assert.equal(rec.status, "success", JSON.stringify(rec.error));
     await assert.rejects(ops({ op: "remove", ref_id: ids["feature"] }), /work_started/);
@@ -609,6 +611,8 @@ describe("stadeum/canvas", () => {
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const node = async (ref: string): Promise<any> => (await server("graph/graph-get-batched", { ref_ids: [ref] })).nodes[0];
+    /** The jobs linked to a card, as strut keeps them. */
+    const jobsAbout = async (ref: string): Promise<string[]> => (await server("job/list", { about: ref })).jobs.map((j: { job: string }) => j.job);
     const reqOf = (read: { requirements: Array<{ text: string; ref_id: string }> }, text: string) => read.requirements.find((r) => r.text === text)!.ref_id;
 
     // A stand-in for the model: it answers the judge from the cards it is shown, as these tests script it.
@@ -788,14 +792,18 @@ describe("stadeum/canvas", () => {
       assert.equal(found.candidates[0].ref_id, t["page"]);
       assert.ok(found.candidates.length <= 6);
       // A job already linked to a card is excluded from that card's candidates.
-      await server("stadeum/canvas/job-started", { feature: t["page"], job: "job-b0" });
+      for (const job of ["job-b0", "job-b1"]) assert.equal((await strut.run(CANVAS, { mode: "read" }, { actor: "ada", principal: "ada", job, title: "Build the team invoice page" })).status, "success");
+      await server("about/link", { node: t["page"], job: "job-b0" });
       const on = await cand(end("job-b0"));
       assert.ok(!on.candidates.some((c: { ref_id: string }) => c.ref_id === t["page"]), JSON.stringify(on));
       // Applied: only a candidate the judge said it built; twice changes nothing.
       const apply = () => server("stadeum/canvas/link-apply", { job: "job-b1", candidates: found.candidates, verdicts: [{ ref_id: t["page"], built: true, why: "x" }, { ref_id: t["pdf"], built: true, why: "not a candidate" }] });
       assert.deepEqual((await apply()).linked.map((l: { feature: string }) => l.feature), [t["page"]]);
       await apply();
-      assert.deepEqual(JSON.parse((await node(t["page"])).properties.jobs), ["job-b0", "job-b1"]);
+      assert.deepEqual((await jobsAbout(t["page"])).sort(), ["job-b0", "job-b1"]);
+      // A job no record names is no link.
+      const gone = await server("stadeum/canvas/link-apply", { job: "job-not-here", candidates: found.candidates, verdicts: [{ ref_id: t["page"], built: true, why: "x" }] });
+      assert.deepEqual(gone.linked, []);
     });
 
     it("makes no model call on a pass with nothing to do", async () => {
@@ -918,7 +926,7 @@ describe("stadeum/canvas", () => {
       for (const other of [t["near"], t["exact"]]) assert.equal((await node(other)).properties.removed_at ?? null, null);
       assert.deepEqual(out.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-billing-pr", t["page"]]]);
       assert.deepEqual([out.merged, out.linked], [1, 1]);
-      assert.ok(JSON.parse((await node(t["page"])).properties.jobs).includes("job-billing-pr"));
+      assert.ok((await jobsAbout(t["page"])).includes("job-billing-pr"));
       // The next pass, from when this one began: nothing new, no model call.
       const next = await run(UPKEEP, { since: new Date().toISOString() });
       assert.equal(next.judged, false, JSON.stringify(next));
@@ -947,14 +955,90 @@ describe("stadeum/canvas", () => {
       const passBegan = new Date().toISOString();
       const first = await run(UPKEEP, { since: previous });
       assert.deepEqual(first.links.map((l: { job: string; feature: string }) => [l.job, l.feature]), [["job-late", t["page"]]], JSON.stringify(first));
-      assert.ok(JSON.parse((await node(t["page"])).properties.jobs).includes("job-late"));
+      assert.ok((await jobsAbout(t["page"])).includes("job-late"));
       assert.equal((await working).status, "success");
       // Its turn ended after that pass began: the next pass sees it as already_linked and does not duplicate the link.
       const next = await run(UPKEEP, { since: passBegan });
       assert.deepEqual(next.links ?? [], [], JSON.stringify(next));
-      const jobsAfter = JSON.parse((await node(t["page"])).properties.jobs) as string[];
-      assert.equal(jobsAfter.filter((j) => j === "job-late").length, 1);
+      assert.equal((await jobsAbout(t["page"])).filter((j) => j === "job-late").length, 1);
       scripted = null;
+    });
+
+    /** A chat of ada's, as a turn of hers makes one. */
+    const chatOf = async (session: string, prompt: string) => {
+      await strut.services.conversations.launched(session, { runId: `r-${session.replace(/\W/g, "-")}`, workflow: "orchestrator", actor: "ada", principal: "ada", prompt });
+      await strut.services.conversations.ended(session, `r-${session.replace(/\W/g, "-")}`, "success");
+    };
+    /** A job of ada's, as a run under it makes one. */
+    const jobOf = async (job: string, title: string) => assert.equal((await strut.run(CANVAS, { mode: "read" }, { actor: "ada", principal: "ada", job, title })).status, "success");
+
+    it("lists a card's chats and jobs as strut links them, and keeps a person's unlink from every pass", async () => {
+      const since = new Date(Date.now() - 1_000).toISOString();
+      const chat = "ada/chat-invoice-layout";
+      await chatOf(chat, "Plan the team invoice page layout");
+      await jobOf("job-person-1", "Polish the invoice header");
+      // The picker lists the viewer's own chats, from strut, not the graph.
+      const picker = await page("stadeum/canvas/linkable", { kind: "all" });
+      assert.ok(picker.result?.chats.some((c: { id: string }) => c.id === chat), JSON.stringify(picker));
+      // A person links a chat and a job from the card: theirs, not a workflow's.
+      const link = (kind: "chat" | "job", id: string, unlink = false) => page("stadeum/canvas/link", { card: t["page"], kind, id, unlink });
+      assert.equal((await link("chat", chat)).error, undefined);
+      assert.equal((await link("job", "job-person-1")).error, undefined);
+      const mine = await server("conversation/get", { session: chat });
+      assert.deepEqual(mine.about.map((l: { node: string; by: string; auto?: boolean; name?: string; type?: string }) => [l.node, l.by, !!l.auto, l.type, l.name]), [[t["page"], "ada", false, "Feature", "Team invoice page"]]);
+      // A card is the only thing the page links work to.
+      assert.match(String((await page("stadeum/canvas/link", { card: t["story"], kind: "chat", id: chat })).error), /Initiative, Milestone or Feature/);
+      // The card's Work tab: the chat, and the jobs, each with who linked it.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const work = async (): Promise<any> => (await page("stadeum/canvas/work", { features: [{ ref_id: t["page"], name: "Team invoice page" }] })).result;
+      let w = await work();
+      assert.deepEqual(w.links[t["page"]].filter((l: { kind: string }) => l.kind === "chat").map((l: { id: string }) => l.id), [chat]);
+      const jobs = new Map(w.jobs_by_ref[t["page"]].map((j: { job: string; linked?: string; why?: string }) => [j.job, [j.linked, j.why]]));
+      assert.deepEqual([jobs.get("job-person-1"), jobs.get("job-b1")], [["person", undefined], ["auto", "x"]]);
+      // Unlinked: gone from the card, and a pass that judges the chat the card's work does not link it again.
+      assert.equal((await link("chat", chat, true)).error, undefined);
+      w = await work();
+      assert.ok(!(w.links[t["page"]] ?? []).some((l: { id: string }) => l.id === chat), JSON.stringify(w.links));
+      scripted = { same: new Set(), built: new Set([t["page"]]) };
+      const before = prompts.length;
+      const pass = await run(UPKEEP, { since });
+      assert.ok(prompts.slice(before).some((p) => p.includes(`## Chat ${chat}`)), "the pass judged the chat");
+      assert.ok(!(pass.chat_links ?? []).some((l: { session: string }) => l.session === chat), JSON.stringify(pass));
+      w = await work();
+      assert.ok(!(w.links[t["page"]] ?? []).some((l: { id: string }) => l.id === chat));
+      scripted = null;
+      // The person may link it again.
+      assert.equal((await link("chat", chat)).error, undefined);
+      assert.ok((await work()).links[t["page"]].some((l: { id: string }) => l.id === chat));
+    });
+
+    it("copies the links its cards kept themselves into strut's once, then drops the fields", async () => {
+      // A graph that never had the fields has nothing to copy.
+      assert.equal((await server("stadeum/canvas/links-copy", {})).cards, 0);
+      // One from before: a package update only adds attributes, so its types still declare them.
+      for (const type of ["Initiative", "Milestone", "Feature"]) await server("graph/create-schema", { type, attributes: { jobs: "?string", chats: "?string", unlinked_work: "?string" } });
+      await jobOf("job-old-1", "Card payments checkout");
+      await jobOf("job-old-2", "Card payments refunds");
+      await chatOf("ada/chat-old", "Which card processor?");
+      await server("graph/edit-node", {
+        ref_id: t["cards"],
+        node_data: {
+          jobs: JSON.stringify(["job-old-1"]),
+          chats: JSON.stringify([{ session: "ada/chat-old", linked_by: "person", why: "picked the processor here" }, { session: "canvas-gone-1" }]),
+          unlinked_work: JSON.stringify(["job-old-2"]),
+        },
+      });
+      const out = await server("stadeum/canvas/links-copy", {});
+      assert.deepEqual([out.cards, out.linked, out.unlinked, out.missing, out.failed], [1, 2, 1, 1, []], JSON.stringify(out));
+      assert.deepEqual(await jobsAbout(t["cards"]), ["job-old-1"]);
+      const chat = await server("conversation/get", { session: "ada/chat-old" });
+      assert.deepEqual(chat.about.map((l: { node: string; why?: string }) => [l.node, l.why]), [[t["cards"], "picked the processor here"]]);
+      const props = (await node(t["cards"])).properties;
+      assert.deepEqual([props.jobs, props.chats, props.unlinked_work], [undefined, undefined, undefined]);
+      // What a person had unlinked stays unlinked: a workflow's link is refused.
+      await assert.rejects(server("about/link", { node: t["cards"], job: "job-old-2" }), /only a person links it again/);
+      // Once: the next pass finds nothing.
+      assert.equal((await server("stadeum/canvas/links-copy", {})).cards, 0);
     });
   });
 });

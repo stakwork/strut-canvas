@@ -553,7 +553,6 @@ export function CardDetailsPanel({
   jobs,
   links,
   workLoading,
-  onOpenChat,
   fromCall,
   onAddChild,
   onAddNote,
@@ -587,7 +586,6 @@ export function CardDetailsPanel({
   jobs: CardJob[];
   links: CardLink[];
   workLoading?: boolean;
-  onOpenChat?: (session: string) => void;
   fromCall?: ReactNode;
   onAddChild?: (role: "group" | "work", parent: Card) => void;
   onAddNote: (card: Card) => void;
@@ -1097,7 +1095,6 @@ export function CardDetailsPanel({
               links={links}
               loading={workLoading}
               act={act}
-              onOpenChat={onOpenChat}
               architecture={architecture}
               hideArchitecture
             />

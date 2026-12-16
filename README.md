@@ -17,8 +17,17 @@ initiatives and brainstorms the decisions in them, with Jamie beside it.
   restore, accept or drop a requirement, choose an option), one run each, as
   the viewer.
 - **`implement`**: starts a Code Change job on a feature that has an
-  architecture, and records the job on the feature so its card shows the
-  build.
+  architecture, linked to the feature (`job/start`'s `about`) so its card
+  shows the build.
+- **A card's work**: the chats and jobs linked to a card are strut's links,
+  kept on the chat or the job (stakwork/strut `plans/work-about-a-node.md`).
+  The card's Work tab lists the viewer's own chats and every job linked to
+  it, and a person links or unlinks one there (the `link` step, over
+  strut's `about/link`, as the viewer). In Jamie a linked chat or job shows the card, and opens the
+  canvas on it (`opens:` in `app.yaml`). "Start new chat" opens Jamie on a
+  new chat about the card. The links cards once kept themselves (`jobs`,
+  `chats`, `unlinked_work`) are copied into strut's by the first `upkeep`
+  pass on a box (`links-copy`), and the fields dropped.
 - **`upkeep`**: the canvas keeps itself in step, in passes (stakwork/strut
   `plans/synthesis.md` §4), never one run per card or per job turn: a call
   can write hundreds of cards. A pass is over `{ call }` (that call's
@@ -39,8 +48,9 @@ initiatives and brainstorms the decisions in them, with Jamie beside it.
   removes the newer card of a pair judged the same (Restore puts it back),
   only when a model wrote it and nothing links to it but its parent; a
   person's card is never touched, and brainstorms are not tidied. Link
-  puts a job on the features it built part of (`Feature.jobs`); nothing is
-  created from a job. A call's pass is kept beside its summary
+  links a job or a chat to the cards it is for, with strut's own links
+  (`about/link`, kept on the job or the chat, never on the card), and
+  never links again one a person unlinked; nothing is created from a job. A call's pass is kept beside its summary
   (`upkeep.json`) and the Calls page says how many cards it merged and
   jobs it linked. `write` also says, in its output's `similar` and a line
   of its text, which new card is close to one already there: that is what
@@ -117,7 +127,7 @@ there is nothing to right-click.
 | --- | --- | --- |
 | Initiative | the goal; status, blocked | HAS_BRIEF, HAS_STORY, HAS_MILESTONE |
 | Milestone | a stage, by `sequence` | HAS_FEATURE |
-| Feature | a piece of the solution; `jobs` started on it | SATISFIES Requirement, HAS_ARCHITECTURE |
+| Feature | a piece of the solution | SATISFIES Requirement, HAS_ARCHITECTURE |
 | Brief | why the initiative exists | |
 | UserStory | a story, as text | HAS_REQUIREMENT |
 | Requirement | proposed, accepted or dropped | |

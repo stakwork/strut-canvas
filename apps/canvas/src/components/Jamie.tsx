@@ -82,12 +82,10 @@ const promptOf = (r: RunSummary | undefined) => {
 
 /** The viewer's conversations on the canvas: the list, the open one's turns, the ones just sent, and a turn sent with what is picked.
  *  The canvas opens on a new conversation, as the Jamie app does; an earlier one opens from the list and goes on in its own thread. */
-function useJamie(about: string, open: boolean, onSent?: (info: { session: string; prompt: string }) => void) {
+function useJamie(about: string, open: boolean) {
   const host = useHost();
   const client = useStrutClient();
   const [thread, setThread] = useState<string>(newSession);
-  const onSentRef = useRef(onSent);
-  onSentRef.current = onSent;
   // The list: the turns where they live (this app's orchestrator runs, the viewer's own), grouped by session on the server.
   const threads = useQuery({
     queryKey: ["ic", "jamie-threads"],
@@ -164,7 +162,6 @@ function useJamie(about: string, open: boolean, onSent?: (info: { session: strin
           ...(attachments ? { attachments } : {}),
         });
         setSent((all) => all.map((s) => (s.key === key ? { ...s, runId: l.runId } : s)));
-        onSentRef.current?.({ session, prompt });
         return true;
       } catch (err) {
         const msg = errorText(err);
@@ -262,8 +259,6 @@ interface DockProps {
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
   status?: string | null;
-  /** Called right after a message is sent from the docked Jamie bar/panel so the canvas can auto-link the chat. */
-  onSent?: (info: { session: string; prompt: string }) => void;
 }
 
 export function JamieDock(props: DockProps) {
@@ -284,8 +279,8 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, onSent }: DockProps) {
-  const jamie = useJamie(about, open, onSent);
+function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status }: DockProps) {
+  const jamie = useJamie(about, open);
   const client = useStrutClient();
   const asked = useRef(0);
   useEffect(() => {

@@ -4,7 +4,8 @@
 // when the page's one graph change feed (./feed.ts) says one of those types
 // was written. Writes: one `ops` run per change, as the viewer — the
 // workflow checks the status values, stamps who wrote it and soft-deletes
-// with undo — drawn the moment it is made (./optimistic.ts).
+// with undo — drawn the moment it is made (./optimistic.ts); a chat or a job
+// linked to a card is strut's link, made with the `link` step as the viewer.
 import { useEffect, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useGraphChanges, useStrutClient, type StrutClient } from "@strut/kit";
@@ -175,12 +176,15 @@ export function useWhy(plan: Plan | undefined, feed: number, roles: WhyRoles = W
   });
 }
 
-/** A job working on a card, as `work` says: the jobs the card records, and any whose title carries its ref. */
+/** A job working on a card, as `work` says: the jobs linked to the card, and any whose title carries its ref. */
 export interface CardJob {
   job: string;
   title: string;
   state: "running" | "done" | "failed";
   via?: "card" | "title";
+  /** Who linked it (a person, or a workflow's run such as Implement or the upkeep pass), and why: when read. */
+  linked?: "person" | "auto";
+  why?: string;
   error?: string;
   by?: string;
 }
@@ -426,8 +430,6 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "set_status":
     case "confirm_status":
     case "dismiss_status":
-    case "link_work":
-    case "unlink_work":
     case "add_dep":
     case "remove_dep":
       return PLAN_READS;
@@ -492,26 +494,24 @@ export function useOps() {
   return act;
 }
 
-/** Silently auto-link a canvas-started Jamie chat to a focused card in the background (no toast). */
-export function useLinkChatSilent() {
+/** A person links a chat or a job to a card, or unlinks it: strut keeps the link on the chat or the job (the
+ *  package's `link` step, over `about/link` and `about/unlink`), as the viewer, so an unlink stays and no automatic
+ *  pass links it again. Resolves to whether it happened; a refusal is a toast. */
+export function useLinkWork() {
   const client = useStrutClient();
   const qc = useQueryClient();
-  const doneRef = useRef<Set<string>>(new Set());
-  return (refId: string, session: string, title?: string) => {
-    const key = `${refId}:${session}`;
-    if (doneRef.current.has(key)) return;
-    doneRef.current.add(key);
-    void runToEnd(client, "stadeum/canvas/ops", {
-      op: "link_work",
-      ref_id: refId,
-      kind: "chat",
-      value: session,
-      ...(title ? { text: title.slice(0, 80) } : {}),
-    })
-      .then(() => void readAgain(qc, PLAN_READS))
-      .catch(() => {
-        doneRef.current.delete(key);
-      });
+  return async (op: "link" | "unlink", card: string, kind: "chat" | "job", id: string, label: string): Promise<boolean> => {
+    const t = `${op}:${card}:${kind}:${id}`;
+    toast.loading(label, { id: t });
+    try {
+      await client.run("stadeum/canvas/link", { card, kind, id, ...(op === "unlink" ? { unlink: true } : {}) });
+      toast.dismiss(t);
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "ic" && (q.queryKey[1] === "work" || q.queryKey[1] === "card-work") });
+      return true;
+    } catch (err) {
+      toast.error(reason(err), { id: t, duration: 10_000 });
+      return false;
+    }
   };
 }
 

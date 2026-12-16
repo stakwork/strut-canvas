@@ -2,12 +2,12 @@ description: >-
   A person's act on the canvas, with no model: the Infinite Canvas app runs one per change, as the viewer.
   See the `op` step for each act.
 input:
-  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | link_work | unlink_work | add_dep | remove_dep | edit | remove | restore | add | add_question | add_option | choose | unchoose" }
+  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | add_dep | remove_dep | edit | remove | restore | add | add_question | add_option | choose | unchoose" }
   ref_id: { type: string, required: false }
   target: { type: string, required: false, description: "add_dep/remove_dep: the prerequisite feature's ref_id" }
   field: { type: string, required: false }
-  value: { type: string, required: false, description: "edit: the new value. set_status: planned, active, done, dropped or blocked. link_work/unlink_work: session or job id" }
-  kind: { type: string, required: false, description: "add: initiative | brief | story | requirement | milestone | feature | architecture. link_work/unlink_work: chat | job" }
+  value: { type: string, required: false, description: "edit: the new value. set_status: planned, active, done, dropped or blocked" }
+  kind: { type: string, required: false, description: "add: initiative | brief | story | requirement | milestone | feature | architecture" }
   parent: { type: string, required: false, description: "add, add_option, add_question (a follow-up or sub-question): the parent card's ref_id" }
   about: { type: string, required: false, description: "add_question (a new brainstorm): the card it is about" }
   text: { type: string, required: false }
