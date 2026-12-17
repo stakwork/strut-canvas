@@ -40,3 +40,4 @@ title_key: text
 edges:
   - [PARENT_OF, Question]
   - [HAS_EFFECT, Effect]
+  - [PRODUCED, Feature]

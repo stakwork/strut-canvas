@@ -56,5 +56,7 @@ grants:
     - dictation/add
     - dictation/undo
     - dictation/remove
+    # Resolve opaque actor ids to human display names on cards (useNames).
+    - people/names
   sqlite: false
   automations: []

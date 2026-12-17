@@ -1,0 +1,33 @@
+claim: A person starts a brainstorm inline on an initiative, adds and chooses an option in the full-canvas spatial view, merges the feature to the map with lineage, records an outcome review, and returns to the unified map
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { text: ["New initiative", "+ Milestone"], no_errors: true }
+  - tap: "+ Milestone"
+  - expect: { text: ["New milestone"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-detail-more']" }
+  - tap: "Start brainstorm"
+  - expect: { selector: ["[data-testid='ic-start-brainstorm-composer']"], text: ["Start brainstorm"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-start-brainstorm-input']", value: "How should admins sign in" }
+  - tap: { selector: "[data-testid='ic-start-brainstorm-submit']" }
+  - expect: { selector: ["[data-testid='ic-brainstorm-spatial']", "[data-testid='ic-jamie']"], text: ["How should admins sign in?", "Back to map"], no_text: ["Add first option", "Draft with Jamie"], no_errors: true }
+  - tap: { selector: "[aria-label='Close the chat']" }
+  - tap: "+ Option"
+  - expect: { selector: ["[data-testid='ic-bs-inline-option']"], text: ["New option", "Cancel", "Add option"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-bs-inline-option-title']", value: "WebAuthn passkey" }
+  - fill: { selector: "[data-testid='ic-bs-inline-option-feature']", value: "Prompt for passkey on admin actions" }
+  - tap: { selector: "[data-testid='ic-bs-inline-option-save']" }
+  - expect: { text: ["WebAuthn passkey", "Choose"], no_errors: true }
+  - tap: "Choose"
+  - expect: { text: ["Chosen", "Add 1 feature to M1"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-bs-merge-submit']" }
+  - expect: { selector: ["[data-testid='ic-bs-on-map']", "[data-testid='ic-bs-outcome-card']"], text: ["Prompt for passkey on admin actions", "Outcome review"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-bs-outcome-worked_well']" }
+  - expect: { text: ["Worked well"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-bs-back-to-map']" }
+  - expect: { selector: ["[data-testid='ic-brainstorms-filter']"], text: ["Decided · 1 on map · Worked well", "Prompt for passkey on admin actions"], no_errors: true }
+  - expect: { debug: { "board.mode": "map", "board.brainstormPills": 1, "board.lineageArcs": 1 }, no_errors: true }

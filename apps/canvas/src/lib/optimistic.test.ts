@@ -70,6 +70,27 @@ test("optimistic feature sequence, add_dep (with cycle guard), and remove_dep up
   assert.equal(withoutDep.blocks["f1"], undefined);
 });
 
+test("optimistic move_feature reparents a feature to another milestone", () => {
+  const multi = buildPlan(
+    {
+      goal: [node("g", { name: "Ship", status: "active" })],
+      group: [node("m1", { name: "M1", sequence: 1, status: "active" }), node("m2", { name: "M2", sequence: 2, status: "planned" })],
+      work: [node("f1", { name: "First", status: "planned" })],
+    },
+    [
+      { source: "g", target: "m1", edge_type: "HAS_MILESTONE" },
+      { source: "g", target: "m2", edge_type: "HAS_MILESTONE" },
+      { source: "m1", target: "f1", edge_type: "HAS_FEATURE" },
+    ],
+  );
+  const moved = patchPlan(multi, { op: "move_feature", ref_id: "f1", target: "m2" })!;
+  assert.equal(moved.parent["f1"], "m2");
+  assert.deepEqual(moved.kids["m1"], []);
+  assert.deepEqual(moved.kids["m2"], ["f1"]);
+  // Moving to the same milestone is a no-op
+  assert.equal(patchPlan(moved, { op: "move_feature", ref_id: "f1", target: "m2" }), null);
+});
+
 const why = buildWhy(
   { briefs: [node("b", { text: "Why" })], stories: [node("s", { text: "A story" })], requirements: [node("r1", { text: "One" }), node("r2", { text: "Two", status: "accepted" })] },
   [

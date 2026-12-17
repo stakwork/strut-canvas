@@ -7,9 +7,11 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { toast } from "sonner";
 import type { Card } from "../lib/plan";
-import { runToEnd, useLinkable, type CardJob, type CardLink, type CardWork } from "../lib/read";
+import { runToEnd, useLinkable, type CardArtifact, type CardJob, type CardLink, type CardWork } from "../lib/read";
+import { artifactKindLabel, artifactReactKey, curateArtifacts } from "../lib/artifacts";
 import type { Architecture } from "../lib/why";
 import type { Act } from "./Details";
+import { ArtifactIcon } from "./ArtifactPreviewModal";
 import { newSession } from "./Jamie";
 import { showBuildSummary } from "../lib/details";
 
@@ -65,26 +67,31 @@ export function BuildPanel({
   work,
   jobs,
   links,
+  artifacts,
   architecture,
   loading,
   act,
   onOpenChat,
+  onPreviewArtifact,
   hideArchitecture,
 }: {
   card: Card;
   work?: CardWork;
   jobs: CardJob[];
   links: CardLink[];
+  artifacts?: CardArtifact[];
   architecture?: Architecture;
   loading?: boolean;
   act?: Act;
   onOpenChat?: (session: string) => void;
+  onPreviewArtifact?: (artifact: CardArtifact) => void;
   hideArchitecture?: boolean;
 }) {
   const host = useHost();
   const client = useStrutClient();
   const [starting, setStarting] = useState(false);
   const [showArch, setShowArch] = useState(false);
+  const [showInternal, setShowInternal] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -95,6 +102,7 @@ export function BuildPanel({
 
   useEffect(() => {
     setPickerOpen(false);
+    setShowInternal(false);
     setQuery("");
     setDebouncedQuery("");
     setFilter("all");
@@ -210,12 +218,20 @@ export function BuildPanel({
       (parsedPaste.kind !== "chat" && pickerJobs.some((j) => j.job === parsedPaste.id))
     );
 
+  const rawArtifacts = useMemo(() => {
+    const list = artifacts && artifacts.length > 0 ? artifacts : work?.artifacts ?? [];
+    // Pull requests have their own dedicated section right above Deliverables when present on `work.prs`.
+    return list.filter((a) => !(a.kind === "pull_request" && (work?.prs.length ?? 0) > 0));
+  }, [artifacts, work?.artifacts, work?.prs.length]);
+  const curated = useMemo(() => curateArtifacts(rawArtifacts), [rawArtifacts]);
+
   const hasAnyWork =
     showBuildSummary(work) ||
     chats.length > 0 ||
     jobs.length > 0 ||
     (work?.prs.length ?? 0) > 0 ||
-    (work?.artifacts.length ?? 0) > 0 ||
+    curated.items.length > 0 ||
+    curated.internal.length > 0 ||
     other.length > 0;
 
   return (
@@ -358,20 +374,73 @@ export function BuildPanel({
           </ul>
         </>
       )}
-      {work && work.artifacts.length > 0 && (
-        <>
-          <span className="sb-meta">What the jobs made · {work.artifacts.length}</span>
-          <ul className="sb-kids">
-            {work.artifacts.map((a) => (
-              <li key={`${a.job}/${a.id}`}>
-                <i className="sb-dot" />
-                <button type="button" className="sb-link" onClick={() => open(a.url)}>
-                  {a.title}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
+      {(curated.items.length > 0 || curated.internal.length > 0) && (
+        <div className="sb-deliverables" data-testid="ic-work-artifacts">
+          <span className="sb-meta">
+            Deliverables{curated.items.length > 0 ? ` · ${curated.items.length}` : ""}
+          </span>
+          {curated.items.length > 0 && (
+            <ul className="sb-kids sb-work-list">
+              {curated.items.map((a) => (
+                <li key={artifactReactKey(a)} data-testid="ic-work-artifact-item">
+                  <span className="sb-art-ico">
+                    <ArtifactIcon artifact={a} />
+                  </span>
+                  <span className="sb-work-item">
+                    <span className="sb-work-main">
+                      <button
+                        type="button"
+                        className="sb-link"
+                        title={a.summary ?? a.title}
+                        onClick={() => (onPreviewArtifact ? onPreviewArtifact(a) : open(a.url))}
+                      >
+                        {a.title}
+                      </button>
+                      <small className="sb-quiet"> · {artifactKindLabel(a)}</small>
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {curated.internal.length > 0 && (
+            <div className="sb-internal-wrap">
+              <button
+                type="button"
+                className="sb-ext-btn"
+                data-testid="ic-toggle-internal-artifacts"
+                onClick={() => setShowInternal((v) => !v)}
+              >
+                {showInternal
+                  ? "Hide internal items"
+                  : `Show ${curated.internal.length} internal ${curated.internal.length === 1 ? "item" : "items"}`}
+              </button>
+              {showInternal && (
+                <ul className="sb-kids sb-work-list sb-internal-list">
+                  {curated.internal.map((a) => (
+                    <li key={artifactReactKey(a)}>
+                      <span className="sb-art-ico">
+                        <ArtifactIcon artifact={a} />
+                      </span>
+                      <span className="sb-work-item">
+                        <span className="sb-work-main">
+                          <button
+                            type="button"
+                            className="sb-link"
+                            onClick={() => (onPreviewArtifact ? onPreviewArtifact(a) : open(a.url))}
+                          >
+                            {a.title}
+                          </button>
+                          <small className="sb-quiet"> · {a.label || artifactKindLabel(a)}</small>
+                        </span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       )}
       {other.length > 0 && (
         <>

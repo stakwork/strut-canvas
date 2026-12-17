@@ -15,24 +15,30 @@
 //
 // Reads are the generic graph steps (lib/read.ts); every write is one
 // `ops` run as the viewer; Jamie is strut/jamie's own Thread.
-import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useAppState, useHost, useToolInput } from "@strut/kit";
+import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useAppState, useHost, useNames, useToolInput } from "@strut/kit";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardJob, type SuggestedStatus } from "./lib/read";
-import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
+import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
+import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
+import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { asksIn, jobsByCard, openByGoal } from "./lib/brainstorm";
+import { asksIn, brainstormStartJamieTurn, brainstormSummary, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, startBrainstormRequest, type AnchorHint, type Brainstorms } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
-import { authorOf, directoryOf } from "./lib/author";
-import { AuthorDirectory, Byline } from "./components/Byline";
-import { ADD_MILESTONE_SPOT, boundsOf, BRAINSTORM_SPOT, CARD_W, GROUP_W, goalMap, homeMap, MINI_COL_GAP, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot } from "./lib/map";
+import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
+import { AuthorDirectory } from "./components/Byline";
+import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot } from "./lib/map";
 import { canReverseDep, computeSequenceDrop, previewCurve, validateDepLink, type DepDropCheck, type DepPort, type SeqDropResult, type SeqDropTarget } from "./lib/drag";
 import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
-import { ThinkTree } from "./components/ThinkTree";
-import { asksAbove, subtreeBox, thinkTree, type Show } from "./lib/thinktree";
+import { BrainstormView } from "./components/BrainstormView";
+import { StartBrainstormComposer } from "./components/StartBrainstormComposer";
+import { asksAbove, brainstormSpatialLayout } from "./lib/thinktree";
 import { Palette } from "./components/Palette";
 import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
@@ -45,11 +51,27 @@ import type { Topic } from "./lib/topics";
 import { CallLinksContext, ChannelTap, FromCall, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
 import { CallsPage } from "./components/Calls";
 import { clampPipOffset, isDragGesture, PIP_STATE_KEY, validPipOffset, type PipOffset } from "./lib/pip";
+import { canvasZoomShortcut, computeTopBarLayout, type TopBarLayout } from "./lib/topbar";
 
 const STATE_WORD: Record<State, string> = { idle: "Not started", prog: "In progress", done: "Done", block: "Blocked" };
 const ROLE_WORD: Record<Role, string> = { goal: "Initiative", group: "Milestone", work: "Feature" };
 const HOME = "all";
 type Menu = "boards" | "needs" | "live" | null;
+
+const BranchIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="4" cy="4" r="2" />
+    <circle cx="12" cy="4" r="2" />
+    <circle cx="12" cy="12" r="2" />
+    <path d="M6 4h4M4 6v2a4 4 0 0 0 4 4h2" />
+  </svg>
+);
+
+const CheckIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+  </svg>
+);
 
 interface Camera {
   x: number;
@@ -102,9 +124,11 @@ export default function App() {
   const [authors, setAuthors] = useState<Record<string, string>>({});
   return (
     <Fence>
-      <AuthorDirectory.Provider value={authors}>
-        <Shell onAuthors={setAuthors} />
-      </AuthorDirectory.Provider>
+      <TooltipProvider delayDuration={200}>
+        <AuthorDirectory.Provider value={authors}>
+          <Shell onAuthors={setAuthors} />
+        </AuthorDirectory.Provider>
+      </TooltipProvider>
       <Toaster position="bottom-right" closeButton />
     </Fence>
   );
@@ -391,6 +415,22 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
   };
 
   const { cvRef, pipDrag } = usePipDrag();
+  const cvSwitchRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const sw = cvSwitchRef.current;
+    const cv = cvRef.current;
+    if (!sw || !cv) return;
+    const sync = () => {
+      const w = Math.ceil(sw.offsetWidth);
+      if (w > 0) cv.style.setProperty("--cv-sw", `${w}px`);
+    };
+    sync();
+    document.fonts?.ready?.then(sync);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(sw);
+    return () => ro.disconnect();
+  }, [cvRef, call, feed.done, feed.live, feed.from]);
   const pipPulseKey = useRef(0);
   if (!pipDrag.dragging) pipPulseKey.current = pulse?.n ?? 0;
 
@@ -423,7 +463,7 @@ function Shell({ onAuthors }: { onAuthors: (dir: Record<string, string>) => void
             </span>
           </button>
         )}
-        <div className="cv-switch" role="group" aria-label="Which view">
+        <div ref={cvSwitchRef} className="cv-switch" role="group" aria-label="Which view">
           <button type="button" className="sb-btn" aria-pressed={!callsOpen && shownView === "plan"} onClick={() => toggle("plan")}>
             Planning
           </button>
@@ -481,20 +521,23 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const base = data?.plan;
   const b = useBrainstorms(base, revs.brainstorm).data;
   const why = useWhy(base, revs.why).data;
-  const authorDir = useMemo(
-    () =>
-      directoryOf([
-        ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
-        ...Object.values(b?.asks ?? {}).map((a) => a.author),
-        ...Object.values(b?.choices ?? {}).map((o) => o.author),
-        ...Object.values(why?.stories ?? {}).map((s) => s.author),
-        ...Object.values(why?.requirements ?? {}).map((r) => r.author),
-      ]),
+  const allAuthors = useMemo(
+    () => [
+      ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
+      ...Object.values(b?.asks ?? {}).map((a) => a.author),
+      ...Object.values(b?.choices ?? {}).map((o) => o.author),
+      ...Object.values(why?.stories ?? {}).map((s) => s.author),
+      ...Object.values(why?.requirements ?? {}).map((r) => r.author),
+    ],
     [plan, b, why],
   );
+  const actorIds = useMemo(() => actorIdsOf(allAuthors), [allAuthors]);
+  const resolvedNames = useNames(actorIds);
+  const authorDir = useMemo(() => directoryOf(allAuthors, resolvedNames.data), [allAuthors, resolvedNames.data]);
   const authorKey = JSON.stringify(authorDir);
   useEffect(() => onAuthors(authorDir), [authorKey]);
   const live = useLiveJobs().data ?? [];
+  const qc = useQueryClient();
   const act = useOps();
   const linkChatSilent = useLinkChatSilent();
   const [dismissedLive, setDismissedLive] = useState<Set<string>>(() => new Set());
@@ -533,22 +576,52 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
 
   const goal = plan && where !== HOME && plan.cards[where]?.role === "goal" ? where : null;
   const work = useWork(base, goal, revs.plan).data;
+  const curatedArtifactsByCard = useMemo(() => {
+    const out: Record<string, CardArtifact[]> = {};
+    if (!work?.artifacts_by_ref) return out;
+    for (const [ref, raw] of Object.entries(work.artifacts_by_ref)) {
+      const { items } = curateArtifacts(raw);
+      if (items.length) out[ref] = items;
+    }
+    return out;
+  }, [work?.artifacts_by_ref]);
   const opening = useMemo(() => (plan ? openingGoals(plan) : []), [plan]);
   const all = useMemo(() => (plan ? mapGoals(plan) : []), [plan]);
   const shown = useMemo(() => (plan ? (everything ? all : opening) : []), [plan, everything, opening, all]);
   const shelf = useMemo(() => (plan && b && goal ? asksIn(plan, b, goal) : []), [plan, b, goal]);
-  const mapped: MapLayout | null = useMemo(() => (plan ? (goal ? goalMap(plan, goal, shelf) : homeMap(plan, shown, !everything)) : null), [plan, goal, shown, shelf, everything]);
-  // Map is the canvas's own drawing of the plan; Brainstorm is the initiative's questions as a tree.
-  // The canvas always opens on the Map. (Free, a viewer's own arrangement, is gone: its saved
-  // positions stay in app state under "free", unread.)
-  const [mode, setMode] = useState<"map" | "think">("map");
-  // Brainstorm: the initiative's questions as a tree on the canvas, grouped under what they are about.
-  const think = mode === "think" && !!goal;
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [folded, setFolded] = useState<Set<string>>(() => new Set());
-  const [showAsks, setShowAsks] = useState<Show>("all");
-  const [sizes, setSizes] = useState<Record<string, number>>({});
-  const tree = useMemo(() => (think && plan && b && goal ? thinkTree(plan, b, goal, { folded, expanded, show: showAsks, sizes }) : null), [think, plan, b, goal, folded, expanded, showAsks, sizes]);
+  const mapped: MapLayout | null = useMemo(
+    () => (plan ? (goal ? goalMap(plan, goal, b ?? null, curatedArtifactsByCard) : homeMap(plan, shown, !everything)) : null),
+    [plan, goal, shown, b, everything, curatedArtifactsByCard],
+  );
+  // Unified Map view + full-canvas spatial drill-down for a single brainstorm.
+  const [activeBrainstorm, setActiveBrainstorm] = useState<string | null>(null);
+  const [brainstormFilter, setBrainstormFilter] = useState(false);
+  const [hoveredBs, setHoveredBs] = useState<string | null>(null);
+  const [openOverflow, setOpenOverflow] = useState<string | null>(null);
+  const [openArtOverflow, setOpenArtOverflow] = useState<string | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<CardArtifact | null>(null);
+  useEffect(() => {
+    setOpenArtOverflow(null);
+  }, [where, picked]);
+  const [bsPreviewByAsk, setBsPreviewByAsk] = useState<Record<string, string>>({});
+  const [bsAddingOptionFor, setBsAddingOptionFor] = useState<string | null>(null);
+  const [bsAddingFollowFor, setBsAddingFollowFor] = useState<string | null>(null);
+  const [bsSizes, setBsSizes] = useState<Record<string, number>>({});
+  const savedMapCamRef = useRef<{ goal: string; cam: Camera } | null>(null);
+  const restoringMapCamRef = useRef<Camera | null>(null);
+  const inBrainstorm = !!(activeBrainstorm && goal && b?.asks[activeBrainstorm]);
+  const spatial = useMemo(
+    () =>
+      inBrainstorm && plan && b && activeBrainstorm
+        ? brainstormSpatialLayout(plan, b, activeBrainstorm, {
+            previewByAsk: bsPreviewByAsk,
+            sizes: bsSizes,
+            addingOptionFor: bsAddingOptionFor,
+            addingFollowFor: bsAddingFollowFor,
+          })
+        : null,
+    [inBrainstorm, plan, b, activeBrainstorm, bsPreviewByAsk, bsSizes, bsAddingOptionFor, bsAddingFollowFor],
+  );
   const boardKey = goal ?? HOME;
   const layout: MapLayout | null = mapped;
   const openAsks = useMemo(() => (plan && b ? openByGoal(plan, b) : {}), [plan, b]);
@@ -578,6 +651,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
 
   const desk = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
+  const topbarRef = useRef<HTMLDivElement>(null);
+  const switchSpacerRef = useRef<HTMLDivElement>(null);
+  const leftBarRef = useRef<HTMLDivElement>(null);
+  const rightBarRef = useRef<HTMLDivElement>(null);
+  const [topBarLayout, setTopBarLayout] = useState<TopBarLayout>({ stacked: false, wrapped: false, rightStacked: false });
   const cam = useRef<Camera>({ x: 0, y: 0, z: 1 });
   // Threads: a dotted line from what is picked on the Why sheet to each lit card on the map. Drawn from
   // where the elements are on screen, so it is redrawn whenever the camera moves, without a render.
@@ -635,34 +713,45 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // A panel docked on the left (the Why sheet, or Jamie) covers that much of the desk; a picked card's details,
   // docked on the right, this much. The camera keeps what it frames clear of both.
   const inset = sheet || chat ? 444 : 0;
-  const right = plan && picked && plan.cards[picked] ? 344 : 0;
+  const right = !inBrainstorm && plan && picked && plan.cards[picked] ? 344 : 0;
 
   const fit = useCallback(
     (fly = false) => {
       const d = desk.current;
-      const box = think ? tree?.box : layout && boundsOf(layout);
+      const box = inBrainstorm ? spatial?.box : layout && boundsOf(layout);
       if (!d || !box) return;
       const r = sizeOf(d);
       if (!r.width) return;
       const w = box.x1 - box.x0 + 80;
       const h = box.y1 - box.y0 + 190;
-      // A goal's road can be long: open readable at its start, not shrunk to a line.
       const room = Math.max(240, r.width - inset - right);
-      const z = Math.max(think ? 0.62 : goal ? 0.55 : 0.16, Math.min(1, room / w, r.height / h));
-      cam.current = { z, x: inset + (w * z > room ? 16 : (room - w * z) / 2) - (box.x0 - 40) * z, y: (h * z > r.height ? (think ? 116 : 70) : (r.height - h * z) / 2 + 20) - (box.y0 - 40) * z };
+      const topB = topbarRef.current ? topbarRef.current.offsetTop + topbarRef.current.offsetHeight : 52;
+      const extraTop = Math.max(0, topB - 52);
+      const z = Math.max(inBrainstorm ? 0.52 : goal ? 0.55 : 0.16, Math.min(1, room / w, r.height / h));
+      cam.current = {
+        z,
+        x: inset + (w * z > room ? 24 : (room - w * z) / 2) - (box.x0 - 40) * z,
+        y: (h * z > r.height ? (inBrainstorm ? 92 : 70) + extraTop : (r.height - h * z) / 2 + 20 + extraTop / 2) - (box.y0 - 40) * z,
+      };
       apply(fly);
     },
-    [layout, goal, apply, inset, right, think, tree],
+    [layout, goal, apply, inset, right, inBrainstorm, spatial],
   );
-  // A new board, or more of it shown: frame it. New cards landing offscreen (e.g. from Jamie while Autopilot is off) do not move the camera.
+  // A new board, or drilling into/out of a brainstorm: frame it (or restore exact prior map camera on back).
   const framed = useRef("");
   const hasPlan = !!(plan && Object.keys(plan.cards).length);
   useLayoutEffect(() => {
-    const key = `${goal ?? HOME}/${everything}/${hasPlan}/${inset}/${think}/${think && !!tree}`;
+    const key = `${goal ?? HOME}/${everything}/${hasPlan}/${inset}/${inBrainstorm ? activeBrainstorm : "map"}`;
     if (framed.current === key) return;
     framed.current = key;
+    if (!inBrainstorm && restoringMapCamRef.current) {
+      cam.current = restoringMapCamRef.current;
+      restoringMapCamRef.current = null;
+      apply(false);
+      return;
+    }
     fit();
-  }, [fit, goal, everything, hasPlan, inset, think, tree]);
+  }, [fit, apply, goal, everything, hasPlan, inset, inBrainstorm, activeBrainstorm]);
 
   /** Bring a box of the world into view, moving the camera as little as it can; it never zooms out below 0.5. */
   const reveal = useCallback(
@@ -670,15 +759,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       const r = desk.current ? sizeOf(desk.current) : null;
       if (!r) return;
       const c = cam.current;
-      // Zoom out only as far as the box's width needs (never below 0.5), about the window's middle.
       const z = Math.max(0.5, Math.min(c.z, (r.width - inset - right - 60) / (box.x1 - box.x0 + 40)));
       let x = c.x * (z / c.z) + (r.width / 2) * (1 - z / c.z);
       let y = c.y * (z / c.z) + (r.height / 2) * (1 - z / c.z);
       const left = inset + 24;
       const edge = r.width - right - 24;
-      const top = 110;
-      const bottom = r.height - 110;
-      // Right edge into view, then the left edge wins; the same for the bottom, then the top.
+      const topB = topbarRef.current ? topbarRef.current.offsetTop + topbarRef.current.offsetHeight : 52;
+      const top = topB + 58;
+      const bottom = r.height - 136;
       if (box.x1 * z + x > edge) x -= box.x1 * z + x - edge;
       if (box.x0 * z + x < left) x += left - (box.x0 * z + x);
       if (box.y1 * z + y > bottom) y -= box.y1 * z + y - bottom;
@@ -688,51 +776,73 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     },
     [apply, inset, right],
   );
-  /** A question to bring into view once the tree has drawn it opened. */
-  const revealAsk = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const id = revealAsk.current;
-    if (!id || !tree?.nodes[id]) return;
-    revealAsk.current = null;
-    const box = subtreeBox(tree, id);
-    if (box) reveal(box);
-  }, [tree, reveal]);
-  /** Open a question on the brainstorm tree: its initiative's tree, the questions above it opened, it opened and in view. */
-  const showAsk = (id: string) => {
-    if (!b?.asks[id]) return;
-    const chain = asksAbove(b, id);
-    setMode("think");
-    setShowAsks((s) => (s === "all" || (s === "open") === b.asks[chain[0] ?? id]!.open ? s : "all"));
-    setExpanded((e) => new Set([...e, ...chain, id]));
-    const top = chain[0] ?? id;
-    const about = b.asks[top]!.about;
-    if (about) setFolded((f) => {
-      if (!f.size) return f;
-      const n = new Set(f);
-      let at: string | undefined = about;
-      while (at) {
-        n.delete(at);
-        at = plan?.parent[at];
+
+  /** Drill into the full-canvas spatial view for ONE brainstorm (saving exact prior map camera). */
+  const openBrainstorm = useCallback(
+    (id: string) => {
+      const rootId = b ? rootOfAsk(b, id) : id;
+      const ask = b?.asks[rootId];
+      const aboutCard = ask?.about ?? null;
+      const targetGoal = aboutCard && plan ? (plan.cards[aboutCard]?.role === "goal" ? aboutCard : goalOf(plan, aboutCard)) : goal;
+      if (!inBrainstorm && goal && (!targetGoal || targetGoal === goal)) {
+        savedMapCamRef.current = { goal, cam: { ...cam.current } };
+      } else if (targetGoal && targetGoal !== goal) {
+        savedMapCamRef.current = null;
+        setWhere(targetGoal);
       }
-      return n;
-    });
-    setPicked(id);
-    setMenu(null);
-    revealAsk.current = id;
-  };
-  const toggleAsk = (id: string) => {
-    takeControl();
-    setPicked(id);
-    setExpanded((e) => {
-      const n = new Set(e);
-      if (n.has(id)) n.delete(id);
-      else {
-        n.add(id);
-        revealAsk.current = id;
+      setMenu(null);
+      setCtx(null);
+      setHoveredBs(null);
+      setHovered(null);
+      setOpenOverflow(null);
+      setSheet(false);
+      setBsSizes({});
+      setBsAddingOptionFor(null);
+      setBsAddingFollowFor(null);
+      setPicked(id);
+      setActiveBrainstorm(rootId);
+    },
+    [b, plan, goal, inBrainstorm],
+  );
+
+  /** Return smoothly from a brainstorm drill-down to the exact prior map position & zoom (or focus a specific card). */
+  const backToMap = useCallback(
+    (focusCardId?: string) => {
+      takeControl();
+      setBsAddingOptionFor(null);
+      setBsAddingFollowFor(null);
+      setMenu(null);
+      setCtx(null);
+      if (focusCardId && plan?.cards[focusCardId]) {
+        restoringMapCamRef.current = null;
+        setActiveBrainstorm(null);
+        setPicked(focusCardId);
+        pending.current = focusCardId;
+        return;
       }
-      return n;
-    });
-  };
+      if (savedMapCamRef.current && savedMapCamRef.current.goal === goal) {
+        restoringMapCamRef.current = { ...savedMapCamRef.current.cam };
+      } else {
+        restoringMapCamRef.current = null;
+      }
+      setActiveBrainstorm(null);
+      setPicked(null);
+    },
+    [takeControl, plan, goal],
+  );
+
+  // Bring a newly opened inline "+ Option" or "+ Follow-up" card into view if it sits below or past the viewport.
+  useEffect(() => {
+    if (!inBrainstorm || !spatial) return;
+    const targetId = bsAddingOptionFor
+      ? `__add_opt_${bsAddingOptionFor}`
+      : bsAddingFollowFor
+        ? `__add_follow_${bsAddingFollowFor}`
+        : null;
+    if (!targetId) return;
+    const n = spatial.nodes[targetId];
+    if (n) reveal({ x0: n.x, y0: n.y, x1: n.x + n.w, y1: n.y + n.h }, true);
+  }, [bsAddingOptionFor, bsAddingFollowFor]);
 
   /** Bring a card to the middle of the window: of what the panels leave clear, with its details open beside it. */
   const flyTo = useCallback(
@@ -758,14 +868,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   // A card picked where its own details would cover it is brought out from under them.
   useLayoutEffect(() => {
-    if (!picked || !right || think) return;
+    if (!picked || !right || inBrainstorm) return;
     const box = spotBox(picked);
     const r = desk.current ? sizeOf(desk.current) : null;
     if (!box || !r) return;
     const c = cam.current;
     if (box.x1 * c.z + c.x <= r.width - right - 12 && box.x0 * c.z + c.x >= inset + 12) return;
     reveal(box);
-  }, [picked, right]);
+  }, [picked, right, inBrainstorm]);
 
   const zoomAt = useCallback(
     (factor: number, cx: number, cy: number) => {
@@ -786,7 +896,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
       e.preventDefault();
       takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
@@ -795,10 +905,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     return () => d.removeEventListener("wheel", onWheel);
   }, [zoomAt, takeControl]);
 
+  // Double-clicking bare canvas background refits the current view cleanly.
+  const onDeskDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ic-palette")) return;
+    takeControl();
+    fit(true);
+  };
+
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
     const d = e.currentTarget;
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
@@ -815,8 +933,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       window.removeEventListener("pointercancel", up);
       d.classList.remove("sb-drag");
       if (!g.moved) {
-        setPicked(null);
+        if (!inBrainstorm) setPicked(null);
         setMenu(null);
+        setOpenOverflow(null);
       }
     };
     window.addEventListener("pointermove", move);
@@ -827,8 +946,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
 
 
   // The right-click menu: what a person can do by hand to the card under the pointer, or to the desk.
-  const [ctx, setCtx] = useState<{ x: number; y: number; id: string | null } | null>(null);
-  const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; n: number } | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; worldX: number; worldY: number; id: string | null } | null>(null);
+  const [ctxSub, setCtxSub] = useState<"status" | "move" | "add-option" | null>(null);
+  const [ctxOptionDraft, setCtxOptionDraft] = useState("");
+  const [composer, setComposer] = useState<{ x: number; y: number; aboutId: string; anchorHint: AnchorHint | null; submitting: boolean } | null>(null);
+  const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; about?: string; n: number } | null>(null);
+  const pendingBrainstormAboutRef = useRef<string | null>(null);
   useEffect(() => {
     if (!handoff) return;
     setSheet(false);
@@ -837,20 +960,46 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop")) return;
+    if (inBrainstorm) return;
+    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
     e.preventDefault();
     takeControl();
     const r = e.currentTarget.getBoundingClientRect();
     const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
+    const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: id, goalId: goal });
     setMenu(null);
-    if (id) setPicked(id);
-    setCtx({ x: Math.min(e.clientX - r.left, r.width - 250), y: Math.min(e.clientY - r.top, r.height - 220), id });
+    setComposer(null);
+    setOpenOverflow(null);
+    setCtxSub(null);
+    setCtxOptionDraft("");
+    if (!target) {
+      setCtx(null);
+      return;
+    }
+    if (id && (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative")) {
+      setPicked(id);
+    }
+    const worldPt = clientToWorld(e.clientX, e.clientY) ?? { x: 0, y: 0 };
+    setCtx({
+      x: Math.max(12, Math.min(e.clientX - r.left, r.width - 272)),
+      y: Math.max(12, Math.min(e.clientY - r.top, r.height - 320)),
+      worldX: worldPt.x,
+      worldY: worldPt.y,
+      id,
+    });
   };
   useEffect(() => {
     if (!ctx) return;
     const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".sb-ctx") && setCtx(null);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtx(null);
+    };
     window.addEventListener("pointerdown", away, true);
-    return () => window.removeEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", esc);
+    };
   }, [ctx]);
   /** Add a card by hand under `under` (or an initiative, under nothing), and pick it so it can be named. */
   const addCard = async (role: Role, under?: Card) => {
@@ -863,25 +1012,226 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setPicked(id);
     }
   };
-  /** Put a sticky note on a card: the viewer's own open question about it, picked so it can be written. */
-  const addNote = async (about: Card) => {
+  /** Add a new milestone right after `afterMilestone` in sequence. */
+  const addNextMilestone = async (afterMilestone: Card) => {
+    if (!plan) return;
+    const parentId = plan.parent[afterMilestone.id] ?? goal;
+    const parentCard = parentId ? plan.cards[parentId] : undefined;
+    if (!parentCard || parentCard.pencil) return;
     takeControl();
     setCtx(null);
-    const out = await act({ op: "add_question", about: about.id, text: "New note" }, "Adding a sticky note");
+    const out = await act(
+      { ...addRequest(PLAN, "group", "New milestone", parentCard), target: afterMilestone.id },
+      "Adding next milestone",
+    );
     const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
-    if (id) {
-      setPicked(id);
-      if (think) {
-        setExpanded((e) => new Set(e).add(id));
-        revealAsk.current = id;
-      }
-    }
+    if (id) setPicked(id);
   };
+  const changeCardStatus = (card: Card, value: StatusChoiceValue) => {
+    takeControl();
+    setCtx(null);
+    const choice = STATUS_CHOICES.find((s) => s.value === value);
+    const label = choice ? `Setting status to ${choice.label}` : `Setting status to ${value}`;
+    const req = value === "BLOCKED"
+      ? editRequest(PLAN, card, { blocked: true })
+      : editRequest(PLAN, card, { status: value });
+    void act(req, label);
+  };
+  const moveFeatureToMilestone = (feature: Card, milestoneId: string, milestoneTitle: string) => {
+    takeControl();
+    setCtx(null);
+    void act(moveFeatureRequest(feature.id, milestoneId), `Moving "${feature.title}" to "${milestoneTitle}"`);
+  };
+  const submitCtxOption = (questionId: string) => {
+    const text = ctxOptionDraft.trim();
+    if (!text) return;
+    takeControl();
+    setCtx(null);
+    setCtxOptionDraft("");
+    void act({ op: "add_option", parent: questionId, text }, "Adding your option");
+  };
+  /** Open the minimal "Start brainstorm" composer anchored cleanly inside the viewport. */
+  const openStartBrainstorm = (aboutId: string, anchorHint: AnchorHint | null, pt?: { x: number; y: number }) => {
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setOpenOverflow(null);
+    const r = desk.current?.getBoundingClientRect();
+    const vw = r?.width ?? window.innerWidth;
+    const vh = r?.height ?? window.innerHeight;
+    const rawX = pt ? pt.x : Math.round(vw / 2 - 170);
+    const rawY = pt ? pt.y : Math.round(vh / 2 - 110);
+    setComposer({
+      x: Math.max(14, Math.min(rawX, vw - 356)),
+      y: Math.max(66, Math.min(rawY, vh - 220)),
+      aboutId,
+      anchorHint,
+      submitting: false,
+    });
+  };
+
+  /** Persist a new brainstorm root Question, seed it into the local cache, drill straight into its spatial view,
+   *  and immediately open & kick off a Jamie brainstorm chat for that exact new root question. */
+  const submitStartBrainstorm = async (question: string) => {
+    if (!composer || composer.submitting) return;
+    const { aboutId, anchorHint } = composer;
+    setComposer((prev) => (prev ? { ...prev, submitting: true } : null));
+    const out = await act(startBrainstormRequest({ about: aboutId, text: question, anchorHint }), "Starting brainstorm");
+    const newId = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    if (!newId) {
+      setComposer((prev) => (prev ? { ...prev, submitting: false } : null));
+      return;
+    }
+    // Seed the new root Question into the query cache immediately so the spatial view renders with zero delay.
+    qc.setQueriesData<Brainstorms>({ queryKey: ["ic", "brainstorms"] }, (old) => {
+      if (!old || old.asks[newId]) return old;
+      const nextAsk = {
+        id: newId,
+        text: question,
+        open: true,
+        by: "person" as const,
+        author: { name: "You", kind: "person" as const },
+        hand: true,
+        job: null,
+        at: Date.now(),
+        about: aboutId,
+        options: [],
+        subs: [],
+        root: true,
+        follows: false,
+        label: "",
+        outcome: null,
+        outcomeNote: "",
+        outcomeAt: null,
+        anchorHint,
+        produced: [],
+      };
+      return {
+        ...old,
+        asks: { ...old.asks, [newId]: nextAsk },
+        byCard: { ...old.byCard, [aboutId]: [newId, ...(old.byCard[aboutId] ?? [])] },
+      };
+    });
+    const targetGoal = plan ? (plan.cards[aboutId]?.role === "goal" ? aboutId : goalOf(plan, aboutId)) : goal;
+    if (!inBrainstorm && goal && (!targetGoal || targetGoal === goal)) {
+      savedMapCamRef.current = { goal, cam: { ...cam.current } };
+    } else if (targetGoal && targetGoal !== goal) {
+      savedMapCamRef.current = null;
+      setWhere(targetGoal);
+    }
+    const aboutCard = plan?.cards[aboutId]
+      ? { id: aboutId, title: plan.cards[aboutId]!.title, role: plan.cards[aboutId]!.role }
+      : null;
+    const initId = targetGoal ?? goal;
+    const initiative = initId && plan?.cards[initId]
+      ? { id: initId, title: plan.cards[initId]!.title }
+      : null;
+    const turn = brainstormStartJamieTurn({
+      questionId: newId,
+      questionText: question,
+      aboutCard,
+      initiative,
+    });
+    const session = newSession();
+    pendingBrainstormAboutRef.current = aboutId;
+    setComposer(null);
+    setSheet(false);
+    setBsSizes({});
+    setBsAddingOptionFor(null);
+    setBsAddingFollowFor(null);
+    setPicked(newId);
+    setActiveBrainstorm(newId);
+    setChat(true);
+    setJamieAsk((a) => ({ session, text: turn.prompt, about: turn.about, n: (a?.n ?? 0) + 1 }));
+  };
+
+  /** Immediately seed a newly added inline Option into the query cache while the background refresh lands. */
+  const handleAddedOption = (parentAskId: string, newId: string, text: string, makes: string[]) => {
+    qc.setQueriesData<Brainstorms>({ queryKey: ["ic", "brainstorms"] }, (old) => {
+      if (!old || !old.asks[parentAskId] || old.choices[newId]) return old;
+      const ask = old.asks[parentAskId]!;
+      const label = `${ask.label}${String.fromCharCode(65 + ask.options.length)}`;
+      return {
+        ...old,
+        asks: { ...old.asks, [parentAskId]: { ...ask, options: [...ask.options, newId] } },
+        choices: {
+          ...old.choices,
+          [newId]: {
+            id: newId,
+            text,
+            state: "open",
+            by: "person",
+            author: { name: "You", kind: "person" },
+            hand: true,
+            asks: [],
+            label,
+            ratings: null,
+            effects: [],
+            recommended: false,
+            makes,
+            produced: [],
+            said: null,
+          },
+        },
+      };
+    });
+    setBsSizes({});
+  };
+
+  /** Immediately seed a newly added inline follow-up Question under an Option into the query cache. */
+  const handleAddedFollow = (parentOptionId: string, newId: string, text: string) => {
+    qc.setQueriesData<Brainstorms>({ queryKey: ["ic", "brainstorms"] }, (old) => {
+      if (!old || !old.choices[parentOptionId] || old.asks[newId]) return old;
+      const opt = old.choices[parentOptionId]!;
+      return {
+        ...old,
+        choices: { ...old.choices, [parentOptionId]: { ...opt, asks: [...opt.asks, newId] } },
+        asks: {
+          ...old.asks,
+          [newId]: {
+            id: newId,
+            text,
+            open: true,
+            by: "person",
+            author: { name: "You", kind: "person" },
+            hand: true,
+            job: null,
+            at: Date.now(),
+            about: null,
+            options: [],
+            subs: [],
+            root: false,
+            follows: true,
+            label: "",
+            outcome: null,
+            outcomeNote: "",
+            outcomeAt: null,
+            anchorHint: null,
+            produced: [],
+          },
+        },
+      };
+    });
+    // Ensure the option's parent question previews this option's new follow-up branch when open.
+    const parentAsk = b ? Object.values(b.asks).find((a) => a.options.includes(parentOptionId)) : null;
+    if (parentAsk && parentAsk.open) {
+      setBsPreviewByAsk((prev) => ({ ...prev, [parentAsk.id]: parentOptionId }));
+    }
+    setBsSizes({});
+  };
+
   const deleteCard = (c: Card) => {
     takeControl();
     setCtx(null);
     setPicked(null);
     void act({ op: "remove", ref_id: c.id }, `Removing ${ROLE_WORD[c.role].toLowerCase()} "${c.title}"`);
+  };
+  const deleteQuestion = (qId: string) => {
+    takeControl();
+    setCtx(null);
+    setPicked(null);
+    if (activeBrainstorm === qId) setActiveBrainstorm(null);
+    void act({ op: "remove", ref_id: qId, reason: "removed from the canvas" }, "Removing the brainstorm");
   };
 
   // Manual feature creation popover (top bar + milestone quick-add + context menu).
@@ -896,42 +1246,42 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     title: string;
     sequence: string;
     description: string;
+    depLink?: FeatureDepLink;
     submitting: boolean;
     error: string | null;
     anchor?: { x: number; y: number };
   } | null>(null);
-  const openCreateFeature = (preferredMilestoneId?: string, clientPt?: { x: number; y: number }) => {
+  const openCreateFeature = (preferredMilestoneId?: string, clientPt?: { x: number; y: number }, depLink?: FeatureDepLink) => {
     if (!plan || !goal) return;
     takeControl();
     setCtx(null);
     setMenu(null);
     setPickedArc(null);
-    if (!goalMilestones.length) {
+    const defaults = featureCreateDefaults(plan, goalMilestones, { preferredMilestoneId, pickedId: picked, depLink });
+    if (!defaults) {
       toast.error("Add a milestone first before creating a feature.", { duration: 4000 });
       return;
     }
-    const pickedMs =
-      picked && plan.cards[picked]?.role === "group" && !plan.cards[picked]!.pencil
-        ? picked
-        : picked && plan.cards[picked]?.role === "work" && plan.parent[picked] && plan.cards[plan.parent[picked]!]?.role === "group"
-          ? plan.parent[picked]!
-          : null;
-    const msId =
-      (preferredMilestoneId && goalMilestones.some((m) => m.id === preferredMilestoneId) ? preferredMilestoneId : null) ??
-      (pickedMs && goalMilestones.some((m) => m.id === pickedMs) ? pickedMs : null) ??
-      goalMilestones[0]!.id;
     let anchor: { x: number; y: number } | undefined;
     if (clientPt && desk.current) {
       const r = desk.current.getBoundingClientRect();
       anchor = {
         x: Math.max(16, Math.min(clientPt.x - r.left - 160, r.width - 360)),
-        y: Math.max(64, Math.min(clientPt.y - r.top + 14, r.height - 320)),
+        y: Math.max(64, Math.min(clientPt.y - r.top + 14, r.height - 340)),
       };
     }
-    setCreatingFeature({ milestoneId: msId, title: "", sequence: "", description: "", submitting: false, error: null, ...(anchor ? { anchor } : {}) });
+    setCreatingFeature({
+      milestoneId: defaults.milestoneId,
+      title: "",
+      sequence: defaults.sequence,
+      description: "",
+      ...(depLink ? { depLink } : {}),
+      submitting: false,
+      error: null,
+      ...(anchor ? { anchor } : {}),
+    });
   };
-  const submitCreateFeature = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitCreateFeature = async () => {
     if (!creatingFeature || !plan || creatingFeature.submitting) return;
     const title = creatingFeature.title.trim();
     if (!title) {
@@ -952,6 +1302,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       return;
     }
     const desc = creatingFeature.description.trim();
+    const depLink = creatingFeature.depLink;
     setCreatingFeature((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
     const out = await act(addRequest(PLAN, "work", title, milestoneCard), `Adding feature "${title}"`);
     const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
@@ -960,6 +1311,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setPicked(id);
       if (seqRaw) void act({ op: "edit", ref_id: id, field: "sequence", value: seqRaw }, `Setting step ${seqRaw}`);
       if (desc) void act({ op: "edit", ref_id: id, field: "description", value: desc }, "Saving description");
+      if (depLink) {
+        if (depLink.kind === "dependent") {
+          void act(addDepRequest(id, depLink.featureId), `Linking "${title}" after "${depLink.featureTitle}"`);
+        } else {
+          void act(addDepRequest(depLink.featureId, id), `Linking "${title}" before "${depLink.featureTitle}"`);
+        }
+      }
     }
   };
   useEffect(() => {
@@ -1188,16 +1546,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     nextAt.current = (nextAt.current + 1) % list.length;
     const id = list[nextAt.current]!;
     setMenu(null);
-    if (b?.asks[id]) showAsk(id);
+    if (b?.asks[id]) openBrainstorm(id);
     else if (layout?.spots[id]) show(id);
     else open(id);
   };
-  const askJamie = (text: string) => {
+  const askJamie = (text: string, opts?: { session?: string; about?: string }) => {
     takeControl();
     setCtx(null);
     setSheet(false);
     setChat(true);
-    setJamieAsk((a) => ({ text, n: (a?.n ?? 0) + 1 }));
+    setJamieAsk((a) => ({
+      text,
+      ...(opts?.session ? { session: opts.session } : {}),
+      ...(opts?.about !== undefined ? { about: opts.about } : {}),
+      n: (a?.n ?? 0) + 1,
+    }));
   };
   /** A job opened from Working now: its card, in the conversation that started it, in the docked chat — as the Jamie app opens one. */
   const openJob = (job: string) => {
@@ -1210,6 +1573,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
 
   const open = (id: string) => {
     setWhere(id);
+    setActiveBrainstorm(null);
+    setBrainstormFilter(false);
+    setOpenOverflow(null);
+    setComposer(null);
     setPicked(null);
     setMenu(null);
     setTrace({ story: null, requirement: null });
@@ -1240,14 +1607,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   const goTo = (id: string) => {
     if (!plan) return;
-    // A question opens on its initiative's brainstorm tree, opened, with the questions above it.
-    if (b?.asks[id]) {
-      const top = asksAbove(b, id)[0] ?? id;
-      const about = b.asks[top]!.about;
-      const g = about ? (plan.cards[about]?.role === "goal" ? about : goalOf(plan, about)) : null;
-      if (!g) return;
-      if (g !== goal) open(g);
-      showAsk(id);
+    // A question (or option) drills into its single brainstorm's full-canvas spatial view.
+    if (b?.asks[id] || b?.choices[id]) {
+      openBrainstorm(id);
       return;
     }
     const card = plan.cards[id] ? id : null;
@@ -1255,21 +1617,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const g = plan.cards[id]!.role === "goal" ? id : goalOf(plan, id);
     // An initiative opens its own map; anything else is brought to the middle of the map it is on.
     if (g === id && !plan.cards[id]!.pencil) return open(id);
-    if (think) setMode("map");
-    if (layout?.spots[id]) return show(id);
+    if (inBrainstorm) {
+      restoringMapCamRef.current = null;
+      setActiveBrainstorm(null);
+    }
+    if (layout?.spots[id] && !inBrainstorm) return show(id);
     if (g && g !== goal) {
       pending.current = id;
       open(g);
       if (id === g) pending.current = null;
-    } else setPicked(id);
+    } else {
+      pending.current = id;
+      setPicked(id);
+    }
   };
   useEffect(() => {
     const id = pending.current;
-    if (id && layout?.spots[id]) {
+    if (!inBrainstorm && id && layout?.spots[id]) {
       pending.current = null;
       setTimeout(() => show(id), 80);
     }
-  }, [layout]);
+  }, [layout, inBrainstorm]);
   const pick = (h: Hit) => {
     takeControl();
     setPalette(false);
@@ -1291,20 +1659,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const t = presenter.target;
     if (!shouldFollow(autopilot, t, followedTarget.current)) return;
     followedTarget.current = t!.n;
-    // A brief, story or requirement shows on its initiative's Why sheet, its story opened; anything else on the map
-    // or the brainstorm tree.
     const w = why ? whyPlace(t!.id, why) : null;
     if (w) {
       if (w.goal !== goal) open(w.goal);
-      setMode("map");
+      setActiveBrainstorm(null);
       setSheet(true);
       setTrace({ story: w.story, requirement: w.requirement });
       return;
     }
     setSheet(false);
     goTo(t!.id);
-    // Every question the job just wrote is shown open: the call sees the options people named.
-    if (b?.asks[t!.id]) setExpanded((e) => new Set([...e, ...[...presenter.fresh].filter((id) => b.asks[id])]));
   }, [presenter.target, autopilot]);
 
   /** Go to a card from the transcript: a story or requirement on its initiative's Why sheet, an option on its
@@ -1313,7 +1677,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const w = why ? whyPlace(ref, why) : null;
     if (w) {
       if (w.goal !== goal) open(w.goal);
-      setMode("map");
+      setActiveBrainstorm(null);
       setTimeout(() => {
         setSheet(true);
         setTrace({ story: w.story, requirement: w.requirement });
@@ -1354,8 +1718,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [topicsKey]);
 
   // A deep link opens where it points: `at` (or focus / ref / node / canvas) is a card, `roadmap` an initiative;
-  // `view: brainstorm` opens that initiative's brainstorm tree, and `ask` a question on it, opened.
-  // Tracks the last navigated target so a new deep link sent into an already-open side panel focuses the new card.
+  // `ask` drills straight into that brainstorm's spatial view; `view: brainstorm` opens the initiative's first
+  // brainstorm (or turns on the Brainstorms highlight if none exists yet).
   const linked = useRef<string | null>(null);
   useEffect(() => {
     const ref = toolInput?.["ask"] ?? toolInput?.["at"] ?? toolInput?.["focus"] ?? toolInput?.["ref"] ?? toolInput?.["node"] ?? toolInput?.["canvas"] ?? toolInput?.["roadmap"];
@@ -1363,12 +1727,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const key = ref ? `${ref}|${view}` : null;
     if (!ref || !key || linked.current === key || !plan) return;
     const byName = Object.values(plan.cards).find((c) => c.role === "goal" && c.title.toLowerCase() === String(ref).toLowerCase());
-    // A link to a brainstorm or Why card (brief, story, requirement) waits for those reads to land.
     if (!plan.cards[ref] && !byName && (!b || !why)) return;
     if (view === "brainstorm" && !b) return;
     linked.current = key;
-    jumpTo(plan.cards[ref] ? ref : (byName?.id ?? ref));
-    if (view === "brainstorm") setMode("think");
+    const targetId = plan.cards[ref] ? ref : (byName?.id ?? ref);
+    if (view === "brainstorm" && b) {
+      if (b.asks[targetId] || b.choices[targetId]) {
+        openBrainstorm(targetId);
+      } else {
+        const g = plan.cards[targetId]?.role === "goal" ? targetId : goalOf(plan, targetId);
+        if (g) {
+          const list = asksIn(plan, b, g);
+          if (list.length) openBrainstorm(list[0]!);
+          else {
+            open(g);
+            setBrainstormFilter(true);
+          }
+        }
+      }
+      return;
+    }
+    jumpTo(targetId);
   }, [toolInput, plan, b, why]);
 
   // New cards a job (or anyone else) wrote: a toast says so, with a way to go there. The first read is what was already there.
@@ -1402,6 +1781,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     });
   }, [base, b]);
 
+  const center = () => {
+    const r = desk.current?.getBoundingClientRect();
+    return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: 0, y: 0 };
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!active) return;
@@ -1411,12 +1795,30 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         setPalette((o) => !o);
         return;
       }
-      const t = e.target as HTMLElement;
-      if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || t.closest("[contenteditable='true']"))) return;
+      if (!palette && !composer && !creatingFeature) {
+        const zoomCmd = canvasZoomShortcut(e);
+        if (zoomCmd) {
+          e.preventDefault();
+          takeControl();
+          if (zoomCmd === "in") zoomAt(1.25, center().x, center().y);
+          else if (zoomCmd === "out") zoomAt(0.8, center().x, center().y);
+          else fit(true);
+          return;
+        }
+      }
       if (e.key !== "Escape") return;
-      if (palette) setPalette(false);
+      if (composer) setComposer(null);
+      else if (openOverflow) setOpenOverflow(null);
+      else if (palette) setPalette(false);
       else if (menu) setMenu(null);
-      else if (picked) setPicked(null);
+      else if (bsAddingOptionFor || bsAddingFollowFor) {
+        setBsAddingOptionFor(null);
+        setBsAddingFollowFor(null);
+      } else if (inBrainstorm) {
+        backToMap();
+      } else if (picked) setPicked(null);
       else if (goal) {
         takeControl();
         open(HOME);
@@ -1429,45 +1831,54 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   useEffect(() => {
     (window as unknown as { __boardDebug?: unknown }).__boardDebug = () => ({
       board: boardKey,
-      mode,
+      mode: inBrainstorm ? "brainstorm" : "map",
+      activeBrainstorm: inBrainstorm ? activeBrainstorm : null,
+      jamieOpen: chat,
+      brainstormFilter,
       autopilot,
       camera: cam.current,
+      topbar: {
+        ...topBarLayout,
+        topBottom: topbarRef.current ? Math.ceil(topbarRef.current.offsetTop + topbarRef.current.offsetHeight) : null,
+        hasRightBar: !!rightBarRef.current,
+      },
       cards: layout ? Object.keys(layout.spots).length : 0,
       roads: layout?.roads.length ?? 0,
       plots: layout?.plots.map((p) => p.state) ?? [],
       miniRoadPlots: layout?.plots.filter((p) => p.miniRoad).length ?? 0,
       depArcs: layout?.depArcs.length ?? 0,
       crossArcs: layout?.depArcs.filter((a) => a.cross).length ?? 0,
+      brainstormPills: layout?.brainstormPills.length ?? 0,
+      overflowPills: layout?.overflowPills.length ?? 0,
+      artifactPills: layout?.artifactPills.length ?? 0,
+      artifactOverflowPills: layout?.artifactOverflowPills.length ?? 0,
+      previewOpen: !!previewArtifact,
+      lineageArcs: layout?.lineageArcs.length ?? 0,
       waiting: plan && goal ? Object.keys(layout?.spots ?? {}).filter((id) => isWaiting(plan, id)).length : 0,
       picked,
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
-      brainstorm: tree
+      brainstorm: spatial
         ? {
-            show: showAsks,
-            questions: tree.shownAsks.length,
-            open: tree.all.open,
-            decided: tree.all.decided,
-            expanded: [...expanded],
-            folded: [...folded],
-            options: tree.order.filter((id) => tree.nodes[id]!.kind === "option").length,
-            plan: tree.order.filter((id) => ["group", "work"].includes(tree.nodes[id]!.kind)).map((id) => `${plan?.cards[id]?.title}: ${tree.nodes[id]!.kids.length}`),
-            box: tree.box,
+            rootId: spatial.rootId,
+            nodes: spatial.order.length,
+            decisions: spatial.trace.decisions.length,
+            openCount: spatial.trace.openCount,
+            allChosen: spatial.trace.allChosen,
+            candidateFeatures: spatial.trace.candidateFeatures.length,
+            producedCards: spatial.trace.producedCards.length,
+            box: spatial.box,
           }
         : null,
     });
   });
-
-  const center = () => {
-    const r = desk.current?.getBoundingClientRect();
-    return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: 0, y: 0 };
-  };
-  const pickedCard = plan && picked ? plan.cards[picked] : undefined;
+  const pickedCard = !inBrainstorm && plan && picked ? plan.cards[picked] : undefined;
   const cardWork = useCardWork(base, pickedCard && !pickedCard.pencil ? pickedCard.id : null).data;
-  const pickedAsk = b && picked ? b.asks[picked] : undefined;
+  const pickedAsk = b && picked ? b.asks[picked] : inBrainstorm && activeBrainstorm && b ? b.asks[activeBrainstorm] : undefined;
+  const pickedChoice = b && picked ? b.choices[picked] : undefined;
   // Tracing: with the Why sheet open, what is picked on it lights the work that answers it; picking
   // work on the map lights what it is for instead.
-  const tracing = sheet && !!goal && !!why;
+  const tracing = sheet && !!goal && !!why && !inBrainstorm;
   const serving = tracing && pickedCard && pickedCard.role !== "goal" ? new Set(why!.serves[pickedCard.id] ?? []) : null;
   const lit = new Set<string>(!tracing ? [] : serving ? [pickedCard!.id] : trace.requirement ? (why!.answers[trace.requirement] ?? []) : trace.story ? workFor(why!, trace.story) : []);
   const dimmed = tracing && (serving !== null || !!trace.story);
@@ -1481,23 +1892,62 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     if (!trace.story) setTrace({ story: why?.byGoal[goal!]?.[0] ?? null, requirement: null });
   };
   useLayoutEffect(() => drawThreads());
-  const openHere = goal ? shelf.filter((id) => b?.asks[id]?.open) : [];
+  const openHere = goal && b ? shelf.filter((id) => brainstormSummary(b, id).open) : [];
   const openTotal = goal ? openHere.length : Object.values(openAsks).reduce((n, k) => n + k, 0);
   const planWaiting = proposals?.records.filter((r) => proposalAbout.has(r.id)) ?? [];
   const needs = planWaiting.length + openTotal;
+  // Active brainstorm filter / hover highlight sets on the unified map.
+  const bsFilterActive = !inBrainstorm && !!goal && brainstormFilter && shelf.length > 0;
+  const hoveredBsIds = useMemo(() => {
+    const out = new Set<string>();
+    if (hoveredBs) out.add(hoveredBs);
+    if (hovered && b?.producedBy?.[hovered]) {
+      for (const bid of b.producedBy[hovered]!) out.add(bid);
+    }
+    return out;
+  }, [hoveredBs, hovered, b]);
+  const bsConnectedCards = useMemo(() => {
+    const out = new Set<string>();
+    if (!layout) return out;
+    for (const arc of layout.lineageArcs) {
+      if (bsFilterActive || hoveredBsIds.has(arc.brainstormId)) {
+        out.add(arc.targetId);
+      }
+    }
+    if (bsFilterActive && b) {
+      for (const qid of shelf) {
+        const ab = b.asks[qid]?.about;
+        if (ab) out.add(ab);
+        for (const tid of b.asks[qid]?.produced ?? []) out.add(tid);
+      }
+    }
+    return out;
+  }, [layout, bsFilterActive, hoveredBsIds, b, shelf]);
+
   // What Jamie is told the person is looking at, with ids it can act on.
   const name = (id: string) => `the ${ROLE_WORD[plan!.cards[id]!.role].toLowerCase()} "${plan!.cards[id]!.title}" (ref_id ${id})`;
-  const subject = pickedCard && !pickedCard.pencil ? pickedCard.id : pickedAsk?.about && plan?.cards[pickedAsk.about] ? pickedAsk.about : null;
-  // Said even before the plan is read: a turn sent then is still about the canvas.
+  const activeBsRoot = inBrainstorm && activeBrainstorm && b ? b.asks[activeBrainstorm] : undefined;
+  const bsContextAsk = pickedAsk ?? activeBsRoot;
+  const bsRootAbout = activeBsRoot?.about ?? (bsContextAsk ? b?.asks[asksAbove(b, bsContextAsk.id)[0] ?? bsContextAsk.id]?.about : null) ?? null;
+  const subject = pickedCard && !pickedCard.pencil ? pickedCard.id : bsRootAbout && plan?.cards[bsRootAbout] ? bsRootAbout : null;
   const canvasJob = `Plan changes and brainstorms on these cards are a Canvas Planning job, written with the \`stadeum/canvas/canvas\` workflow (a brainstorm about a card is a Question about its ref_id).`;
   const about = !plan
     ? `On the Infinite Canvas: on the map of every initiative, nothing picked. ${canvasJob}`
     : `On the Infinite Canvas: ${
-        [pickedAsk ? `looking at the brainstorm question "${pickedAsk.text}" (ref_id ${pickedAsk.id})${subject ? ` about ${name(subject)}` : ""}` : subject ? `looking at ${name(subject)}` : "", goal && goal !== subject ? `in ${name(goal)}` : !goal && !subject ? "on the map of every initiative, nothing picked" : ""]
+        [
+          pickedChoice
+            ? `looking at brainstorm option "${pickedChoice.text}" (ref_id ${pickedChoice.id})${activeBsRoot ? ` in brainstorm "${activeBsRoot.text}" (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
+            : bsContextAsk
+              ? `looking at the brainstorm question "${bsContextAsk.text}" (ref_id ${bsContextAsk.id})${activeBsRoot && activeBsRoot.id !== bsContextAsk.id ? ` (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
+              : subject
+                ? `looking at ${name(subject)}`
+                : "",
+          goal && goal !== subject ? `in ${name(goal)}` : !goal && !subject ? "on the map of every initiative, nothing picked" : "",
+        ]
           .filter(Boolean)
           .join(", ")
-      }. "This" and "it" mean ${pickedAsk ? `the question ${pickedAsk.id}` : subject ? `ref_id ${subject}` : "nothing in particular"}. ${canvasJob}`;
-  const subjectTitle = pickedAsk ? pickedAsk.text : pickedCard ? pickedCard.title : null;
+      }. "This" and "it" mean ${pickedChoice ? `the option ${pickedChoice.id}` : bsContextAsk ? `the question ${bsContextAsk.id}` : subject ? `ref_id ${subject}` : "nothing in particular"}. ${canvasJob}`;
+  const subjectTitle = pickedChoice ? pickedChoice.text : bsContextAsk ? bsContextAsk.text : pickedCard ? pickedCard.title : null;
   const decideOne = async (id: string, action: "accept" | "reject") => {
     const t = toast.loading(action === "accept" ? "Accepting" : "Rejecting");
     const problem = await decide(id, action);
@@ -1523,11 +1973,169 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     return suggestionDiffers(c.status, c.state === "block", raw) ? raw : null;
   };
 
+  const hasCrossLinks = !inBrainstorm && !!goal && !!layout?.depArcs.some((a) => a.cross);
+  const hasBrainstormsFilter = !inBrainstorm && !!goal && shelf.length > 0;
+  const hasBsStatus = !!(inBrainstorm && spatial);
+  const rightItems: ReactNode[] = [];
+  if (present) {
+    rightItems.push(
+      <button
+        key="autopilot"
+        type="button"
+        className="sb-btn sb-autopilot"
+        data-testid="ic-autopilot"
+        aria-pressed={autopilot}
+        title={autopilot ? "Autopilot is on — Jamie steers the view as updates land. Pan or navigate to take over." : "Autopilot is off — you're in control. Jamie's updates still land offscreen. Click to follow Jamie again."}
+        onClick={() => onAutopilot(!autopilot)}
+      >
+        <i className="sb-autopilot-dot" aria-hidden="true" />
+        Autopilot
+      </button>,
+    );
+  }
+  if (hasBsStatus) {
+    rightItems.push(
+      <span key="bs-status" className={`bs-status-pill${spatial!.trace.openCount > 0 ? " is-open" : " is-done"}`} data-testid="ic-bs-status-pill">
+        <i className={`sb-dot ${spatial!.trace.openCount > 0 ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+        {spatial!.trace.openCount > 0
+          ? `${spatial!.trace.openCount} open decision${spatial!.trace.openCount === 1 ? "" : "s"}`
+          : spatial!.trace.producedCards.length > 0
+            ? `Decided · ${spatial!.trace.producedCards.length} on map`
+            : "Decided"}
+      </span>,
+    );
+  } else {
+    if (hasBrainstormsFilter) {
+      rightItems.push(
+        <button
+          key="brainstorms"
+          type="button"
+          className="sb-btn bs-filter-btn"
+          aria-pressed={brainstormFilter}
+          data-testid="ic-brainstorms-filter"
+          title={brainstormFilter ? "Show all cards normally" : "Highlight brainstorm pills, lineage arcs, and the features they produced"}
+          onClick={() => (takeControl(), setBrainstormFilter((v) => !v))}
+        >
+          <span>Brainstorms</span>
+          <b className="bs-filter-count">{shelf.length}</b>
+        </button>,
+      );
+    }
+    if (hasCrossLinks) {
+      rightItems.push(
+        <button
+          key="cross-links"
+          type="button"
+          className="sb-btn sb-quietbtn"
+          aria-pressed={showCrossArcs}
+          data-testid="ic-cross-links-toggle"
+          title={showCrossArcs ? "Hide cross-milestone arcs until hovered or selected" : "Show all cross-milestone dependency arcs"}
+          onClick={() => (takeControl(), setShowCrossArcs((v) => !v))}
+        >
+          Cross-links
+        </button>,
+      );
+    }
+  }
+  const rightCount = rightItems.length;
+
+  // Measure actual top-bar chrome widths so the left bar never crushes into a narrow vertical sliver:
+  // when space tightens, it drops cleanly onto Row 2 at full width and updates --sb-top-b / --sb-left-x.
+  useLayoutEffect(() => {
+    const d = desk.current;
+    const tb = topbarRef.current;
+    const lb = leftBarRef.current;
+    if (!d || !tb || !lb) return;
+
+    const measureLeftNatural = (): number => {
+      const barW = tb.clientWidth;
+      const whereCap = barW <= 696 ? 180 : 240;
+      let total = 8; // 4px horizontal padding each side
+      const kids = [...lb.children] as HTMLElement[];
+      for (let i = 0; i < kids.length; i++) {
+        const el = kids[i]!;
+        if (i > 0) total += 2;
+        if (el.classList.contains("sb-sep")) {
+          total += 9; // 1px divider + 4px margins (invariant even when hidden by .is-wrapped)
+        } else if (el.classList.contains("sb-where")) {
+          const span = el.querySelector<HTMLElement>("span");
+          const cs = getComputedStyle(el);
+          const extra =
+            (parseFloat(cs.paddingLeft) || 0) +
+            (parseFloat(cs.paddingRight) || 0) +
+            (parseFloat(cs.columnGap || cs.gap) || 6) +
+            10;
+          const natural = span ? Math.ceil(span.scrollWidth + extra) : Math.max(el.offsetWidth, el.scrollWidth);
+          total += Math.min(whereCap, Math.max(el.offsetWidth, natural));
+        } else {
+          total += Math.max(el.offsetWidth, el.scrollWidth);
+        }
+      }
+      return Math.ceil(total);
+    };
+
+    const sync = () => {
+      const barWidth = tb.clientWidth;
+      if (!barWidth) return;
+      const swEl = switchSpacerRef.current;
+      const switchWidth = swEl && getComputedStyle(swEl).display !== "none" ? Math.ceil(swEl.offsetWidth) : 0;
+      const rb = rightBarRef.current;
+      const rightWidth = rb ? Math.ceil(Math.max(rb.offsetWidth, rb.scrollWidth)) : 0;
+      const leftNaturalWidth = measureLeftNatural();
+      const next = computeTopBarLayout({
+        barWidth,
+        switchWidth,
+        leftNaturalWidth,
+        rightWidth,
+        leftTruncates: inBrainstorm,
+      });
+      setTopBarLayout((prev) =>
+        prev.stacked === next.stacked && prev.wrapped === next.wrapped && prev.rightStacked === next.rightStacked
+          ? prev
+          : next,
+      );
+      d.style.setProperty("--sb-top-b", `${Math.ceil(tb.offsetTop + tb.offsetHeight)}px`);
+      d.style.setProperty("--sb-left-x", `${Math.round(tb.offsetLeft + lb.offsetLeft)}px`);
+    };
+
+    sync();
+    document.fonts?.ready?.then(sync);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(tb);
+    if (switchSpacerRef.current) ro.observe(switchSpacerRef.current);
+    if (rightBarRef.current) ro.observe(rightBarRef.current);
+    return () => ro.disconnect();
+  }, [
+    inBrainstorm,
+    goal,
+    plan ? plan.cards[goal ?? ""]?.title : "",
+    activeBsRoot?.text,
+    needs,
+    openTotal,
+    live.length,
+    working.size,
+    rightCount,
+    spatial?.trace.openCount,
+    spatial?.trace.producedCards.length,
+    shelf.length,
+  ]);
+
+  useLayoutEffect(() => {
+    const d = desk.current;
+    const tb = topbarRef.current;
+    const lb = leftBarRef.current;
+    if (!d || !tb || !lb) return;
+    d.style.setProperty("--sb-top-b", `${Math.ceil(tb.offsetTop + tb.offsetHeight)}px`);
+    d.style.setProperty("--sb-left-x", `${Math.round(tb.offsetLeft + lb.offsetLeft)}px`);
+  }, [topBarLayout, inBrainstorm, rightCount]);
+
   return (
     <div
       className={`sb${present ? " sb-present" : ""}`}
       ref={desk}
       onPointerDown={onDown}
+      onDoubleClick={onDeskDoubleClick}
       onContextMenu={onContext}
       // The camera is the only way the desk moves: focusing a card off screen must not scroll it under the camera.
       onScroll={(e) => {
@@ -1537,32 +2145,62 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       }}
     >
       {present && chat && <div className="sb-present-line" style={{ left: `calc(50% + ${inset / 2}px)` }}>{presenter.line ?? "Taking notes"}</div>}
-      <div className={`sb-world${dimmed ? " sb-trace" : ""}`} ref={world} onTransitionEnd={drawThreads}>
-        {think && tree && plan && b ? (
-          <ThinkTree
-            t={tree}
+      <div className={`sb-world${dimmed ? " sb-trace" : ""}${bsFilterActive ? " sb-bs-filter" : ""}`} ref={world} onTransitionEnd={drawThreads}>
+        {inBrainstorm && spatial && plan && b && goal ? (
+          <BrainstormView
+            layout={spatial}
             plan={plan}
             b={b}
-            expanded={expanded}
-            folded={folded}
+            goal={goal}
             picked={picked}
+            addingOptionFor={bsAddingOptionFor}
+            addingFollowFor={bsAddingFollowFor}
             act={act}
-            onToggleAsk={toggleAsk}
-            onToggleFold={(id) => {
+            onSelectNode={(id) => {
               takeControl();
-              setFolded((f) => {
-                const n = new Set(f);
-                if (n.has(id)) n.delete(id);
-                else n.add(id);
-                return n;
+              setPicked(id);
+            }}
+            onPreviewBranch={(askId, optId) => {
+              takeControl();
+              setBsPreviewByAsk((prev) => ({ ...prev, [askId]: optId }));
+              setBsSizes({});
+            }}
+            onStartAddOption={(askId) => {
+              takeControl();
+              setBsAddingFollowFor(null);
+              setBsAddingOptionFor(askId);
+            }}
+            onStartAddFollow={(optId) => {
+              takeControl();
+              setBsAddingOptionFor(null);
+              setBsAddingFollowFor(optId);
+            }}
+            onAddedOption={handleAddedOption}
+            onAddedFollow={handleAddedFollow}
+            onAskJamie={(nodeId, prompt) => {
+              setPicked(nodeId);
+              const askNode = b?.asks[nodeId];
+              const rootId = b ? rootOfAsk(b, nodeId) : nodeId;
+              const rootAsk = b?.asks[rootId];
+              const aboutId = rootAsk?.about ?? goal;
+              const aboutCard = aboutId && plan?.cards[aboutId]
+                ? { id: aboutId, title: plan.cards[aboutId]!.title, role: plan.cards[aboutId]!.role }
+                : null;
+              const initiative = goal && plan?.cards[goal] ? { id: goal, title: plan.cards[goal]!.title } : null;
+              const turn = askNode
+                ? brainstormStartJamieTurn({ questionId: askNode.id, questionText: askNode.text, rootId, aboutCard, initiative })
+                : null;
+              askJamie(turn?.prompt ?? prompt, turn ? { about: turn.about } : undefined);
+            }}
+            onJumpToMapCard={(cardId) => backToMap(cardId)}
+            onMerged={({ label }) => {
+              setBsSizes({});
+              toast.success(label, {
+                duration: 8_000,
+                action: { label: "Back to map", onClick: () => backToMap() },
               });
             }}
-            onAsk={(id, text) => {
-              setPicked(id);
-              askJamie(text);
-            }}
-            onSizes={(s) => setSizes((was) => ({ ...was, ...s }))}
-            onGo={nav}
+            onSizes={(s) => setBsSizes((was) => ({ ...was, ...s }))}
           />
         ) : plan && layout && (
           <>
@@ -1684,6 +2322,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 })()}
               </svg>
             )}
+            {layout.lineageArcs.length > 0 && (
+              <svg className="sb-deps bs-lineage-svg" aria-hidden="true">
+                <defs>
+                  <marker id="bs-arr-done" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                    <path className="bs-arr-done" d="M0,1 L7,4 L0,7 Z" />
+                  </marker>
+                  <marker id="bs-arr-open" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                    <path className="bs-arr-open" d="M0,1 L7,4 L0,7 Z" />
+                  </marker>
+                </defs>
+                {layout.lineageArcs.map((arc) => {
+                  const isLit = bsFilterActive || hoveredBsIds.has(arc.brainstormId) || hovered === arc.targetId || picked === arc.targetId;
+                  return (
+                    <path
+                      key={arc.id}
+                      className={`bs-lineage-arc bs-lineage-${arc.kind} bs-lineage-${arc.tone}${isLit ? " bs-lineage-lit" : ""}`}
+                      d={arc.d}
+                      markerEnd={arc.tone === "done" ? "url(#bs-arr-done)" : "url(#bs-arr-open)"}
+                    />
+                  );
+                })}
+              </svg>
+            )}
             {!goal && (
               <>
                 <div className="sb-centre">
@@ -1717,37 +2378,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   </button>
                 );
               }
-              if (id === BRAINSTORM_SPOT && b && goal) {
-                const open = shelf.filter((q) => b.asks[q]!.open).length;
-                const decided = shelf.length - open;
-                const groups = new Set(shelf.map((q) => b.asks[q]!.about)).size;
-                return (
-                  <button key={id} type="button" data-id={id} className="sb-sticky bt-entry" style={{ left: s.x, top: s.y }} onClick={() => (takeControl(), setMode("think"))}>
-                    <span className="sb-meta">Brainstorm · {shelf.length} question{shelf.length === 1 ? "" : "s"} about {groups} card{groups === 1 ? "" : "s"}</span>
-                    <span className="bt-tally">
-                      {open > 0 && <b className="bt-chip bt-chip-open">{open} open</b>}
-                      {decided > 0 && <b className="bt-chip bt-chip-done">{decided} decided</b>}
-                    </span>
-                    <span className="sb-title">Open the decision tree ›</span>
-                  </button>
-                );
-              }
-              const ask = b?.asks[id];
-              if (ask) {
-                const person = ask.hand;
-                return (
-                  <button key={id} type="button" data-id={id} className={`sb-sticky${ask.open ? " sb-asking" : " sb-decided"}${person ? " ic-person" : ""}${on}`} style={{ left: s.x, top: s.y }} onClick={() => (takeControl(), setPicked(id))}>
-                    <span className="sb-meta">{person && !ask.options.length ? `Note · ${ask.open ? "Open" : "Decided"}` : `Question · ${ask.open ? "Open" : "Decided"} · ${ask.options.length} option${ask.options.length === 1 ? "" : "s"}`}</span>
-                    <span className={`sb-title${person ? " ic-hand" : ""}`}>{ask.text}</span>
-                    <span className="sb-meta sb-sticky-by">
-                      <Byline author={ask.author} prefix="" />
-                    </span>
-                  </button>
-                );
-              }
               const c = plan.cards[id];
               if (!c) return null;
-              const busy = (working.has(id) ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "");
+              const bsLit = bsConnectedCards.has(id) ? " bs-lineage-connected" : "";
+              const busy = (working.has(id) ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "") + bsLit;
               const pencil = c.pencil ? " sb-pencil-card" : "";
               const linkedN = linksOf(id).length;
               const sug = suggestedOf(c);
@@ -1764,7 +2398,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   : waiting
                     ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
                     : STATE_WORD[c.state];
-                const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
+                const fromBsIds = b?.producedBy?.[id] ?? [];
+                const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${fromBsIds.length ? " · From brainstorm" : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
                 const isDepSource = depDrag?.sourceId === id;
                 const isDepHover = depDrag?.hoverTargetId === id && id !== depDrag.sourceId;
                 const depDropCls = isDepHover
@@ -1796,6 +2431,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     </span>
                     {sug && <span className="ic-suggest-dot" title={`Suggested: ${words(sug.status)}`} data-testid="ic-map-suggest-dot" />}
                     {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
+                    {fromBsIds.length > 0 && (
+                      <span className="bs-from-mark" title="Produced by a brainstorm" data-testid="ic-tile-from-brainstorm">
+                        <BranchIcon />
+                      </span>
+                    )}
                   </>
                 );
                 const first = crossPrereqs[0];
@@ -1869,6 +2509,73 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                         {pillText}
                       </button>
                     )}
+                    {(() => {
+                      const tileArts = curatedArtifactsByCard[id] ?? [];
+                      if (!tileArts.length) return null;
+                      const primary = tileArts[0]!;
+                      const extra = tileArts.length - 1;
+                      const isOpen = openArtOverflow === id;
+                      return (
+                        <div className={`art-tile-strip${first ? " art-tile-strip-right" : ""}`} data-testid={`ic-tile-artifacts-${id}`}>
+                          <button
+                            type="button"
+                            className="art-tile-pill"
+                            data-testid="ic-art-pill"
+                            title={`${primary.title} (${artifactKindLabel(primary)}) — click to preview`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              takeControl();
+                              setOpenArtOverflow(null);
+                              setPreviewArtifact(primary);
+                            }}
+                          >
+                            <ArtifactIcon artifact={primary} className="art-ico-xs" />
+                            <span>{shortArtifactTitle(primary.title, extra > 0 ? 15 : 22)}</span>
+                          </button>
+                          {extra > 0 && (
+                            <button
+                              type="button"
+                              className={`art-tile-more${isOpen ? " is-open" : ""}`}
+                              data-testid="ic-art-overflow"
+                              aria-expanded={isOpen}
+                              title={`${tileArts.length} deliverables`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                takeControl();
+                                setOpenArtOverflow((cur) => (cur === id ? null : id));
+                              }}
+                            >
+                              +{extra}
+                            </button>
+                          )}
+                          {isOpen && (
+                            <div
+                              className="art-overflow-pop"
+                              role="menu"
+                              onClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              {tileArts.map((a) => (
+                                <button
+                                  key={artifactReactKey(a)}
+                                  type="button"
+                                  role="menuitem"
+                                  className="art-overflow-item"
+                                  onClick={() => {
+                                    setOpenArtOverflow(null);
+                                    setPreviewArtifact(a);
+                                  }}
+                                >
+                                  <ArtifactIcon artifact={a} className="art-ico-xs" />
+                                  <span className="art-overflow-item-title">{a.title}</span>
+                                  <small>{artifactKindLabel(a)}</small>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               }
@@ -1942,43 +2649,275 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               }
               return cardBtn;
             })}
+            {b && layout.brainstormPills.map((pill) => {
+              const ask = b.asks[pill.id];
+              if (!ask) return null;
+              const sum = brainstormSummary(b, pill.id);
+              const isLit = bsFilterActive || hoveredBsIds.has(pill.id);
+              const metaParts: string[] = [];
+              if (sum.open) {
+                metaParts.push("Open");
+                if (sum.openDecisions > 0) metaParts.push(`${sum.openDecisions} decision${sum.openDecisions === 1 ? "" : "s"}`);
+                else if (sum.optionCount > 0) metaParts.push(`${sum.optionCount} option${sum.optionCount === 1 ? "" : "s"}`);
+              } else {
+                metaParts.push("Decided");
+                if (sum.producedCount > 0) metaParts.push(`${sum.producedCount} on map`);
+              }
+              const outcomeText = outcomeLabel(sum.outcome);
+              return (
+                <button
+                  key={`bs-pill-${pill.id}`}
+                  type="button"
+                  data-id={pill.id}
+                  data-testid={`ic-bs-pill-${pill.id}`}
+                  className={`bs-pill${sum.open ? " bs-pill-open" : " bs-pill-decided"}${isLit ? " bs-pill-lit" : ""}${presenter.fresh.has(pill.id) ? " sb-fresh" : ""}`}
+                  style={{ left: pill.x, top: pill.y, width: pill.w, height: pill.h }}
+                  title={`${ask.text} — click to open brainstorm`}
+                  onMouseEnter={() => setHoveredBs(pill.id)}
+                  onMouseLeave={() => setHoveredBs((cur) => (cur === pill.id ? null : cur))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    takeControl();
+                    openBrainstorm(pill.id);
+                  }}
+                >
+                  <span className={`bs-pill-icon${sum.open ? " bs-pill-icon-open" : " bs-pill-icon-done"}`}>
+                    {sum.open ? <BranchIcon /> : <CheckIcon />}
+                  </span>
+                  <span className="bs-pill-body">
+                    <span className={`bs-pill-title${ask.hand ? " ic-hand" : ""}`}>{shortQuestionTitle(ask.text, 34)}</span>
+                    <span className="bs-pill-meta">
+                      {sum.outcome && (
+                        <i className={`bs-pill-outcome-dot bs-pill-outcome-${sum.outcome}`} aria-hidden="true" />
+                      )}
+                      <span>
+                        {metaParts.join(" · ")}
+                        {outcomeText ? ` · ${outcomeText}` : ""}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+            {b && layout.overflowPills.map((ov) => {
+              const isOpen = openOverflow === ov.anchorId;
+              return (
+                <div
+                  key={`bs-ov-${ov.anchorId}`}
+                  className="bs-overflow-wrap"
+                  style={{ left: ov.x, top: ov.y, width: ov.w }}
+                >
+                  <button
+                    type="button"
+                    className={`bs-overflow-pill${isOpen ? " is-open" : ""}`}
+                    data-testid={`ic-bs-overflow-${ov.anchorId}`}
+                    aria-expanded={isOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      takeControl();
+                      setOpenOverflow((cur) => (cur === ov.anchorId ? null : ov.anchorId));
+                    }}
+                  >
+                    +{ov.ids.length} more brainstorm{ov.ids.length === 1 ? "" : "s"}
+                  </button>
+                  {isOpen && (
+                    <div
+                      className="bs-overflow-pop"
+                      role="menu"
+                      data-testid="ic-bs-overflow-menu"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      {ov.ids.map((qid) => {
+                        const ask = b.asks[qid];
+                        if (!ask) return null;
+                        const sum = brainstormSummary(b, qid);
+                        return (
+                          <button
+                            key={qid}
+                            type="button"
+                            role="menuitem"
+                            className="bs-overflow-item"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenOverflow(null);
+                              openBrainstorm(qid);
+                            }}
+                          >
+                            <i className={`sb-dot ${sum.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                            <span>{ask.text}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {layout.artifactPills.map((pill) => {
+              const a = pill.artifact;
+              const kindLabel = artifactKindLabel(a);
+              return (
+                <button
+                  key={`art-pill-${pill.anchorId}-${artifactReactKey(a)}`}
+                  type="button"
+                  data-testid="ic-art-pill"
+                  className="art-pill"
+                  style={{ left: pill.x, top: pill.y, width: pill.w, height: pill.h }}
+                  title={`${a.title} (${kindLabel}) — click to preview`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    takeControl();
+                    setOpenArtOverflow(null);
+                    setPreviewArtifact(a);
+                  }}
+                >
+                  <span className="art-pill-ico">
+                    <ArtifactIcon artifact={a} className="art-ico-xs" />
+                  </span>
+                  <span className="art-pill-title">{shortArtifactTitle(a.title, 24)}</span>
+                  <span className="art-pill-kind">{kindLabel}</span>
+                </button>
+              );
+            })}
+            {layout.artifactOverflowPills.map((ov) => {
+              const isOpen = openArtOverflow === ov.anchorId;
+              return (
+                <div
+                  key={`art-ov-${ov.anchorId}`}
+                  className="art-overflow-wrap"
+                  style={{ left: ov.x, top: ov.y, width: ov.w }}
+                >
+                  <button
+                    type="button"
+                    className={`art-overflow-pill${isOpen ? " is-open" : ""}`}
+                    data-testid={`ic-art-overflow-${ov.anchorId}`}
+                    aria-expanded={isOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      takeControl();
+                      setOpenArtOverflow((cur) => (cur === ov.anchorId ? null : ov.anchorId));
+                    }}
+                  >
+                    +{ov.artifacts.length} more deliverable{ov.artifacts.length === 1 ? "" : "s"}
+                  </button>
+                  {isOpen && (
+                    <div
+                      className="art-overflow-pop"
+                      role="menu"
+                      data-testid="ic-art-overflow-menu"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      {ov.artifacts.map((a) => (
+                        <button
+                          key={artifactReactKey(a)}
+                          type="button"
+                          role="menuitem"
+                          className="art-overflow-item"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenArtOverflow(null);
+                            setPreviewArtifact(a);
+                          }}
+                        >
+                          <ArtifactIcon artifact={a} className="art-ico-xs" />
+                          <span className="art-overflow-item-title">{a.title}</span>
+                          <small>{artifactKindLabel(a)}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </>
         )}
       </div>
 
-      <div className="sb-bar sb-bar-left">
-        <button type="button" className="sb-btn sb-where" aria-haspopup="true" aria-expanded={menu === "boards"} onClick={() => setMenu((m) => (m === "boards" ? null : "boards"))}>
-          <span>{goal && plan ? plan.cards[goal]!.title : "All initiatives"}</span>
-        </button>
-        {plan && (
-          <>
-            <i className="sb-sep" />
-            <button type="button" className="sb-btn" aria-haspopup="true" aria-expanded={menu === "needs"} onClick={() => setMenu((m) => (m === "needs" ? null : "needs"))}>
-              Needs you{needs > 0 && <b className="sb-count">{needs}</b>}
+      <div
+        ref={topbarRef}
+        className={`sb-topbar${rightCount > 0 ? " has-right" : ""}${topBarLayout.stacked ? " is-stacked" : ""}${topBarLayout.rightStacked ? " is-right-stacked" : ""}`}
+      >
+        <div ref={switchSpacerRef} className="sb-switch-spacer" aria-hidden="true" />
+        {inBrainstorm && activeBsRoot && spatial && plan ? (
+          <div ref={leftBarRef} className="sb-bar sb-bar-left bs-top-bar" data-testid="ic-bs-top-bar">
+            <button
+              type="button"
+              className="sb-btn bs-bar-back"
+              data-testid="ic-bs-back-to-map"
+              title="Return to the initiative map (Esc)"
+              onClick={() => backToMap()}
+            >
+              ← Back to map
             </button>
-            {openTotal > 0 && (
-              <button type="button" className="sb-btn" title="Go to the next open question" onClick={goNext}>
-                Next ›
+            <i className="sb-sep" />
+            <span className="bs-bar-crumb" title={activeBsRoot.text}>
+              <strong>{shortQuestionTitle(activeBsRoot.text, 46)}</strong>
+              {(() => {
+                const hint = activeBsRoot.anchorHint?.label;
+                const abCard = activeBsRoot.about && plan.cards[activeBsRoot.about] ? plan.cards[activeBsRoot.about]! : null;
+                const ctxText =
+                  hint ||
+                  (abCard && abCard.id !== goal
+                    ? abCard.role === "group" && Number.isFinite(abCard.seq) && abCard.seq < Number.MAX_SAFE_INTEGER
+                      ? `M${abCard.seq} · ${shortQuestionTitle(abCard.title, 28)}`
+                      : shortQuestionTitle(abCard.title, 32)
+                    : plan.cards[goal!]?.title
+                      ? shortQuestionTitle(plan.cards[goal!]!.title, 32)
+                      : "");
+                return ctxText ? <small className="bs-bar-anchor">{ctxText}</small> : null;
+              })()}
+            </span>
+          </div>
+        ) : (
+          <div
+            ref={leftBarRef}
+            className={`sb-bar sb-bar-left${topBarLayout.wrapped ? " is-wrapped" : ""}`}
+            data-testid="ic-map-top-bar"
+          >
+            <button type="button" className="sb-btn sb-where" aria-haspopup="true" aria-expanded={menu === "boards"} onClick={() => setMenu((m) => (m === "boards" ? null : "boards"))}>
+              <span>{goal && plan ? plan.cards[goal]!.title : "All initiatives"}</span>
+            </button>
+            {plan && (
+              <>
+                <i className="sb-sep" />
+                <button type="button" className="sb-btn" aria-haspopup="true" aria-expanded={menu === "needs"} onClick={() => setMenu((m) => (m === "needs" ? null : "needs"))}>
+                  Needs you{needs > 0 && <b className="sb-count">{needs}</b>}
+                </button>
+                {openTotal > 0 && (
+                  <button type="button" className="sb-btn" title="Go to the next open brainstorm" onClick={goNext}>
+                    Next ›
+                  </button>
+                )}
+              </>
+            )}
+            {(live.length > 0 || working.size > 0) && (
+              <button type="button" className="sb-btn sb-livebtn" aria-haspopup="true" aria-expanded={menu === "live"} onClick={() => setMenu((m) => (m === "live" ? null : "live"))}>
+                <i className="sb-dot sb-s-prog" />
+                Working now · {Math.max(live.length, working.size)}
               </button>
             )}
-          </>
-        )}
-        {(live.length > 0 || working.size > 0) && (
-          <button type="button" className="sb-btn sb-livebtn" aria-haspopup="true" aria-expanded={menu === "live"} onClick={() => setMenu((m) => (m === "live" ? null : "live"))}>
-            <i className="sb-dot sb-s-prog" />
-            Working now · {Math.max(live.length, working.size)}
-          </button>
-        )}
-        <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => (takeControl(), setPalette(true))}>
-          Find ⌘K
-        </button>
-        {plan && !goal && (
-          <>
-            <i className="sb-sep" />
-            <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
-              + Initiative
+            <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => (takeControl(), setPalette(true))}>
+              Find ⌘K
             </button>
-          </>
+            {plan && !goal && (
+              <>
+                <i className="sb-sep" />
+                <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
+                  + Initiative
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {rightCount > 0 && (
+          <div ref={rightBarRef} className="sb-bar sb-bar-right" data-testid="ic-top-bar-right">
+            {rightItems.map((item, i) => (
+              <Fragment key={i}>
+                {i > 0 && <i className="sb-sep" />}
+                {item}
+              </Fragment>
+            ))}
+          </div>
         )}
       </div>
 
@@ -2030,9 +2969,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           )}
           {goal && openHere.length > 0 && (
             <div className="sb-group-list">
-              <h4>Open questions here · {openHere.length}</h4>
+              <h4>Open brainstorms here · {openHere.length}</h4>
               {openHere.map((id) => (
-                <button key={id} type="button" onClick={() => (takeControl(), showAsk(id))}>
+                <button key={id} type="button" onClick={() => (takeControl(), openBrainstorm(id))}>
                   <span>{b!.asks[id]!.text}</span>
                   <b>{b!.asks[id]!.options.length || ""}</b>
                 </button>
@@ -2084,103 +3023,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         </div>
       )}
 
-      <div className="sb-bar sb-bar-right">
-        {present && (
-          <>
-            <button
-              type="button"
-              className="sb-btn sb-autopilot"
-              data-testid="ic-autopilot"
-              aria-pressed={autopilot}
-              title={autopilot ? "Autopilot is on — Jamie steers the view as updates land. Pan or navigate to take over." : "Autopilot is off — you're in control. Jamie's updates still land offscreen. Click to follow Jamie again."}
-              onClick={() => onAutopilot(!autopilot)}
-            >
-              <i className="sb-autopilot-dot" aria-hidden="true" />
-              Autopilot
-            </button>
-            <i className="sb-sep" />
-          </>
-        )}
-        <div className="sb-seg" role="group" aria-label="How the cards are laid out">
-          <button type="button" className="sb-btn" aria-pressed={!think} title="Laid out for you from the plan" onClick={() => (takeControl(), setMode("map"))}>
-            Map
-          </button>
-          {goal && (
-            <button type="button" className="sb-btn" aria-pressed={think} title="The questions and their options as a tree of decisions" onClick={() => (takeControl(), setMode("think"))}>
-              Brainstorm{shelf.length > 0 && <b className="bt-segcount">{shelf.length}</b>}
-            </button>
-          )}
-        </div>
-        {!think && goal && layout?.depArcs.some((a) => a.cross) && (
-          <>
-            <i className="sb-sep" />
-            <button
-              type="button"
-              className="sb-btn sb-quietbtn"
-              aria-pressed={showCrossArcs}
-              data-testid="ic-cross-links-toggle"
-              title={showCrossArcs ? "Hide cross-milestone arcs until hovered or selected" : "Show all cross-milestone dependency arcs"}
-              onClick={() => (takeControl(), setShowCrossArcs((v) => !v))}
-            >
-              Cross-links
-            </button>
-          </>
-        )}
-        <i className="sb-sep" />
-        <button type="button" className="sb-btn" aria-label="Zoom in" onClick={() => (takeControl(), zoomAt(1.25, center().x, center().y))}>
-          +
-        </button>
-        <button type="button" className="sb-btn" aria-label="Zoom out" onClick={() => (takeControl(), zoomAt(0.8, center().x, center().y))}>
-          −
-        </button>
-        <button type="button" className="sb-btn" onClick={() => (takeControl(), fit(true))}>
-          Fit
-        </button>
-      </div>
-
-      {think && tree && b && (
-        <div className="sb-bar bt-bar" style={{ left: 12 + inset }}>
-          <span className="bt-bar-title">
-            Brainstorm · {tree.all.open + tree.all.decided}
-            <span className="bt-tally">
-              <b className="bt-chip bt-chip-open">{tree.all.open} open</b>
-              <b className="bt-chip bt-chip-done">{tree.all.decided} decided</b>
-            </span>
-          </span>
-          <i className="sb-sep" />
-          <div className="sb-seg" role="group" aria-label="Which questions">
-            {(["all", "open", "decided"] as const).map((s) => (
-              <button key={s} type="button" className="sb-btn" aria-pressed={showAsks === s} onClick={() => (takeControl(), setShowAsks(s))}>
-                {s === "all" ? "All" : s === "open" ? "Open" : "Decided"}
-              </button>
-            ))}
-          </div>
-          <i className="sb-sep" />
-          <button type="button" className="sb-btn" title="Open every question shown, with its options" onClick={() => (takeControl(), setExpanded(new Set(tree.everyAsk)))}>
-            Open all
-          </button>
-          <button
-            type="button"
-            className="sb-btn"
-            title="Close every question; with none open, fold every milestone too"
-            onClick={() => {
-              takeControl();
-              if (expanded.size) setExpanded(new Set());
-              else setFolded((f) => (f.size ? new Set() : new Set(Object.keys(tree.tally).filter((id) => id !== goal))));
-            }}
-          >
-            {expanded.size ? "Close all" : folded.size ? "Unfold all" : "Fold all"}
-          </button>
-          {goal && plan?.cards[goal] && (
-            <>
-              <i className="sb-sep" />
-              <button type="button" className="sb-btn sb-addbtn" title="Add a question to this brainstorm" onClick={() => void addNote(plan.cards[goal]!)}>
-                + Question
-              </button>
-            </>
-          )}
-        </div>
-      )}
       <svg className="sb-threads" ref={threads} aria-hidden="true" />
       {tracing && plan && goal && why && (
         <WhySheet
@@ -2215,8 +3057,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         }}
         onClose={() => setChat(false)}
         onSent={({ session, prompt }) => {
-          if (subject && plan?.cards[subject] && !plan.cards[subject]!.pencil) {
-            linkChatSilent(subject, session, prompt);
+          const linkCardId = subject ?? pendingBrainstormAboutRef.current;
+          pendingBrainstormAboutRef.current = null;
+          if (linkCardId && plan?.cards[linkCardId] && !plan.cards[linkCardId]!.pencil) {
+            linkChatSilent(linkCardId, session, prompt);
           }
         }}
       />
@@ -2266,7 +3110,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           architecture={why?.architecture[pickedCard.id]}
           questions={
             b && (b.byCard[pickedCard.id]?.length ?? 0) > 0
-              ? b.byCard[pickedCard.id]!.map((q) => ({ id: q, text: b.asks[q]!.text, open: b.asks[q]!.open }))
+              ? b.byCard[pickedCard.id]!.map((q) => ({ id: q, text: b.asks[q]!.text, open: brainstormSummary(b, q).open }))
+              : undefined
+          }
+          producedByBrainstorms={
+            b && (b.producedBy?.[pickedCard.id]?.length ?? 0) > 0
+              ? b.producedBy[pickedCard.id]!
+                  .filter((q) => !!b.asks[q])
+                  .map((q) => ({ id: q, text: b.asks[q]!.text, open: brainstormSummary(b, q).open }))
               : undefined
           }
           workingJob={working.get(pickedCard.id) ?? null}
@@ -2277,6 +3128,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           work={cardWork?.work?.[pickedCard.id] ?? work?.work?.[pickedCard.id]}
           jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
           links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
+          artifacts={cardWork?.artifacts_by_ref?.[pickedCard.id] ?? work?.artifacts_by_ref?.[pickedCard.id]}
           workLoading={!cardWork}
           onOpenChat={(session) => {
             takeControl();
@@ -2284,9 +3136,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             setChat(true);
             setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
           }}
+          onPreviewArtifact={(a) => {
+            takeControl();
+            setOpenArtOverflow(null);
+            setPreviewArtifact(a);
+          }}
           fromCall={<FromCall id={pickedCard.id} />}
           onAddChild={(role, parent) => void addCard(role, parent)}
-          onAddNote={(c) => void addNote(c)}
+          onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
           onDelete={deleteCard}
           stateWord={STATE_WORD}
         />
@@ -2312,91 +3169,277 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         </div>
       )}
       {palette && plan && <Palette plan={plan} why={why ?? null} b={b ?? null} close={() => setPalette(false)} pick={pick} />}
+      {previewArtifact && <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />}
       {ctx &&
         plan &&
         (() => {
-          const card = ctx.id ? plan.cards[ctx.id] : undefined;
-          const q = ctx.id ? b?.asks[ctx.id] : undefined;
-          // On the desk of a goal's map, the menu is about that goal.
-          const on = card && !card.pencil ? card : !ctx.id && goal ? plan.cards[goal] : undefined;
+          const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: ctx.id, goalId: goal });
+          if (!target) return null;
+          const spec = buildContextMenuSpec(target, { plan, goalId: goal });
+          const cardForAction =
+            target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
+              ? target.card
+              : target.kind === "initiative-bg"
+                ? target.initiative
+                : undefined;
+          const statusCard =
+            target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
+              ? target.card
+              : undefined;
+          const currentStatus = statusCard ? currentStatusChoice(statusCard) : null;
+
+          const runAction = (actionId: ContextMenuActionId, e: ReactMouseEvent<HTMLButtonElement>) => {
+            const pt = { x: e.clientX, y: e.clientY };
+            switch (actionId) {
+              case "add-initiative":
+                void addCard("goal");
+                return;
+              case "open-map":
+                if (target.kind === "initiative") {
+                  setCtx(null);
+                  open(target.card.id);
+                }
+                return;
+              case "add-milestone":
+                if (target.kind === "initiative") void addCard("group", target.card);
+                else if (target.kind === "initiative-bg") void addCard("group", target.initiative);
+                return;
+              case "add-next-milestone":
+                if (target.kind === "milestone") void addNextMilestone(target.card);
+                return;
+              case "add-feature":
+                if (target.kind === "milestone") openCreateFeature(target.card.id, pt);
+                else openCreateFeature(undefined, pt);
+                return;
+              case "add-dependent-feature":
+                if (target.kind === "feature") {
+                  openCreateFeature(plan.parent[target.card.id], pt, {
+                    kind: "dependent",
+                    featureId: target.card.id,
+                    featureTitle: target.card.title,
+                  });
+                }
+                return;
+              case "add-prerequisite-feature":
+                if (target.kind === "feature") {
+                  openCreateFeature(plan.parent[target.card.id], pt, {
+                    kind: "prerequisite",
+                    featureId: target.card.id,
+                    featureTitle: target.card.title,
+                  });
+                }
+                return;
+              case "start-brainstorm": {
+                if (target.kind === "initiative-bg") {
+                  const hint = goal && layout ? anchorHintForPoint(plan, layout, goal, ctx.worldX) : null;
+                  openStartBrainstorm(target.initiative.id, hint, { x: ctx.x, y: ctx.y });
+                } else if (cardForAction) {
+                  openStartBrainstorm(cardForAction.id, null, { x: ctx.x, y: ctx.y });
+                }
+                return;
+              }
+              case "open-brainstorm-pill":
+                if (target.kind === "question") {
+                  openBrainstorm(target.ask.id);
+                }
+                return;
+              case "change-status":
+                setCtxSub((cur) => (cur === "status" ? null : "status"));
+                return;
+              case "move-milestone":
+                setCtxSub((cur) => (cur === "move" ? null : "move"));
+                return;
+              case "implement-jamie":
+                if (target.kind === "feature") {
+                  setPicked(target.card.id);
+                  askJamie(`Implement the feature "${target.card.title}" with me.`);
+                }
+                return;
+              case "brainstorm-jamie":
+                if (cardForAction) {
+                  setPicked(cardForAction.id);
+                  askJamie(`Brainstorm this ${ROLE_WORD[cardForAction.role].toLowerCase()} with me: what are the open questions and the options for each?`);
+                }
+                return;
+              case "ask-jamie":
+                if (cardForAction) {
+                  setPicked(cardForAction.id);
+                  setCtx(null);
+                  setSheet(false);
+                  setChat(true);
+                }
+                return;
+              case "add-option":
+                setCtxSub((cur) => (cur === "add-option" ? null : "add-option"));
+                return;
+              case "work-through-jamie":
+                if (target.kind === "question") {
+                  setPicked(target.ask.id);
+                  askJamie("Help me decide this question: lay out the options and what each leads to.");
+                }
+                return;
+              case "delete":
+                if (target.kind === "question") deleteQuestion(target.ask.id);
+                else if (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative") deleteCard(target.card);
+                return;
+            }
+          };
+
           return (
-            <div className="sb-menu sb-ctx" style={{ left: ctx.x, top: ctx.y }} role="menu">
-              {on && <h4>{on.title}</h4>}
-              {q && <h4>{q.text}</h4>}
-              {!q && (
-                <button type="button" role="menuitem" onClick={() => void addCard("goal")}>
-                  <span>Add initiative</span>
-                </button>
+            <div
+              className="sb-menu sb-ctx"
+              style={{ left: ctx.x, top: ctx.y }}
+              role="menu"
+              data-testid="ic-ctx-menu"
+              data-ctx-target={target.kind}
+            >
+              {spec.header && (
+                <div className="sb-ctx-head">
+                  {spec.headerRole && <span className="sb-ctx-role">{spec.headerRole}</span>}
+                  <h4>{spec.header}</h4>
+                </div>
               )}
-              {on?.role === "goal" && (
-                <button type="button" role="menuitem" onClick={() => void addCard("group", on)}>
-                  <span>Add milestone</span>
-                </button>
-              )}
-              {on?.role === "group" && (
-                <button type="button" role="menuitem" onClick={(e) => openCreateFeature(on.id, { x: e.clientX, y: e.clientY })}>
-                  <span>Add feature</span>
-                </button>
-              )}
-              {!q && goal && goalMilestones.length > 0 && on?.role !== "group" && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="ic-ctx-add-feature"
-                  onClick={(e) => {
-                    const preferred = on?.role === "work" ? plan.parent[on.id] : undefined;
-                    openCreateFeature(preferred, { x: e.clientX, y: e.clientY });
-                  }}
-                >
-                  <span>Add feature</span>
-                </button>
-              )}
-              {on && (
-                <button type="button" role="menuitem" onClick={() => void addNote(on)}>
-                  <span>Add sticky note</span>
-                </button>
-              )}
-              {on && (
-                <button type="button" role="menuitem" onClick={() => (setPicked(on.id), askJamie(`Brainstorm this ${ROLE_WORD[on.role].toLowerCase()} with me: what are the open questions and the options for each?`))}>
-                  <span>Brainstorm with Jamie</span>
-                </button>
-              )}
-              {on && (
-                <button type="button" role="menuitem" onClick={() => (setPicked(on.id), setCtx(null), setSheet(false), setChat(true))}>
-                  <span>Ask Jamie about this</span>
-                </button>
-              )}
-              {q && (
-                <button type="button" role="menuitem" onClick={() => askJamie("Help me decide this question: lay out the options and what each leads to.")}>
-                  <span>Work through it with Jamie</span>
-                </button>
-              )}
-              {on && on.role === "goal" && !goal && (
-                <button type="button" role="menuitem" onClick={() => (setCtx(null), open(on.id))}>
-                  <span>Open its map</span>
-                </button>
-              )}
-              {card && !card.pencil && (
-                <button type="button" role="menuitem" onClick={() => deleteCard(card)}>
-                  <span>Delete</span>
-                </button>
-              )}
+              {spec.sections.map((section, sIdx) => (
+                <div key={sIdx} className="sb-ctx-sec">
+                  {sIdx > 0 && <hr className="sb-ctx-sep" />}
+                  {section.map((item) => {
+                    const isSubOpen = !!item.submenu && ctxSub === item.submenu;
+                    return (
+                      <div key={item.id} className="sb-ctx-entry">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={`sb-ctx-item${item.highlight ? " sb-ctx-highlight" : ""}${item.danger ? " sb-ctx-danger" : ""}${isSubOpen ? " ic-active" : ""}`}
+                          data-testid={`ic-ctx-${item.id}`}
+                          aria-expanded={item.submenu ? isSubOpen : undefined}
+                          onClick={(e) => runAction(item.id, e)}
+                        >
+                          <span className="sb-ctx-left">
+                            {item.highlight && <BranchIcon />}
+                            <span>{item.label}</span>
+                          </span>
+                          {item.submenu && <b aria-hidden="true">{isSubOpen ? "▾" : "▸"}</b>}
+                        </button>
+                        {item.submenu === "status" && isSubOpen && statusCard && (
+                          <div className="sb-ctx-sub" role="group" aria-label="Change status" data-testid="ic-ctx-status-sub">
+                            {STATUS_CHOICES.map((choice) => {
+                              const active = currentStatus === choice.value;
+                              return (
+                                <button
+                                  key={choice.value}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  className={`sb-ctx-sub-item${active ? " ic-active" : ""}`}
+                                  data-testid={`ic-ctx-status-${choice.value.toLowerCase()}`}
+                                  onClick={() => changeCardStatus(statusCard, choice.value)}
+                                >
+                                  <span className="sb-ctx-status-lbl">
+                                    <i className={`sb-ctx-dot sb-ctx-dot-${choice.state}`} aria-hidden="true" />
+                                    {choice.label}
+                                  </span>
+                                  {active && <b aria-hidden="true">✓</b>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {item.submenu === "move" && isSubOpen && target.kind === "feature" && (
+                          <div className="sb-ctx-sub" role="group" aria-label="Move to milestone" data-testid="ic-ctx-move-sub">
+                            {spec.otherMilestones.map((ms) => (
+                              <button
+                                key={ms.id}
+                                type="button"
+                                role="menuitem"
+                                className="sb-ctx-sub-item"
+                                data-testid={`ic-ctx-move-${ms.id}`}
+                                onClick={() => moveFeatureToMilestone(target.card, ms.id, ms.title)}
+                              >
+                                <span>{ms.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {item.submenu === "add-option" && isSubOpen && target.kind === "question" && (
+                          <div className="sb-ctx-opt-form" data-testid="ic-ctx-option-form">
+                            <input
+                              type="text"
+                              autoFocus
+                              placeholder="Option text…"
+                              value={ctxOptionDraft}
+                              onChange={(e) => setCtxOptionDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  submitCtxOption(target.ask.id);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="sb-btn sb-small sb-primary"
+                              disabled={!ctxOptionDraft.trim()}
+                              onClick={() => submitCtxOption(target.ask.id)}
+                            >
+                              Add
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           );
         })()}
+      {composer && (
+        <StartBrainstormComposer
+          x={composer.x}
+          y={composer.y}
+          submitting={composer.submitting}
+          onCancel={() => setComposer(null)}
+          onSubmit={(q) => void submitStartBrainstorm(q)}
+        />
+      )}
       {creatingFeature && plan && (
-        <form
+        <div
           className="sb-create-pop"
+          role="dialog"
+          aria-label="New feature"
           data-testid="ic-create-feature-dialog"
           style={creatingFeature.anchor ? { left: creatingFeature.anchor.x, top: creatingFeature.anchor.y } : undefined}
-          onSubmit={(e) => void submitCreateFeature(e)}
         >
           <div className="sb-create-head">
-            <h4>New feature</h4>
+            <h4>
+              {creatingFeature.depLink?.kind === "dependent"
+                ? "Add dependent feature"
+                : creatingFeature.depLink?.kind === "prerequisite"
+                  ? "Add prerequisite feature"
+                  : "New feature"}
+            </h4>
             <button type="button" className="sb-unlink" aria-label="Close" onClick={() => setCreatingFeature(null)}>
               ×
             </button>
           </div>
+          {creatingFeature.depLink && (
+            <div className="sb-create-dep" data-testid="ic-create-feature-dep-banner">
+              <span>
+                {creatingFeature.depLink.kind === "dependent" ? "Depends on " : "Prerequisite for "}
+                <strong>{creatingFeature.depLink.featureTitle}</strong>
+              </span>
+              <button
+                type="button"
+                className="sb-unlink"
+                title="Remove dependency link"
+                aria-label="Remove dependency link"
+                onClick={() => setCreatingFeature((prev) => (prev ? { ...prev, depLink: undefined } : null))}
+              >
+                ×
+              </button>
+            </div>
+          )}
           <label className="sb-create-field">
             <span>Feature name</span>
             <input
@@ -2406,6 +3449,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               data-testid="ic-create-feature-title"
               value={creatingFeature.title}
               onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, title: e.target.value, error: null } : null))}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void submitCreateFeature();
+                }
+              }}
             />
           </label>
           <div className="sb-create-row">
@@ -2433,6 +3483,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 data-testid="ic-create-feature-sequence"
                 value={creatingFeature.sequence}
                 onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, sequence: e.target.value, error: null } : null))}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void submitCreateFeature();
+                  }
+                }}
               />
             </label>
           </div>
@@ -2444,6 +3501,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               data-testid="ic-create-feature-desc"
               value={creatingFeature.description}
               onChange={(e) => setCreatingFeature((prev) => (prev ? { ...prev, description: e.target.value } : null))}
+              onKeyDown={(e) => e.stopPropagation()}
             />
           </label>
           {creatingFeature.error && <span className="sb-seq-err">{creatingFeature.error}</span>}
@@ -2451,11 +3509,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             <button type="button" className="sb-btn sb-small" onClick={() => setCreatingFeature(null)}>
               Cancel
             </button>
-            <button type="submit" className="sb-btn sb-primary sb-small" data-testid="ic-create-feature-submit" disabled={creatingFeature.submitting}>
+            <button
+              type="button"
+              className="sb-btn sb-primary sb-small"
+              data-testid="ic-create-feature-submit"
+              disabled={creatingFeature.submitting}
+              onClick={() => void submitCreateFeature()}
+            >
               {creatingFeature.submitting ? "Adding…" : "Create feature"}
             </button>
           </div>
-        </form>
+        </div>
       )}
       {pickedArc && plan && (() => {
         const fromCard = plan.cards[pickedArc.from];
@@ -2555,13 +3619,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         );
       })()}
       {data?.truncated && <div className="sb-cut">Too many cards to show them all.</div>}
-      {!think && goal && layout && (layout.depArcs.length > 0 || layout.plots.some((p) => p.miniRoad)) && (
-        <div className="sb-legend" aria-label="Feature status legend">
-          <span><i className="sb-dot sb-s-done" /> Done</span>
-          <span><i className="sb-dot sb-s-prog" /> Active</span>
-          <span><i className="sb-wait-dot" /> Waiting</span>
-          <span className="sb-legend-arrow">→ Prerequisite</span>
+      {inBrainstorm ? (
+        <div className="sb-legend" aria-label="Brainstorm legend">
+          <span><i className="sb-dot sb-s-block" /> Open decision</span>
+          <span><i className="sb-dot sb-s-done" /> Chosen path</span>
         </div>
+      ) : (
+        goal &&
+        layout &&
+        (layout.depArcs.length > 0 || layout.plots.some((p) => p.miniRoad)) && (
+          <div className="sb-legend" aria-label="Feature status legend">
+            <span><i className="sb-dot sb-s-done" /> Done</span>
+            <span><i className="sb-dot sb-s-prog" /> Active</span>
+            <span><i className="sb-wait-dot" /> Waiting</span>
+            <span className="sb-legend-arrow">→ Prerequisite</span>
+          </div>
+        )
       )}
     </div>
   );

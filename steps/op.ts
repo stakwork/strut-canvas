@@ -115,6 +115,72 @@ const presentKeys = (props: Record<string, unknown>, keys: readonly string[]) =>
   keys.filter((k) => props[k] !== undefined && props[k] !== null);
 
 const DEPENDS_ON = "DEPENDS_ON";
+const PARENT_OF = "PARENT_OF";
+const ABOUT = "ABOUT";
+const PRODUCED = "PRODUCED";
+const OUTCOME_VALUES = new Set(["worked_well", "mixed", "revisit"]);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function editQuestionExt(ctx: any, ref: string, nodeData: Record<string, unknown>, toDelete: string[]) {
+  const payload = {
+    ref_id: ref,
+    ...(Object.keys(nodeData).length ? { node_data: nodeData } : {}),
+    ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+  };
+  try {
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  } catch (err) {
+    const msg = String((err as { message?: unknown })?.message ?? err);
+    if (!/attribute is not declared/i.test(msg)) throw err;
+    await call(
+      ctx,
+      "graph/create-schema",
+      {
+        type: QUESTION,
+        attributes: {
+          outcome: "?string",
+          outcome_note: "?string",
+          outcome_at: "?string",
+          outcome_by: "?string",
+          anchor_hint: "?string",
+        },
+      },
+      WHO,
+    );
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function initOfQuestion(ctx: any, qRef: string): Promise<string | null> {
+  let cur = qRef;
+  const seen = new Set<string>([cur]);
+  for (let i = 0; i < 24; i++) {
+    const parents = await linked(ctx, cur, PARENT_OF, "reverse", { who: WHO });
+    const next = parents.find((p) => !seen.has(p.ref_id));
+    if (!next) break;
+    seen.add(next.ref_id);
+    cur = next.ref_id;
+  }
+  const abouts = await linked(ctx, cur, ABOUT, "forward", { who: WHO });
+  const aboutNodes = await getNodes(ctx, abouts.map((a) => a.ref_id), WHO);
+  for (const a of aboutNodes.values()) {
+    if (!live(a.properties)) continue;
+    if (a.node_type === INITIATIVE) return a.ref_id;
+    if (a.node_type === MILESTONE) {
+      const inits = await linked(ctx, a.ref_id, HAS_MILESTONE, "reverse", { who: WHO });
+      const initNodes = await getNodes(ctx, inits.map((x) => x.ref_id), WHO);
+      for (const ini of initNodes.values()) {
+        if (live(ini.properties) && ini.node_type === INITIATIVE) return ini.ref_id;
+      }
+    }
+    if (a.node_type === FEATURE) {
+      const ini = await initOfFeature(ctx, a.ref_id);
+      if (ini) return ini;
+    }
+  }
+  return null;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function initOfFeature(ctx: any, featRef: string): Promise<string | null> {
@@ -189,13 +255,15 @@ export default defineStep({
     "any other value clears it; clears any suggested status) | confirm_status { ref_id } | dismiss_status { ref_id } | " +
     "link_work { ref_id, kind: chat|job, value, text?, reason? } | unlink_work { ref_id, kind: chat|job, value } | " +
     "add_dep { ref_id, target } | remove_dep { ref_id, target } (feature dependencies within the same initiative, rejecting self-edges and cycles) | " +
+    "move_feature { ref_id, target } (move a feature to another milestone in the same initiative) | " +
     "edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
     "it can be restored; refused once work has started on it) | restore { ref_id } | add { kind, parent?, text } (kind initiative, " +
-    "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text } | add_option { parent, text } | " +
-    "choose { ref_id, reason? } | unchoose { ref_id, reason? }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
+    "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text, value? } | add_option { parent, text, value? } | " +
+    "choose { ref_id, reason? } | unchoose { ref_id, reason? } | set_outcome { ref_id, value?, text? } | " +
+    "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "add_dep", "remove_dep", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "set_outcome", "merge_brainstorm"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -481,8 +549,65 @@ export default defineStep({
           text: `Removed dependency: "${label(a.properties)}" no longer depends on "${targetLabel}".`,
         };
       }
+      case "move_feature": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        const [feat, dest] = await Promise.all([get(ref), get(target)]);
+        if (feat.node_type !== FEATURE) throw new Error(`${WHO}: move_feature requires a Feature as ref_id, not a ${feat.node_type}`);
+        if (dest.node_type !== MILESTONE) throw new Error(`${WHO}: move_feature requires a Milestone as target, not a ${dest.node_type}`);
+        const [initF, destInits] = await Promise.all([
+          initOfFeature(ctx, ref),
+          linked(ctx, target, HAS_MILESTONE, "reverse", { who: WHO }),
+        ]);
+        const destInitNodes = await getNodes(ctx, destInits.map((i) => i.ref_id), WHO);
+        const initD = [...destInitNodes.values()].find((n) => live(n.properties) && n.node_type === INITIATIVE)?.ref_id ?? null;
+        if (!initF || !initD || initF !== initD) {
+          throw new Error(`${WHO}: "${label(feat.properties)}" and milestone "${label(dest.properties)}" must belong to the same initiative`);
+        }
+        const curParents = await linked(ctx, ref, HAS_FEATURE, "reverse", { who: WHO });
+        const hasTarget = curParents.some((p) => p.ref_id === target);
+        const others = curParents.filter((p) => p.ref_id !== target);
+        if (hasTarget && others.length === 0) {
+          return {
+            op: "move_feature",
+            ref_id: ref,
+            target,
+            already: true,
+            text: `"${label(feat.properties)}" is already in milestone "${label(dest.properties)}".`,
+          };
+        }
+        if (!hasTarget) {
+          await call(ctx, "graph/create-triplet", { source_ref_id: target, edge_type: HAS_FEATURE, target_ref_id: ref }, WHO);
+        }
+        for (const p of others) {
+          await call(ctx, "graph/delete-edge", { source_ref_id: p.ref_id, edge_type: HAS_FEATURE, target_ref_id: ref }, WHO);
+        }
+        return {
+          op: "move_feature",
+          ref_id: ref,
+          target,
+          already: false,
+          text: `Moved "${label(feat.properties)}" to milestone "${label(dest.properties)}".`,
+        };
+      }
       case "choose": {
-        const r = await choose(ctx, need(cfg.ref_id, "ref_id"), cfg.reason?.trim() || "chosen", WHO);
+        const ref = need(cfg.ref_id, "ref_id");
+        // Switching choices in one click: if a different sibling option under the same question is already chosen, un-choose it first.
+        const parents = await linked(ctx, ref, PARENT_OF, "reverse", { who: WHO });
+        for (const p of parents) {
+          const siblings = await linked(ctx, p.ref_id, PARENT_OF, "forward", { types: [OPTION], who: WHO });
+          const otherIds = siblings.map((s) => s.ref_id).filter((id) => id !== ref);
+          if (!otherIds.length) continue;
+          const sibNodes = await getNodes(ctx, otherIds, WHO);
+          for (const s of sibNodes.values()) {
+            if (live(s.properties) && s.properties["state"] === "chosen") {
+              await unchoose(ctx, s.ref_id, "switched choice", WHO);
+              const callAloud = ["state_call_job", "state_call_lines"].filter((k) => s.properties[k] !== undefined && s.properties[k] !== null);
+              if (callAloud.length) await call(ctx, "graph/edit-node", { ref_id: s.ref_id, properties_to_be_deleted: callAloud }, WHO);
+            }
+          }
+        }
+        const r = await choose(ctx, ref, cfg.reason?.trim() || "chosen", WHO);
         return { op: cfg.op, ref_id: r.ref_id, text: `Chose "${clip(String(r.text ?? ""), 80)}".` };
       }
       case "unchoose": {
@@ -509,7 +634,211 @@ export default defineStep({
         const isQ = cfg.op === "add_question";
         const text = need(cfg.text, "text");
         const r = await addByPerson(ctx, { kind: isQ ? "question" : "option", text, parent: cfg.parent?.trim() || undefined, about: cfg.about?.trim() || undefined }, WHO);
+        const extra = cfg.value?.trim();
+        if (isQ && extra) {
+          await editQuestionExt(ctx, r.ref_id, { anchor_hint: extra }, []);
+        } else if (!isQ && extra) {
+          let makes: string[] = [];
+          try {
+            const parsed = JSON.parse(extra);
+            if (Array.isArray(parsed)) makes = parsed.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, 12);
+          } catch {
+            makes = extra.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 12);
+          }
+          if (makes.length) {
+            await call(ctx, "graph/edit-node", { ref_id: r.ref_id, node_data: { makes: JSON.stringify(makes) } }, WHO);
+          }
+        }
         return { op: cfg.op, ref_id: r.ref_id, root: r.root, written: [{ ref_id: r.ref_id, node_type: r.node_type, name: text }], text: `Added your ${isQ ? "question" : "option"} "${clip(text, 80)}".` };
+      }
+      case "set_outcome": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== QUESTION) throw new Error(`${WHO}: set_outcome is for a Question, not a ${n.node_type}`);
+        const data: Record<string, unknown> = {};
+        const toDelete: string[] = [];
+        let nextOutcome: string | null = typeof n.properties["outcome"] === "string" ? n.properties["outcome"] : null;
+        let nextNote: string = typeof n.properties["outcome_note"] === "string" ? n.properties["outcome_note"] : "";
+        if (cfg.value !== undefined) {
+          const v = cfg.value.trim().toLowerCase();
+          if (!v) {
+            nextOutcome = null;
+            for (const k of ["outcome", "outcome_at", "outcome_by"]) {
+              if (n.properties[k] !== undefined && n.properties[k] !== null) toDelete.push(k);
+            }
+          } else {
+            if (!OUTCOME_VALUES.has(v)) throw new Error(`${WHO}: outcome must be worked_well, mixed, or revisit (got "${v}")`);
+            nextOutcome = v;
+            data["outcome"] = v;
+            data["outcome_at"] = new Date().toISOString();
+            data["outcome_by"] = by ?? "person";
+          }
+        }
+        if (cfg.text !== undefined) {
+          const note = cfg.text.trim();
+          nextNote = note;
+          if (!note) {
+            if (n.properties["outcome_note"] !== undefined && n.properties["outcome_note"] !== null) toDelete.push("outcome_note");
+          } else {
+            data["outcome_note"] = note;
+            if (!data["outcome_at"]) data["outcome_at"] = new Date().toISOString();
+            if (!data["outcome_by"]) data["outcome_by"] = by ?? "person";
+          }
+        }
+        if (Object.keys(data).length || toDelete.length) {
+          await editQuestionExt(ctx, ref, data, toDelete);
+        }
+        return {
+          op: "set_outcome",
+          ref_id: ref,
+          outcome: nextOutcome,
+          outcome_note: nextNote,
+          text: nextOutcome
+            ? `Saved outcome (${nextOutcome.replace(/_/g, " ")}) on "${label(n.properties)}".`
+            : `Updated outcome review on "${label(n.properties)}".`,
+        };
+      }
+      case "merge_brainstorm": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        const rawSpec = need(cfg.value, "value");
+        const q = await get(ref);
+        if (q.node_type !== QUESTION) throw new Error(`${WHO}: merge_brainstorm requires a Question as ref_id, not a ${q.node_type}`);
+        const initRef = await initOfQuestion(ctx, ref);
+        if (!initRef) throw new Error(`${WHO}: brainstorm "${label(q.properties)}" does not lead to a live initiative`);
+        let spec: { features?: Array<{ title?: string; step?: number; depsIdx?: number[]; optionId?: string }>; optionIds?: string[] };
+        try {
+          spec = JSON.parse(rawSpec);
+        } catch {
+          throw new Error(`${WHO}: merge_brainstorm value must be JSON { features: [...] }`);
+        }
+        const features = (Array.isArray(spec?.features) ? spec.features : [])
+          .map((f) => ({
+            title: String(f?.title ?? "").trim(),
+            step: typeof f?.step === "number" && Number.isInteger(f.step) && f.step >= 1 ? f.step : undefined,
+            depsIdx: Array.isArray(f?.depsIdx) ? f.depsIdx.filter((i) => Number.isInteger(i) && i >= 0) : [],
+            optionId: typeof f?.optionId === "string" && f.optionId.trim() ? f.optionId.trim() : undefined,
+          }))
+          .filter((f) => f.title.length > 0)
+          .slice(0, 20);
+        if (!features.length) throw new Error(`${WHO}: merge_brainstorm needs at least one feature title`);
+        const optIds = [...new Set((Array.isArray(spec?.optionIds) ? spec.optionIds : []).map((x) => String(x ?? "").trim()).filter(Boolean))];
+        const validOptNodes = optIds.length ? await getNodes(ctx, optIds, WHO) : new Map();
+        const validOptSet = new Set([...validOptNodes.values()].filter((o) => live(o.properties) && o.node_type === OPTION).map((o) => o.ref_id));
+
+        const written: Array<{ ref_id: string; node_type: string; name: string }> = [];
+        let msRef = target;
+        let msName = "";
+        let createdMs = false;
+        if (target === "__new__") {
+          const msTitle = (cfg.text?.trim() || label(q.properties, "New milestone")).slice(0, 120);
+          const msLinks = await linked(ctx, initRef, HAS_MILESTONE, "forward", { who: WHO });
+          const gotMs = await getNodes(ctx, msLinks.map((m) => m.ref_id), WHO);
+          const liveMs = [...gotMs.values()].filter((m) => live(m.properties));
+          const seq = Math.max(0, ...liveMs.map((m) => Number(m.properties["sequence"]) || 0)) + 1;
+          const r = await call(
+            ctx,
+            "graph/create-triplet",
+            {
+              source_ref_id: initRef,
+              edge_type: HAS_MILESTONE,
+              target_type: MILESTONE,
+              target_data: {
+                name: msTitle,
+                sequence: seq,
+                status: "planned",
+                description: `Created from brainstorm: ${label(q.properties)}`,
+                ...stamp(),
+              },
+            },
+            WHO,
+          );
+          msRef = r?.target_ref_id ?? r?.ref_id;
+          if (!msRef) throw new Error(`${WHO}: creating destination milestone failed`);
+          msName = msTitle;
+          createdMs = true;
+          written.push({ ref_id: msRef, node_type: MILESTONE, name: msTitle });
+          await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: PRODUCED, target_ref_id: msRef, create_schema_if_missing: true }, WHO);
+          for (const oid of validOptSet) {
+            await call(ctx, "graph/create-triplet", { source_ref_id: oid, edge_type: PRODUCED, target_ref_id: msRef, create_schema_if_missing: true }, WHO);
+          }
+        } else {
+          const dest = await get(target);
+          if (dest.node_type !== MILESTONE) throw new Error(`${WHO}: merge_brainstorm target must be a Milestone or "__new__", not a ${dest.node_type}`);
+          const destInits = await linked(ctx, target, HAS_MILESTONE, "reverse", { who: WHO });
+          const destInitNodes = await getNodes(ctx, destInits.map((i) => i.ref_id), WHO);
+          const destInit = [...destInitNodes.values()].find((n) => live(n.properties) && n.node_type === INITIATIVE)?.ref_id ?? null;
+          if (destInit !== initRef) throw new Error(`${WHO}: destination milestone "${label(dest.properties)}" must belong to the same initiative`);
+          msName = label(dest.properties);
+        }
+
+        // Compute existing max sequence in destination milestone so new steps append cleanly.
+        const existingLinks = await linked(ctx, msRef, HAS_FEATURE, "forward", { who: WHO });
+        const existingNodes = await getNodes(ctx, existingLinks.map((f) => f.ref_id), WHO);
+        let stepOffset = 0;
+        for (const f of existingNodes.values()) {
+          if (!live(f.properties)) continue;
+          const s = Number(f.properties["sequence"]);
+          if (Number.isInteger(s) && s > stepOffset) stepOffset = s;
+        }
+
+        const createdIds: string[] = [];
+        for (let idx = 0; idx < features.length; idx++) {
+          const f = features[idx]!;
+          const seq = f.step !== undefined ? stepOffset + f.step : features.length > 1 ? stepOffset + idx + 1 : undefined;
+          const fData: Record<string, unknown> = {
+            name: f.title,
+            status: "planned",
+            description: `Produced by brainstorm: ${label(q.properties)}`,
+            ...(seq !== undefined ? { sequence: seq } : {}),
+            ...stamp(),
+          };
+          const fr = await call(
+            ctx,
+            "graph/create-triplet",
+            { source_ref_id: msRef, edge_type: HAS_FEATURE, target_type: FEATURE, target_data: fData },
+            WHO,
+          );
+          const fRef = fr?.target_ref_id ?? fr?.ref_id;
+          if (!fRef) throw new Error(`${WHO}: creating feature "${f.title}" failed`);
+          createdIds.push(fRef);
+          written.push({ ref_id: fRef, node_type: FEATURE, name: f.title });
+          await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: PRODUCED, target_ref_id: fRef, create_schema_if_missing: true }, WHO);
+          const optForFeat = f.optionId && validOptSet.has(f.optionId) ? f.optionId : null;
+          if (optForFeat) {
+            await call(ctx, "graph/create-triplet", { source_ref_id: optForFeat, edge_type: PRODUCED, target_ref_id: fRef, create_schema_if_missing: true }, WHO);
+          } else {
+            for (const oid of validOptSet) {
+              await call(ctx, "graph/create-triplet", { source_ref_id: oid, edge_type: PRODUCED, target_ref_id: fRef, create_schema_if_missing: true }, WHO);
+            }
+          }
+        }
+
+        // Wire intra-batch DEPENDS_ON edges (prerequisite -> dependent means dependent -[:DEPENDS_ON]-> prerequisite).
+        for (let idx = 0; idx < features.length; idx++) {
+          const f = features[idx]!;
+          const depRef = createdIds[idx]!;
+          for (const preIdx of f.depsIdx) {
+            if (preIdx < idx && createdIds[preIdx]) {
+              await call(
+                ctx,
+                "graph/create-triplet",
+                { source_ref_id: depRef, edge_type: DEPENDS_ON, target_ref_id: createdIds[preIdx]!, create_schema_if_missing: true },
+                WHO,
+              );
+            }
+          }
+        }
+
+        return {
+          op: "merge_brainstorm",
+          ref_id: ref,
+          target: msRef,
+          created_milestone: createdMs,
+          feature_refs: createdIds,
+          written,
+          text: `Added ${createdIds.length} feature${createdIds.length === 1 ? "" : "s"} to ${createdMs ? `new milestone "${msName}"` : `"${msName}"`}.`,
+        };
       }
       case "accept":
       case "drop":
@@ -569,7 +898,22 @@ export default defineStep({
         else {
           const ms = await linked(ctx, par.ref_id, HAS_MILESTONE, "forward", { who: WHO });
           const got = await getNodes(ctx, ms.map((m) => m.ref_id), WHO);
-          const seq = Math.max(0, ...[...got.values()].filter((m) => live(m.properties)).map((m) => Number(m.properties["sequence"]) || 0)) + 1;
+          const liveMs = [...got.values()].filter((m) => live(m.properties));
+          const afterId = cfg.target?.trim() || "";
+          const afterNode = afterId ? liveMs.find((m) => m.ref_id === afterId) : undefined;
+          let seq: number;
+          if (afterNode) {
+            const afterSeq = Number(afterNode.properties["sequence"]) || 0;
+            seq = afterSeq + 1;
+            const toShift = liveMs.filter((m) => m.ref_id !== afterId && (Number(m.properties["sequence"]) || 0) >= seq);
+            await Promise.all(
+              toShift.map((m) =>
+                call(ctx, "graph/edit-node", { ref_id: m.ref_id, node_data: { sequence: (Number(m.properties["sequence"]) || 0) + 1 } }, WHO),
+              ),
+            );
+          } else {
+            seq = Math.max(0, ...liveMs.map((m) => Number(m.properties["sequence"]) || 0)) + 1;
+          }
           data = { name: text, sequence: seq, status: "planned", ...stamp() };
         }
         const r = await call(ctx, "graph/create-triplet", { source_ref_id: par.ref_id, edge_type: spec.edge, target_type: spec.type, target_data: data }, WHO);

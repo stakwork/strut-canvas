@@ -38,7 +38,9 @@ When unsure which pace fits, take the slow one and ask. If the person's words as
 
 ## Milestones: names and order
 
-- Milestones break the whole initiative into its **logical slices**, in the order they should be built. The name explains each slice to the person in plain words.
+- Milestones break the whole initiative into **logical deliverable stages** toward the goal, in the order they should be built — from foundational prerequisites up to final launch or pilot. The name explains each deliverable to the person in plain words.
+- **Do not append a new milestone for every new piece of feedback.** When new feedback or requirements arrive, fit them into the existing deliverable milestone they belong to, or place them as a prerequisite stage before downstream launch milestones. Guide the person to keep every initiative structured around four connected parts: the **goal** (initiative and brief), **logical deliverables** (ordered milestones), the **inventory of work** that makes up each deliverable (stories, requirements, and ordered feature mini-roadmaps), and the **open questions and brainstorms** attached to the specific stage they affect.
+- **Organize features as a mini-roadmap inside each milestone.** Whenever adding or organizing features under a milestone, use `sequence` and `DEPENDS_ON` edges to lay out the steps: parallelize work that can run in parallel, and add `DEPENDS_ON` edges for work that depends on earlier features.
 - **A milestone name is a short plain phrase, about 4 to 10 words, that says what the slice delivers.** Either what gets built ("Implement the data model and backend APIs") or what a person can then do ("The user can take a screenshot"). Pick whichever fits the slice.
 - Not a slogan ("See it", "Fix it"): it tells the person nothing. Not an essay either: no long sentences, lists, "and also" chains, or version prefixes ("v1 ·", "Later (v2) ·"). Keep jargon out.
 - Detail goes in the stories and requirements, not the name.

@@ -5,7 +5,7 @@
 // the act changes nothing it knows how to draw. Pure.
 import { stateOf, wouldCreateCycle, type Card, type OpsInput, type Plan } from "./plan";
 import type { Why } from "./why";
-import type { Brainstorms } from "./brainstorm";
+import type { Brainstorms, OutcomeVerdict } from "./brainstorm";
 
 const without = (list: string[] | undefined, gone: ReadonlySet<string>) => (list ?? []).filter((x) => !gone.has(x));
 
@@ -74,6 +74,30 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
     if (nextBlocks.length) blocks[input.target] = nextBlocks;
     else delete blocks[input.target];
     return { ...plan, deps, blocks };
+  }
+  if (input.op === "move_feature" && input.target) {
+    const dest = plan.cards[input.target];
+    if (!dest || dest.pencil || c.role !== "work" || dest.role !== "group") return null;
+    const oldParent = plan.parent[c.id];
+    if (oldParent === dest.id) return null;
+    const kids = { ...plan.kids };
+    if (oldParent && kids[oldParent]) {
+      kids[oldParent] = kids[oldParent]!.filter((x) => x !== c.id);
+    }
+    const destKids = [...(kids[dest.id] ?? []).filter((x) => x !== c.id), c.id].sort((x, y) => {
+      const a = plan.cards[x]!, b = plan.cards[y]!;
+      if (a.role !== "work" || b.role !== "work") return a.seq - b.seq || a.title.localeCompare(b.title);
+      const sa = typeof a.props["sequence"] === "number", sb = typeof b.props["sequence"] === "number";
+      if (sa !== sb) return sa ? -1 : 1;
+      if (sa && sb && a.seq !== b.seq) return a.seq - b.seq;
+      if (!sa) {
+        const pa = stateOf(a.status) === "idle" ? 1 : 0, pb = stateOf(b.status) === "idle" ? 1 : 0;
+        if (pa !== pb) return pa - pb;
+      }
+      return a.seq - b.seq || a.title.localeCompare(b.title);
+    });
+    kids[dest.id] = destKids;
+    return { ...plan, kids, parent: { ...plan.parent, [c.id]: dest.id } };
   }
   let next: Card | null = null;
   if (input.op === "edit" && input.field && input.value !== undefined) {
@@ -180,6 +204,22 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
     if (!still) for (const k of asker.options) if (choices[k]?.state === "rejected") choices[k] = { ...choices[k]!, state: "open" };
     return { ...b, choices, asks: { ...b.asks, [asker.id]: { ...asker, open: !still } } };
   }
+  if (input.op === "set_outcome" && q) {
+    const nextOutcome: OutcomeVerdict | null =
+      input.value !== undefined
+        ? input.value === "worked_well" || input.value === "mixed" || input.value === "revisit"
+          ? input.value
+          : null
+        : q.outcome;
+    const nextNote = input.text !== undefined ? input.text.trim() : q.outcomeNote;
+    return {
+      ...b,
+      asks: {
+        ...b.asks,
+        [id]: { ...q, outcome: nextOutcome, outcomeNote: nextNote, outcomeAt: new Date().toISOString() },
+      },
+    };
+  }
   if (input.op === "edit" && input.field === "text" && input.value) {
     if (q) return { ...b, asks: { ...b.asks, [id]: { ...q, text: input.value } } };
     if (o) return { ...b, choices: { ...b.choices, [id]: { ...o, text: input.value } } };
@@ -199,7 +239,12 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
     const asks = Object.fromEntries(Object.entries(b.asks).filter(([k]) => !gone.has(k)).map(([k, a]) => [k, { ...a, options: without(a.options, gone), subs: without(a.subs, gone) }]));
     const choices = Object.fromEntries(Object.entries(b.choices).filter(([k]) => !gone.has(k)).map(([k, c]) => [k, { ...c, asks: without(c.asks, gone) }]));
     const byCard = Object.fromEntries(Object.entries(b.byCard).map(([k, list]) => [k, without(list, gone)]));
-    return { asks, choices, byCard };
+    const producedBy = Object.fromEntries(
+      Object.entries(b.producedBy ?? {})
+        .map(([k, list]) => [k, without(list, gone)])
+        .filter(([, list]) => list.length > 0),
+    );
+    return { asks, choices, byCard, producedBy };
   }
   return null;
 }

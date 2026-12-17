@@ -16,6 +16,9 @@ import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
 import { callRefsOf } from "./transcript";
+import type { CardArtifact } from "./artifacts";
+
+export type { CardArtifact } from "./artifacts";
 
 const FIND = "graph/find";
 /** graph/find's largest page. */
@@ -213,12 +216,13 @@ export interface CardWork {
   jobs: CardJob[];
   prs: Array<{ url?: string; repo?: string | null; number?: number | null; state: string; failing: string[]; title?: string }>;
   repos: string[];
-  artifacts: Array<{ id: string; kind: string; title: string; url?: string; job: string }>;
+  artifacts: CardArtifact[];
   suggested_status?: SuggestedStatus;
 }
 export interface Work {
   work: Record<string, CardWork>;
   jobs_by_ref: Record<string, CardJob[]>;
+  artifacts_by_ref?: Record<string, CardArtifact[]>;
   links: Record<string, CardLink[]>;
   suggested_by_ref?: Record<string, SuggestedStatus>;
 }
@@ -293,8 +297,8 @@ export function useWork(plan: Plan | undefined, goal: string | null, feed: numbe
   const q = useQuery({
     queryKey: ["ic", "work", goal, features.length, rev],
     enabled: !!plan && !!goal,
-    // The quick read, for every card on the map: its links and whether their jobs are working now.
-    queryFn: () => client.run<Work>("stadeum/canvas/work", { features: features.map((id) => ({ ref_id: id, name: plan!.cards[id]!.title })), also, detail: false }),
+    // One call for the open goal's map: links, job states, PRs, and curated deliverables across Initiatives, Milestones, and Features.
+    queryFn: () => client.run<Work>("stadeum/canvas/work", { features: features.map((id) => ({ ref_id: id, name: plan!.cards[id]!.title })), also, detail: true }),
     staleTime: 60_000,
     placeholderData: (prev) => (prev && goal ? prev : undefined),
     // While a job or chat on these cards runs, look again now and then; otherwise only when the plan changes.
@@ -418,7 +422,10 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "add_option":
     case "choose":
     case "unchoose":
+    case "set_outcome":
       return TREE_READS;
+    case "merge_brainstorm":
+      return new Set([...PLAN_READS, ...TREE_READS]);
     case "accept":
     case "drop":
     case "reset":
@@ -430,6 +437,7 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "unlink_work":
     case "add_dep":
     case "remove_dep":
+    case "move_feature":
       return PLAN_READS;
   }
   const id = input.ref_id;

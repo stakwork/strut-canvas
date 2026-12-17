@@ -255,9 +255,10 @@ interface DockProps {
   onOpen: () => void;
   onClose: () => void;
   shift: number;
-  /** A turn the canvas itself sends (its right-click menu); a new `n` is a new turn. With `session`, that
-   *  conversation opens first and the turn goes there (Ask Jamie on a call's action item); with no `text`, it only opens. */
-  ask?: { text?: string; session?: string; n: number } | null;
+  /** A turn the canvas itself sends (its right-click menu or Start brainstorm); a new `n` is a new turn. With
+   *  `session`, that conversation opens first and the turn goes there; explicit `about` overrides the live canvas
+   *  context (e.g. a brand-new brainstorm before the graph refresh lands). */
+  ask?: { text?: string; session?: string; about?: string; n: number } | null;
   /** A job to show (a press on it under Working now); a new `n` is a new press. */
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
@@ -292,8 +293,15 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, sta
     if (!ask || asked.current === ask.n) return;
     asked.current = ask.n;
     if (ask.session) jamie.open(ask.session);
-    // A turn from elsewhere than the canvas (the Calls page) carries its own context, not what is picked here.
-    if (ask.text) void jamie.say(ask.text, ask.session ? { session: ask.session, about: "" } : {});
+    // Explicit `ask.about` wins (e.g. a newly created brainstorm before graph re-read finishes);
+    // a handoff from elsewhere (the Calls page: `ask.session` without `ask.about`) sends its own context alone.
+    if (ask.text) {
+      const opts: SayOpts = {};
+      if (ask.session) opts.session = ask.session;
+      if (ask.about !== undefined) opts.about = ask.about;
+      else if (ask.session) opts.about = "";
+      void jamie.say(ask.text, opts);
+    }
   }, [ask, jamie]);
   // As the Jamie app opens a job: the conversation that started it, scrolled to its card. A job no conversation
   // of this app's started (one begun elsewhere) shows as its own card at the top of the chat.
