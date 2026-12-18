@@ -121,6 +121,35 @@ const PRODUCED = "PRODUCED";
 const OUTCOME_VALUES = new Set(["worked_well", "mixed", "revisit"]);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function editOptionExt(ctx: any, ref: string, nodeData: Record<string, unknown>, toDelete: string[]) {
+  const payload = {
+    ref_id: ref,
+    ...(Object.keys(nodeData).length ? { node_data: nodeData } : {}),
+    ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+  };
+  try {
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  } catch (err) {
+    const msg = String((err as { message?: unknown })?.message ?? err);
+    if (!/attribute is not declared/i.test(msg)) throw err;
+    await call(
+      ctx,
+      "graph/create-schema",
+      {
+        type: OPTION,
+        attributes: {
+          minimized: "?boolean",
+          minimized_by: "?string",
+          minimized_at: "?int",
+        },
+      },
+      WHO,
+    );
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function editQuestionExt(ctx: any, ref: string, nodeData: Record<string, unknown>, toDelete: string[]) {
   const payload = {
     ref_id: ref,
@@ -259,11 +288,11 @@ export default defineStep({
     "edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
     "it can be restored; refused once work has started on it) | restore { ref_id } | add { kind, parent?, text } (kind initiative, " +
     "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text, value? } | add_option { parent, text, value? } | " +
-    "choose { ref_id, reason? } | unchoose { ref_id, reason? } | set_outcome { ref_id, value?, text? } | " +
+    "choose { ref_id, reason? } | unchoose { ref_id, reason? } | minimize { ref_id } | revive { ref_id } | set_outcome { ref_id, value?, text? } | " +
     "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "set_outcome", "merge_brainstorm"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "link_work", "unlink_work", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "set_outcome", "merge_brainstorm"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -592,6 +621,7 @@ export default defineStep({
       }
       case "choose": {
         const ref = need(cfg.ref_id, "ref_id");
+        const before = await get(ref);
         // Switching choices in one click: if a different sibling option under the same question is already chosen, un-choose it first.
         const parents = await linked(ctx, ref, PARENT_OF, "reverse", { who: WHO });
         for (const p of parents) {
@@ -608,6 +638,10 @@ export default defineStep({
           }
         }
         const r = await choose(ctx, ref, cfg.reason?.trim() || "chosen", WHO);
+        if (isTrue(before.properties["minimized"])) {
+          const toDel = presentKeys(before.properties, ["minimized_by", "minimized_at"]);
+          await editOptionExt(ctx, ref, { minimized: false }, toDel);
+        }
         return { op: cfg.op, ref_id: r.ref_id, text: `Chose "${clip(String(r.text ?? ""), 80)}".` };
       }
       case "unchoose": {
@@ -618,6 +652,40 @@ export default defineStep({
         const callAloud = ["state_call_job", "state_call_lines"].filter((k) => before.properties[k] !== undefined && before.properties[k] !== null);
         if (callAloud.length) await call(ctx, "graph/edit-node", { ref_id: ref, properties_to_be_deleted: callAloud }, WHO);
         return { op: cfg.op, ref_id: r.ref_id, text: `Took back "${clip(String(r.text ?? ""), 80)}".` };
+      }
+      case "minimize": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== OPTION) throw new Error(`${WHO}: minimize is for an Option, not a ${n.node_type}`);
+        if (n.properties["state"] === "chosen") {
+          throw new Error(`${WHO}: "${label(n.properties)}" is currently chosen — un-choose it before minimizing.`);
+        }
+        const who = by ?? "person";
+        await editOptionExt(ctx, ref, { minimized: true, minimized_by: who, minimized_at: Date.now() }, []);
+        return {
+          op: "minimize",
+          ref_id: ref,
+          node_type: OPTION,
+          minimized: true,
+          minimized_by: who,
+          text: `Minimized "${label(n.properties)}".`,
+        };
+      }
+      case "revive": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== OPTION) throw new Error(`${WHO}: revive is for an Option, not a ${n.node_type}`);
+        const toDel = presentKeys(n.properties, ["minimized_by", "minimized_at"]);
+        if (isTrue(n.properties["minimized"]) || toDel.length) {
+          await editOptionExt(ctx, ref, { minimized: false }, toDel);
+        }
+        return {
+          op: "revive",
+          ref_id: ref,
+          node_type: OPTION,
+          minimized: false,
+          text: `Revived "${label(n.properties)}".`,
+        };
       }
       case "remove": {
         const r = await removeCard(ctx, need(cfg.ref_id, "ref_id"), { reason: cfg.reason, who: WHO });

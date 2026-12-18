@@ -152,3 +152,25 @@ test("a removed option goes with the questions it leads to", () => {
   assert.equal(r.choices["o3"], undefined);
   assert.deepEqual(patchBrainstorms(b, { op: "remove", ref_id: "q" })!.byCard["g"], []);
 });
+
+test("minimizing an option marks it minimized with actor, reviving clears it, and choosing revives it", () => {
+  const min = patchBrainstorms(b, { op: "minimize", ref_id: "o2" })!;
+  assert.equal(min.choices["o2"]!.minimized, true);
+  assert.equal(min.choices["o2"]!.minimizedBy, "You");
+  assert.ok(typeof min.choices["o2"]!.minimizedAt === "number");
+  assert.equal(min.choices["o2"]!.state, "open");
+
+  const rev = patchBrainstorms(min, { op: "revive", ref_id: "o2" })!;
+  assert.equal(rev.choices["o2"]!.minimized, false);
+  assert.equal(rev.choices["o2"]!.minimizedBy, null);
+  assert.equal(rev.choices["o2"]!.minimizedAt, null);
+
+  // Choosing a minimized option clears minimized
+  const chosenFromMin = patchBrainstorms(min, { op: "choose", ref_id: "o2" })!;
+  assert.equal(chosenFromMin.choices["o2"]!.state, "chosen");
+  assert.equal(chosenFromMin.choices["o2"]!.minimized, false);
+  assert.equal(chosenFromMin.choices["o2"]!.minimizedBy, null);
+
+  // Cannot minimize a chosen option
+  assert.equal(patchBrainstorms(chosenFromMin, { op: "minimize", ref_id: "o2" }), null);
+});

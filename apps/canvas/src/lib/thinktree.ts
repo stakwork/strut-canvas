@@ -315,26 +315,36 @@ function estSpatialH(kind: SpatialNodeKind, text: string, extra = 0): number {
   return 240 + extra * 34;
 }
 
-/** Order options for a question: chosen option first (so the green chosen trunk runs straight horizontally across the top!). */
+/** Order options for a question: chosen option first, then active options, then minimized options at the bottom. */
 function orderedOptions(b: Brainstorms, qId: string): string[] {
   const q = b.asks[qId];
   if (!q) return [];
   const opts = q.options.filter((oid) => !!b.choices[oid]);
-  const chosenIdx = opts.findIndex((oid) => b.choices[oid]!.state === "chosen");
-  if (chosenIdx <= 0) return opts;
-  return [opts[chosenIdx]!, ...opts.slice(0, chosenIdx), ...opts.slice(chosenIdx + 1)];
+  const chosen: string[] = [];
+  const active: string[] = [];
+  const minimized: string[] = [];
+  for (const oid of opts) {
+    const c = b.choices[oid]!;
+    if (c.state === "chosen") chosen.push(oid);
+    else if (c.minimized) minimized.push(oid);
+    else active.push(oid);
+  }
+  return [...chosen, ...active, ...minimized];
 }
 
 /** Pick which option of a question expands its follow-up branch rightwards. */
 function expandedOptionFor(b: Brainstorms, qId: string, opts: SpatialOpts): string | null {
   const q = b.asks[qId];
   if (!q) return null;
-  const list = q.options.filter((oid) => !!b.choices[oid]);
-  if (!list.length) return null;
+  const all = q.options.filter((oid) => !!b.choices[oid]);
+  if (!all.length) return null;
+  // Prefer active (non-minimized) options unless every option is minimized.
+  const active = all.filter((oid) => !b.choices[oid]!.minimized);
+  const list = active.length ? active : all;
   // If user clicked "+ Follow-up" on one of these options, expand that option right away.
-  if (opts.addingFollowFor && list.includes(opts.addingFollowFor)) return opts.addingFollowFor;
+  if (opts.addingFollowFor && all.includes(opts.addingFollowFor)) return opts.addingFollowFor;
   // If one option is chosen, its branch is authoritative.
-  const chosen = list.find((oid) => b.choices[oid]!.state === "chosen");
+  const chosen = all.find((oid) => b.choices[oid]!.state === "chosen");
   if (chosen) return chosen;
   // Otherwise use preview selection, or recommended option with follow-ups, or first option with follow-ups.
   const preview = opts.previewByAsk[qId];
@@ -488,10 +498,11 @@ export function brainstormSpatialLayout(
       const ch = b.choices[oid]!;
       const nodeKey = nodes[oid] ? `${qId}::${oid}` : oid;
       const extraLines = ch.effects.length + (ch.ratings ? 1 : 0) + (ch.said ? 1 : 0);
-      const oH = opts.sizes[nodeKey] ?? opts.sizes[oid] ?? estSpatialH("option", ch.text, extraLines);
-      const isExpanded = oid === expandedOptId;
+      const estH = ch.minimized ? 56 + lines(ch.text, 30) * 18 : estSpatialH("option", ch.text, extraLines);
+      const oH = opts.sizes[nodeKey] ?? opts.sizes[oid] ?? estH;
+      const isExpanded = !ch.minimized && oid === expandedOptId;
       const isChosen = ch.state === "chosen";
-      const isRejected = !q.open && !isChosen;
+      const isRejected = ch.minimized || (!q.open && !isChosen);
       const hasFollow = ch.asks.filter((fq) => !!b.asks[fq]).length > 0;
       const showInlineFollow = opts.addingFollowFor === oid;
       const oNode = addNode({

@@ -2,17 +2,20 @@
 // Root Question -> Options -> chained follow-up Questions -> their Options ->
 // far-right Downstream Features / On Map + Outcome Review.
 // Built on Infinite Canvas's paper desk with zero <form> elements (sandbox-safe).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   addOptionRequest,
   mergeBrainstormRequest,
+  minimizeOptionRequest,
   OUTCOME_LABEL,
+  reviveOptionRequest,
   setOutcomeRequest,
   shortQuestionTitle,
   type Brainstorms,
   type MergeFeatureSpec,
   type OutcomeVerdict,
 } from "../lib/brainstorm";
+import { displayActor } from "../lib/author";
 import { isWaiting, milestoneTag, progress, type Card, type Plan, type State } from "../lib/plan";
 import {
   SPATIAL_DOWNSTREAM_ID,
@@ -21,9 +24,10 @@ import {
   type SpatialNode,
 } from "../lib/thinktree";
 import { Editable, type Act } from "./Details";
-import { Byline } from "./Byline";
+import { AuthorDirectory, Byline } from "./Byline";
 import { Pips } from "./Brainstorm";
 import { FromCall } from "./Transcript";
+import { LinkedText } from "./CanvasRef";
 
 const STATE_WORD: Record<State, string> = {
   idle: "Planned",
@@ -118,7 +122,7 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
       className={`bt-node bs-ask-card${isDecided ? " bs-ask-decided" : " bs-ask-open"}${picked === node.id ? " sb-on" : ""}`}
       style={style}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button, textarea, input")) return;
+        if ((e.target as HTMLElement).closest("button, textarea, input, a, [role='link']")) return;
         onSelectNode(node.id);
       }}
     >
@@ -159,7 +163,7 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
       ) : (
         <h3 className={`bs-ask-title${q.hand ? " ic-hand" : ""}`}>
           {q.label ? <b className="ic-letter">{q.label}</b> : null}
-          {q.text}
+          <LinkedText text={q.text} />
         </h3>
       )}
 
@@ -168,7 +172,7 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
           <span className="bs-chosen-check" aria-hidden="true">✓</span>
           <span>
             {chosen.label ? `${chosen.label} · ` : ""}
-            {chosen.text}
+            <LinkedText text={chosen.text} />
           </span>
           {chosen.said?.speaker ? <small>· {chosen.said.speaker}</small> : null}
         </div>
@@ -179,11 +183,17 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
       <div className="bs-ask-foot">
         <span className="bs-ask-author">
           <Byline author={q.author} prefix="" className="bt-by" />
-          {!node.isTopic && q.options.length > 0 && (
-            <span className="bs-opt-count">
-              {q.options.length} option{q.options.length === 1 ? "" : "s"}
-            </span>
-          )}
+          {!node.isTopic && q.options.length > 0 && (() => {
+            const minCount = q.options.filter((oid) => b.choices[oid]?.minimized).length;
+            const activeCount = q.options.length - minCount;
+            return (
+              <span className="bs-opt-count">
+                {minCount > 0
+                  ? `${activeCount} option${activeCount === 1 ? "" : "s"} · ${minCount} minimized`
+                  : `${q.options.length} option${q.options.length === 1 ? "" : "s"}`}
+              </span>
+            );
+          })()}
         </span>
         <span className="bs-ask-actions">
           {!node.isTopic && (
@@ -236,6 +246,7 @@ function OptionCard({
   const pros = o.effects.filter((e) => e.direction === "pro");
   const cons = o.effects.filter((e) => e.direction !== "pro");
   const followAsks = o.asks.filter((fq) => !!b.asks[fq]);
+  const dir = useContext(AuthorDirectory);
   const [busy, setBusy] = useState(false);
 
   const handleChoose = async () => {
@@ -258,6 +269,68 @@ function OptionCard({
     }
   };
 
+  const handleMinimize = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await act(minimizeOptionRequest(o.id), "Minimizing option");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevive = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await act(reviveOptionRequest(o.id), "Reviving option");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (o.minimized) {
+    const minimizedByName = o.minimizedBy === "You" ? "You" : displayActor(o.minimizedBy ?? undefined, dir);
+    return (
+      <div
+        data-snode={node.id}
+        data-id={o.id}
+        data-testid={`ic-bs-opt-${node.id}`}
+        data-minimized="true"
+        className={`bt-node bs-opt-card bs-opt-minimized${picked === o.id ? " sb-on" : ""}`}
+        style={style}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button, a, [role='link']")) return;
+          onSelectNode(o.id);
+        }}
+      >
+        <div className="bs-opt-head bs-opt-min-head">
+          {o.label && <span className="bs-opt-letter">{o.label}</span>}
+          <strong className={`bs-opt-title bs-opt-min-title${o.hand ? " ic-hand" : ""}`}>
+            <LinkedText text={o.text} />
+          </strong>
+        </div>
+        <div className="bs-opt-min-foot">
+          <span className="bs-opt-min-by">
+            {minimizedByName ? `Minimized by ${minimizedByName}` : "Minimized"}
+          </span>
+          <button
+            type="button"
+            className="sb-btn sb-small bs-revive-btn"
+            data-testid={`ic-bs-revive-${o.id}`}
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleRevive();
+            }}
+          >
+            Revive
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-snode={node.id}
@@ -266,13 +339,13 @@ function OptionCard({
       className={`bt-node bs-opt-card${isChosen ? " bs-opt-chosen" : isRejected ? " bs-opt-rejected" : ""}${picked === o.id ? " sb-on" : ""}`}
       style={style}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
+        if ((e.target as HTMLElement).closest("button, a, [role='link']")) return;
         onSelectNode(o.id);
       }}
     >
       <div className="bs-opt-head">
         {o.label && <span className={`bs-opt-letter${isChosen ? " bs-opt-letter-chosen" : ""}`}>{o.label}</span>}
-        <strong className={`bs-opt-title${o.hand ? " ic-hand" : ""}`}>{o.text}</strong>
+        <strong className={`bs-opt-title${o.hand ? " ic-hand" : ""}`}><LinkedText text={o.text} /></strong>
         {isChosen ? (
           <span className="bs-badge bs-badge-chosen">Chosen</span>
         ) : isRejected ? (
@@ -284,7 +357,7 @@ function OptionCard({
 
       {isChosen && o.said && (
         <small className="bt-said">
-          {o.said.speaker}: “{o.said.quote}”
+          {o.said.speaker}: “<LinkedText text={o.said.quote} />”
         </small>
       )}
       <FromCall id={o.id} />
@@ -302,13 +375,13 @@ function OptionCard({
           {pros.map((e, i) => (
             <li key={`p${i}`} title={e.description}>
               <span className="bs-eff-plus" aria-hidden="true">+</span>
-              <span>{e.name}</span>
+              <span><LinkedText text={e.name} /></span>
             </li>
           ))}
           {cons.map((e, i) => (
             <li key={`c${i}`} className="ic-con" title={e.description}>
               <span className="bs-eff-minus" aria-hidden="true">−</span>
-              <span>{e.name}</span>
+              <span><LinkedText text={e.name} /></span>
             </li>
           ))}
         </ul>
@@ -355,18 +428,33 @@ function OptionCard({
             </button>
           </>
         ) : isRejected ? (
-          <button
-            type="button"
-            className="sb-btn sb-small bs-switch-btn"
-            data-testid={`ic-bs-choose-${o.id}`}
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleChoose();
-            }}
-          >
-            Switch to this
-          </button>
+          <>
+            <button
+              type="button"
+              className="sb-btn sb-small bs-switch-btn"
+              data-testid={`ic-bs-choose-${o.id}`}
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleChoose();
+              }}
+            >
+              Switch to this
+            </button>
+            <button
+              type="button"
+              className="sb-btn sb-small bs-minimize-btn"
+              data-testid={`ic-bs-minimize-${o.id}`}
+              title="Minimize option — remove from active consideration without deleting"
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleMinimize();
+              }}
+            >
+              Minimize
+            </button>
+          </>
         ) : (
           <>
             <button
@@ -404,6 +492,19 @@ function OptionCard({
                 Preview ›
               </button>
             )}
+            <button
+              type="button"
+              className="sb-btn sb-small bs-minimize-btn"
+              data-testid={`ic-bs-minimize-${o.id}`}
+              title="Minimize option — remove from active consideration without deleting"
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleMinimize();
+              }}
+            >
+              Minimize
+            </button>
           </>
         )}
       </div>

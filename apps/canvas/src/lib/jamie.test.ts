@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   attachmentsFromRun,
+  computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
   implementedJobFromRun,
+  isNearBottom,
   jobSummaryParts,
   mergeProposals,
+  newestSettledAt,
   newestTurnOf,
   proposalsFromEvents,
   proposalsFromJobUpdates,
+  pruneSeenThreads,
   turnRunsFor,
 } from "./jamie";
 
@@ -115,3 +119,84 @@ test("jobSummaryParts strips ask and omits PR/captcha/PRD artifacts already show
   assert.equal(out.text, "Built the feature.");
   assert.deepEqual(out.artifacts.map((a) => a.id), ["app1"]);
 });
+
+test("computeChatHeaderStatus is quiet when all other chats are settled at or before baseline", () => {
+  const threads = [
+    { session: "s1", title: "Current", lastAt: "2026-12-17T12:00:00Z", running: false, waiting: false },
+    { session: "s2", title: "Older chat", lastAt: "2026-12-17T11:00:00Z", running: false, waiting: false },
+  ];
+  const baselineAt = newestSettledAt(threads);
+  const res = computeChatHeaderStatus({
+    threads,
+    activeSession: "s1",
+    seenState: { baselineAt, seen: {} },
+  });
+  assert.equal(res.changed.length, 0);
+  assert.equal(res.attentionCount, 0);
+  assert.equal(res.runningCount, 0);
+});
+
+test("computeChatHeaderStatus orders needs-reply, finished, running and excludes active session", () => {
+  const threads = [
+    { session: "active", title: "Open chat", lastAt: "2026-12-17T12:10:00Z", running: true, waiting: false },
+    { session: "run1", title: "AWS security posture sync", lastAt: "2026-12-17T12:05:00Z", running: true, waiting: false },
+    { session: "done1", title: "Check Cybersecurity app publish", lastAt: "2026-12-17T12:06:00Z", running: false, waiting: false },
+    { session: "ask1", title: "X.com CVE ingestion readiness", lastAt: "2026-12-17T12:04:00Z", running: false, waiting: true },
+    { session: "seen1", title: "Already viewed", lastAt: "2026-12-17T12:03:00Z", running: false, waiting: false },
+  ];
+  const res = computeChatHeaderStatus({
+    threads,
+    activeSession: "active",
+    seenState: {
+      baselineAt: "2026-12-17T12:00:00Z",
+      seen: { seen1: "2026-12-17T12:03:00Z" },
+    },
+  });
+  assert.equal(res.attentionCount, 2);
+  assert.equal(res.runningCount, 1);
+  assert.deepEqual(
+    res.changed.map((c) => [c.session, c.status]),
+    [
+      ["ask1", "needs-reply"],
+      ["done1", "finished"],
+      ["run1", "running"],
+    ],
+  );
+});
+
+test("computeChatHeaderStatus includes local running sessions and recentlyFinished transitions", () => {
+  const threads = [
+    { session: "bg-done", title: "Background done", lastAt: "2026-12-17T11:59:00Z", running: false, waiting: false },
+  ];
+  const res = computeChatHeaderStatus({
+    threads,
+    activeSession: "new-chat",
+    seenState: { baselineAt: "2026-12-17T12:00:00Z", seen: {} },
+    localRunning: new Set(["local-1"]),
+    localTitles: new Map([["local-1", "Fresh background prompt"]]),
+    recentlyFinished: new Set(["bg-done"]),
+  });
+  assert.equal(res.attentionCount, 1);
+  assert.equal(res.runningCount, 1);
+  assert.deepEqual(
+    res.changed.map((c) => [c.session, c.title, c.status]),
+    [
+      ["bg-done", "Background done", "finished"],
+      ["local-1", "Fresh background prompt", "running"],
+    ],
+  );
+});
+
+test("pruneSeenThreads keeps the newest entries up to max", () => {
+  const pruned = pruneSeenThreads({ a: "2026-12-01T00:00:00Z", b: "2026-12-03T00:00:00Z", c: "2026-12-02T00:00:00Z" }, 2);
+  assert.deepEqual(Object.keys(pruned).sort(), ["b", "c"]);
+});
+
+test("isNearBottom returns true at or within threshold of bottom and false when scrolled up", () => {
+  assert.equal(isNearBottom({ scrollTop: 5614, scrollHeight: 6190, clientHeight: 576 }), true);
+  assert.equal(isNearBottom({ scrollTop: 5570, scrollHeight: 6190, clientHeight: 576 }), true);
+  assert.equal(isNearBottom({ scrollTop: 5500, scrollHeight: 6190, clientHeight: 576 }), false);
+  assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 400, clientHeight: 576 }), true);
+});
+
+

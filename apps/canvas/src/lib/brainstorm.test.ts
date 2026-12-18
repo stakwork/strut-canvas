@@ -114,11 +114,15 @@ import {
   addOptionRequest,
   brainstormStartJamieTurn,
   brainstormSummary,
+  detectCompletedBrainstorms,
   mergeBrainstormRequest,
   outcomeLabel,
   rootOfAsk,
   setOutcomeRequest,
   shortQuestionTitle,
+  snapshotBrainstorms,
+  minimizeOptionRequest,
+  reviveOptionRequest,
   startBrainstormRequest,
 } from "./brainstorm.ts";
 import { brainstormSpatialLayout, SPATIAL_DOWNSTREAM_ID, SPATIAL_OUTCOME_ID } from "./thinktree.ts";
@@ -369,3 +373,95 @@ test("empty brainstorm spatial layout does NOT auto-open inline option card and 
   assert.ok(askNode.x + askNode.w + 48 <= optNode.x, "Ask card and inline option card never collide");
   assert.ok(optNode.x + optNode.w + 48 <= downNode.x, "Inline option card and downstream card never collide");
 });
+
+test("detectCompletedBrainstorms detects new agent brainstorms and agent options on existing brainstorms, ignoring manual edits", () => {
+  const p = buildPlan(
+    { goal: [node("g", { name: "Cloud Access", status: "active" })], group: [], work: [] },
+    [],
+  );
+  const before = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [],
+    [{ source: "q-user", target: "g", edge_type: "ABOUT" }],
+    p,
+  );
+  const snap = snapshotBrainstorms(before);
+
+  // Manual option added by a person -> NOT detected as a completed agent brainstorm session.
+  const manualAfter = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [node("o-person", { text: "Passkey", made_by: "user" })],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-user", target: "o-person", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, manualAfter), []);
+
+  // Agent adds 2 options to the user's brainstorm -> detected!
+  const agentOptsAfter = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [
+      node("o-a", { text: "WebAuthn passkey", made_by: "model" }),
+      node("o-b", { text: "Hardware YubiKey", made_by: "model" }),
+    ],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-user", target: "o-a", edge_type: "PARENT_OF" },
+      { source: "q-user", target: "o-b", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, agentOptsAfter), [
+    { rootId: "q-user", newOptions: 2, isNewRoot: false },
+  ]);
+
+  // Agent creates a brand new root brainstorm with options -> detected!
+  const agentRootAfter = buildBrainstorms(
+    [
+      node("q-user", { text: "How should admins sign in?", made_by: "user" }),
+      node("q-agent", { text: "How should credentials expire?", made_by: "model", created_at: 200 }),
+    ],
+    [node("o-c", { text: "15-minute TTL", made_by: "model" })],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-agent", target: "g", edge_type: "ABOUT" },
+      { source: "q-agent", target: "o-c", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, agentRootAfter), [
+    { rootId: "q-agent", newOptions: 1, isNewRoot: true },
+  ]);
+});
+
+test("minimized options parse graph fields, sort below active options, and build minimize/revive ops", () => {
+  assert.deepEqual(minimizeOptionRequest("o2"), { op: "minimize", ref_id: "o2" });
+  assert.deepEqual(reviveOptionRequest("o2"), { op: "revive", ref_id: "o2" });
+
+  const p = buildPlan({ goal: [node("g", { name: "Payouts", status: "active" })], group: [], work: [] }, []);
+  const bs = buildBrainstorms(
+    [node("q1", { text: "How should payouts be approved?", seq: 1 })],
+    [
+      node("o1", { text: "Manual Mark OK for all payouts", seq: 2, minimized: true, minimized_by: "tomsmith-fa66b19bc00d9a6ebb8b", minimized_at: 1700000000000 }),
+      node("o2", { text: "Auto-approve under threshold", seq: 3 }),
+    ],
+    [
+      { source: "q1", target: "g", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+      { source: "q1", target: "o2", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.equal(bs.choices["o1"]!.minimized, true);
+  assert.equal(bs.choices["o1"]!.minimizedBy, "tomsmith-fa66b19bc00d9a6ebb8b");
+  assert.equal(bs.choices["o1"]!.minimizedAt, 1700000000000);
+  assert.equal(bs.choices["o2"]!.minimized, false);
+  assert.equal(bs.choices["o2"]!.minimizedBy, null);
+
+  const sp = brainstormSpatialLayout(p, bs, "q1", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.ok(sp.nodes["o2"]!.y < sp.nodes["o1"]!.y, "active options sit above minimized options");
+  assert.ok(sp.nodes["o1"]!.h < sp.nodes["o2"]!.h, "minimized options estimate compactly");
+});
+

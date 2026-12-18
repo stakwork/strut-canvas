@@ -28,7 +28,7 @@ import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreview
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { asksIn, brainstormStartJamieTurn, brainstormSummary, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, startBrainstormRequest, type AnchorHint, type Brainstorms } from "./lib/brainstorm";
+import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
@@ -38,6 +38,7 @@ import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
 import { BrainstormView } from "./components/BrainstormView";
 import { StartBrainstormComposer } from "./components/StartBrainstormComposer";
+import { BrainstormDonePopup, type BrainstormDoneNotice } from "./components/BrainstormDonePopup";
 import { asksAbove, brainstormSpatialLayout } from "./lib/thinktree";
 import { Palette } from "./components/Palette";
 import { workFor } from "./lib/why";
@@ -51,7 +52,31 @@ import type { Topic } from "./lib/topics";
 import { CallLinksContext, ChannelTap, FromCall, TranscriptView, type CallLinks, type Focus } from "./components/Transcript";
 import { CallsPage } from "./components/Calls";
 import { clampPipOffset, isDragGesture, PIP_STATE_KEY, validPipOffset, type PipOffset } from "./lib/pip";
+import { bringOverlayToFront, INITIAL_OVERLAY_ORDER, overlayZIndex, type OverlayKey } from "./lib/overlay";
+import {
+  RECENT_INITIATIVES_KEY,
+  recordRecentInitiative,
+  resolveRecentInitiatives,
+  sameRecentList,
+  validRecentInitiatives,
+} from "./lib/recent";
 import { canvasZoomShortcut, computeTopBarLayout, type TopBarLayout } from "./lib/topbar";
+import { buildCanvasRefIndex } from "./lib/refs";
+import { CanvasRefsContext, LinkedText } from "./components/CanvasRef";
+import {
+  CANVAS_VIEW_STATE_KEY,
+  CANVAS_VIEW_STATE_VERSION,
+  cameraKey,
+  hasDeepLinkNavigation,
+  parseCanvasViewState,
+  resolveCanvasViewState,
+  sameCanvasViewState,
+  upsertCamera,
+  type CanvasViewState,
+  type DetailsTab,
+  type LiveCanvasIndex,
+  type SavedCamera,
+} from "./lib/viewState";
 
 const STATE_WORD: Record<State, string> = { idle: "Not started", prog: "In progress", done: "Done", block: "Blocked" };
 const ROLE_WORD: Record<Role, string> = { goal: "Initiative", group: "Milestone", work: "Feature" };
@@ -526,6 +551,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
       ...Object.values(b?.asks ?? {}).map((a) => a.author),
       ...Object.values(b?.choices ?? {}).map((o) => o.author),
+      ...Object.values(b?.choices ?? {}).flatMap((o) => (o.minimizedBy ? [{ kind: "person" as const, login: o.minimizedBy }] : [])),
       ...Object.values(why?.stories ?? {}).map((s) => s.author),
       ...Object.values(why?.requirements ?? {}).map((r) => r.author),
     ],
@@ -550,17 +576,24 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     if (present) onAutopilot(false);
   }, [present, onAutopilot]);
   const host = useHost();
-  // The canvas always opens on the home map (the Board's rule): where the viewer was is not restored.
-  // Earlier versions kept it in app state ("board", "camera"); an open clears those keys.
+  // Exact canvas view state (board, brainstorm drill-down, per-view camera pan/zoom, selected card & tab,
+  // expanded sections, filters, overlays, Why sheet, and Jamie dock) persisted per viewer via `useAppState`.
   const [where, setWhere] = useState<string>(HOME);
-  const [oldBoard, setOldBoard, oldBoardMeta] = useAppState<string | null>("board", null);
-  const [oldCams, setOldCams, oldCamsMeta] = useAppState<Record<string, Camera> | null>("camera", null);
-  useEffect(() => {
-    if (oldBoardMeta?.loaded && oldBoard !== null) setOldBoard(null);
-  }, [oldBoardMeta?.loaded, oldBoard]);
-  useEffect(() => {
-    if (oldCamsMeta?.loaded && oldCams !== null) setOldCams(null);
-  }, [oldCamsMeta?.loaded, oldCams]);
+  const [savedViewRaw, setSavedViewRaw, savedViewMeta] = useAppState<CanvasViewState | null>(CANVAS_VIEW_STATE_KEY, null);
+  const savedViewLoaded = savedViewMeta?.loaded ?? false;
+  const [detailsTab, setDetailsTab] = useState<DetailsTab>("overview");
+  const [detailsShowArch, setDetailsShowArch] = useState(false);
+  const [briefExpanded, setBriefExpanded] = useState(false);
+  const [restoredJamieThread, setRestoredJamieThread] = useState<string | null>(null);
+  const [restoreTick, setRestoreTick] = useState(0);
+  const jamieThreadRef = useRef<string | null>(null);
+  const camerasRef = useRef<Record<string, SavedCamera>>({});
+  const lastSavedViewRef = useRef<CanvasViewState | null>(null);
+  const restoredViewRef = useRef(false);
+  const restoringCamRef = useRef<SavedCamera | null>(null);
+  const suppressRevealOnceRef = useRef(false);
+  const suppressArtOverflowClearRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** A job to show in the docked chat (a press on it under Working now); a new `n` is a new press. */
   const [focusJob, setFocusJob] = useState<{ job: string; n: number } | null>(null);
   const [everything, setEverything] = useState(false);
@@ -568,6 +601,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [hovered, setHovered] = useState<string | null>(null);
   const [showCrossArcs, setShowCrossArcs] = useState(false);
   const [menu, setMenu] = useState<Menu>(null);
+  const [overlayOrder, setOverlayOrder] = useState<OverlayKey[]>(() => [...INITIAL_OVERLAY_ORDER]);
+  const focusOverlay = useCallback((key: OverlayKey) => {
+    setOverlayOrder((o) => bringOverlayToFront(o, key));
+  }, []);
+  const zOf = (key: OverlayKey) => overlayZIndex(overlayOrder, key);
   const [chat, setChat] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The Why sheet is open, and what is picked on it. */
@@ -575,6 +613,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [trace, setTrace] = useState<Trace>({ story: null, requirement: null });
 
   const goal = plan && where !== HOME && plan.cards[where]?.role === "goal" ? where : null;
+  const [recentRaw, setRecentRaw, recentMeta] = useAppState<string[]>(RECENT_INITIATIVES_KEY, []);
+  const recentLoaded = recentMeta?.loaded ?? false;
+  const recentIds = useMemo(() => validRecentInitiatives(recentRaw), [recentRaw]);
+  useEffect(() => {
+    if (!recentLoaded || !goal || !plan) return;
+    const card = plan.cards[goal];
+    if (!card || card.role !== "goal" || card.pencil || goal.startsWith("__pending_")) return;
+    const next = recordRecentInitiative(recentIds, goal);
+    if (sameRecentList(recentIds, next)) return;
+    setRecentRaw(next);
+  }, [recentLoaded, goal, plan, recentIds]);
+  const recentGoals = useMemo(() => {
+    if (!plan) return [];
+    const valid = new Set(plan.goals.filter((g) => !plan.cards[g]?.pencil));
+    return resolveRecentInitiatives(recentIds, valid);
+  }, [plan, recentIds]);
   const work = useWork(base, goal, revs.plan).data;
   const curatedArtifactsByCard = useMemo(() => {
     const out: Record<string, CardArtifact[]> = {};
@@ -601,6 +655,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [openArtOverflow, setOpenArtOverflow] = useState<string | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<CardArtifact | null>(null);
   useEffect(() => {
+    if (suppressArtOverflowClearRef.current) {
+      suppressArtOverflowClearRef.current = false;
+      return;
+    }
     setOpenArtOverflow(null);
   }, [where, picked]);
   const [bsPreviewByAsk, setBsPreviewByAsk] = useState<Record<string, string>>({});
@@ -694,8 +752,34 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     }
     svg.replaceChildren(...nodes);
   }, []);
+  const buildViewSnapshotRef = useRef<() => CanvasViewState | null>(() => null);
+  const flushViewState = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!restoredViewRef.current || !savedViewLoaded || present) return;
+    const snap = buildViewSnapshotRef.current();
+    if (!snap) return;
+    if (sameCanvasViewState(lastSavedViewRef.current, snap)) return;
+    lastSavedViewRef.current = snap;
+    setSavedViewRaw(snap);
+  }, [savedViewLoaded, present, setSavedViewRaw]);
+
+  const scheduleSaveView = useCallback(
+    (delayMs = 200) => {
+      if (!restoredViewRef.current || !savedViewLoaded || present) return;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        flushViewState();
+      }, delayMs);
+    },
+    [savedViewLoaded, present, flushViewState],
+  );
+
   const apply = useCallback(
-    (fly = false) => {
+    (fly = false, skipSave = false) => {
       const w = world.current;
       const d = desk.current;
       if (!w || !d) return;
@@ -707,8 +791,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       d.style.backgroundSize = `${tile}px ${tile}px`;
       d.style.backgroundPosition = `${c.x}px ${c.y}px`;
       drawThreads();
+      if (!skipSave) scheduleSaveView(250);
     },
-    [drawThreads],
+    [drawThreads, scheduleSaveView],
   );
   // A panel docked on the left (the Why sheet, or Jamie) covers that much of the desk; a picked card's details,
   // docked on the right, this much. The camera keeps what it frames clear of both.
@@ -737,11 +822,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     },
     [layout, goal, apply, inset, right, inBrainstorm, spatial],
   );
-  // A new board, or drilling into/out of a brainstorm: frame it (or restore exact prior map camera on back).
+  // A new board, or drilling into/out of a brainstorm: frame it (or restore exact prior/saved camera).
   const framed = useRef("");
   const hasPlan = !!(plan && Object.keys(plan.cards).length);
   useLayoutEffect(() => {
     const key = `${goal ?? HOME}/${everything}/${hasPlan}/${inset}/${inBrainstorm ? activeBrainstorm : "map"}`;
+    if (restoringCamRef.current) {
+      framed.current = key;
+      cam.current = { ...restoringCamRef.current };
+      restoringCamRef.current = null;
+      apply(false, true);
+      return;
+    }
     if (framed.current === key) return;
     framed.current = key;
     if (!inBrainstorm && restoringMapCamRef.current) {
@@ -751,7 +843,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       return;
     }
     fit();
-  }, [fit, apply, goal, everything, hasPlan, inset, inBrainstorm, activeBrainstorm]);
+  }, [fit, apply, goal, everything, hasPlan, inset, inBrainstorm, activeBrainstorm, restoreTick]);
 
   /** Bring a box of the world into view, moving the camera as little as it can; it never zooms out below 0.5. */
   const reveal = useCallback(
@@ -868,6 +960,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   };
   // A card picked where its own details would cover it is brought out from under them.
   useLayoutEffect(() => {
+    if (suppressRevealOnceRef.current) {
+      suppressRevealOnceRef.current = false;
+      return;
+    }
     if (!picked || !right || inBrainstorm) return;
     const box = spotBox(picked);
     const r = desk.current ? sizeOf(desk.current) : null;
@@ -936,6 +1032,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         if (!inBrainstorm) setPicked(null);
         setMenu(null);
         setOpenOverflow(null);
+      } else {
+        flushViewState();
       }
     };
     window.addEventListener("pointermove", move);
@@ -1578,8 +1676,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setOpenOverflow(null);
     setComposer(null);
     setPicked(null);
+    setDetailsTab("overview");
+    setDetailsShowArch(false);
     setMenu(null);
     setTrace({ story: null, requirement: null });
+    setBriefExpanded(false);
     setSheet(false);
   };
   const show = (id: string) => {
@@ -1591,6 +1692,159 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const pending = useRef<string | null>(null);
   /** Where a person came from when a link took them to another card: Back returns there. */
   const [trail, setTrail] = useState<string[]>([]);
+
+  // Build a complete, serializable snapshot of the viewer's current canvas & UI state.
+  buildViewSnapshotRef.current = () => {
+    if (!plan) return null;
+    const activeBs = inBrainstorm ? activeBrainstorm : null;
+    const cKey = cameraKey(boardKey, activeBs);
+    const nextCams = upsertCamera(camerasRef.current, cKey, cam.current);
+    camerasRef.current = nextCams;
+    return {
+      version: CANVAS_VIEW_STATE_VERSION,
+      board: boardKey,
+      activeBrainstorm: activeBs,
+      cameras: nextCams,
+      picked: picked && !picked.startsWith("__pending_") ? picked : null,
+      details: { tab: detailsTab, showArch: detailsShowArch },
+      everything,
+      brainstormFilter,
+      showCrossArcs,
+      openOverflow,
+      openArtOverflow,
+      brainstormPreviewByAsk: bsPreviewByAsk,
+      whySheet: {
+        open: sheet,
+        story: trace.story,
+        requirement: trace.requirement,
+        briefExpanded,
+      },
+      jamie: {
+        open: chat,
+        thread: jamieThreadRef.current,
+      },
+      trail,
+      overlayOrder,
+      updatedAt: Date.now(),
+    };
+  };
+
+  // Restore exact canvas & UI state once app state and live graph data are loaded (unless a deep link or live call overrides it).
+  useEffect(() => {
+    if (restoredViewRef.current || !savedViewLoaded || !plan) return;
+    if (present || hasDeepLinkNavigation(toolInput)) {
+      restoredViewRef.current = true;
+      return;
+    }
+    const parsed = parseCanvasViewState(savedViewRaw);
+    if (!parsed) {
+      restoredViewRef.current = true;
+      return;
+    }
+    if (parsed.activeBrainstorm && !b) return;
+    if (parsed.whySheet.open && !why) return;
+
+    const goalIds = new Set(plan.goals.filter((g) => !plan.cards[g]?.pencil));
+    const cardRoles = new Map<string, "goal" | "group" | "work">();
+    for (const c of Object.values(plan.cards)) {
+      if (!c.pencil) cardRoles.set(c.id, c.role);
+    }
+    const requirementToStory = new Map<string, string | null>();
+    if (why) {
+      for (const [reqId, req] of Object.entries(why.requirements)) {
+        requirementToStory.set(reqId, req.story ?? null);
+      }
+    }
+    const liveIndex: LiveCanvasIndex = {
+      goalIds,
+      cardRoles,
+      askIds: new Set(Object.keys(b?.asks ?? {})),
+      choiceIds: new Set(Object.keys(b?.choices ?? {})),
+      storiesByGoal: why?.byGoal ?? {},
+      requirementToStory,
+      overlayKeys: INITIAL_OVERLAY_ORDER,
+    };
+
+    const resolved = resolveCanvasViewState(parsed, liveIndex);
+    restoredViewRef.current = true;
+    camerasRef.current = resolved.cameras;
+    lastSavedViewRef.current = parsed;
+
+    if (resolved.savedMapCamera && resolved.board !== HOME) {
+      savedMapCamRef.current = { goal: resolved.board, cam: { ...resolved.savedMapCamera } };
+    }
+    if (resolved.camera) {
+      restoringCamRef.current = { ...resolved.camera };
+      suppressRevealOnceRef.current = true;
+      setRestoreTick((n) => n + 1);
+    }
+    if (resolved.openArtOverflow) {
+      suppressArtOverflowClearRef.current = true;
+    }
+
+    setWhere(resolved.board);
+    setActiveBrainstorm(resolved.activeBrainstorm);
+    setPicked(resolved.picked);
+    setDetailsTab(resolved.details.tab);
+    setDetailsShowArch(resolved.details.showArch);
+    setEverything(resolved.everything);
+    setBrainstormFilter(resolved.brainstormFilter);
+    setShowCrossArcs(resolved.showCrossArcs);
+    setOpenOverflow(resolved.openOverflow);
+    setOpenArtOverflow(resolved.openArtOverflow);
+    setBsPreviewByAsk(resolved.brainstormPreviewByAsk);
+    setSheet(resolved.whySheet.open);
+    setTrace({ story: resolved.whySheet.story, requirement: resolved.whySheet.requirement });
+    setBriefExpanded(resolved.whySheet.briefExpanded);
+    setChat(resolved.jamie.open);
+    if (resolved.jamie.thread) {
+      jamieThreadRef.current = resolved.jamie.thread;
+      setRestoredJamieThread(resolved.jamie.thread);
+    }
+    setTrail(resolved.trail);
+    setOverlayOrder(resolved.overlayOrder as OverlayKey[]);
+  }, [savedViewLoaded, savedViewRaw, plan, b, why, present, toolInput]);
+
+  // Persist UI state changes (debounced briefly to batch multi-setter transitions).
+  useEffect(() => {
+    scheduleSaveView(150);
+  }, [
+    where,
+    activeBrainstorm,
+    picked,
+    detailsTab,
+    detailsShowArch,
+    everything,
+    brainstormFilter,
+    showCrossArcs,
+    openOverflow,
+    openArtOverflow,
+    bsPreviewByAsk,
+    sheet,
+    trace.story,
+    trace.requirement,
+    briefExpanded,
+    chat,
+    trail,
+    overlayOrder,
+    savedViewLoaded,
+    scheduleSaveView,
+  ]);
+
+  // Flush any pending debounced camera/UI save when leaving or hiding the page.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushViewState();
+    };
+    const onPageHide = () => flushViewState();
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onHide);
+      flushViewState();
+    };
+  }, [flushViewState]);
   const nav = (id: string) => {
     takeControl();
     const here = picked ?? goal;
@@ -1671,8 +1925,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     goTo(t!.id);
   }, [presenter.target, autopilot]);
 
-  /** Go to a card from the transcript: a story or requirement on its initiative's Why sheet, an option on its
-   *  question, anything else where goTo takes it. */
+  /** Go to a card from the transcript or an inline canvas ref link: a story, requirement, or brief on its
+   *  initiative's Why sheet, a brainstorm/question/option in its spatial view, anything else where goTo takes it. */
   const jumpTo = (ref: string) => {
     const w = why ? whyPlace(ref, why) : null;
     if (w) {
@@ -1681,7 +1935,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setTimeout(() => {
         setSheet(true);
         setTrace({ story: w.story, requirement: w.requirement });
+        focusOverlay("why");
       }, 60);
+      return;
+    }
+    if (b?.asks[ref] || b?.choices[ref]) {
+      setSheet(false);
+      openBrainstorm(ref);
       return;
     }
     const id = shownAs(ref, plan, b, why) ?? ref;
@@ -1691,6 +1951,19 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   useEffect(() => {
     if (jump) jumpTo(jump.id);
   }, [jump?.n]);
+
+  const canvasRefs = useMemo(() => buildCanvasRefIndex(plan, b, why), [plan, b, why]);
+  const openRefLatest = useRef<(id: string) => void>(() => {});
+  openRefLatest.current = (targetId: string) => {
+    takeControl();
+    const here = picked ?? goal;
+    if (here && here !== targetId) setTrail((t) => [...t.slice(-19), here]);
+    jumpTo(targetId);
+  };
+  const openRef = useCallback((targetId: string) => {
+    openRefLatest.current(targetId);
+  }, []);
+  const canvasRefsApi = useMemo(() => ({ refs: canvasRefs, openRef }), [canvasRefs, openRef]);
 
   // What is new on the canvas since the last read: the transcript's small window pulses, and the call's first
   // initiative may switch the view (the shell decides). The first read is what was already there.
@@ -1755,21 +2028,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const seen = useRef<Set<string> | null>(null);
   const burst = useRef<{ ids: string[]; until: number }>({ ids: [], until: 0 });
   useEffect(() => {
-    if (!base || !b) return;
-    const ids = [...Object.keys(base.cards), ...Object.values(b.asks).filter((q) => q.root && q.about).map((q) => q.id)];
+    if (!base) return;
+    const ids = Object.keys(base.cards);
     const was = seen.current;
     seen.current = new Set(ids);
     if (!was || (present && autopilot)) return;
     const fresh = ids.filter((id) => !was.has(id) && id !== picked);
-    const fresh2 = fresh.filter((id) => (base.cards[id]?.by ?? b.asks[id]?.by) !== "person");
+    const fresh2 = fresh.filter((id) => base.cards[id]?.by !== "person");
     if (!fresh2.length) return;
     const now = Date.now();
-    const kept = now < burst.current.until ? burst.current.ids.filter((id) => base.cards[id] || b.asks[id]) : [];
+    const kept = now < burst.current.until ? burst.current.ids.filter((id) => base.cards[id]) : [];
     const theirs = [...kept, ...fresh2.filter((id) => !kept.includes(id))];
     burst.current = { ids: theirs, until: now + 15_000 };
     const first = theirs[0]!;
-    const name = (id: string) => base.cards[id]?.title ?? b.asks[id]?.text ?? "";
-    const kind = base.cards[first] ? ROLE_WORD[base.cards[first]!.role].toLowerCase() : "brainstorm";
+    const name = (id: string) => base.cards[id]?.title ?? "";
+    const kind = base.cards[first] ? ROLE_WORD[base.cards[first]!.role].toLowerCase() : "card";
     toast(theirs.length === 1 ? `New ${kind} on the canvas` : `${theirs.length} new cards on the canvas`, {
       id: "new-cards",
       duration: 15_000,
@@ -1779,7 +2052,35 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         burst.current = { ids: [], until: 0 };
       },
     });
-  }, [base, b]);
+  }, [base]);
+
+  // Completed brainstorm session popup: fires when an agent-authored brainstorm or new agent options land on the canvas,
+  // summarizing the session and offering to move the canvas straight to the brainstorm.
+  const [brainstormDone, setBrainstormDone] = useState<BrainstormDoneNotice | null>(null);
+  const bsSnapRef = useRef<BrainstormSnapshot | null>(null);
+  useEffect(() => {
+    if (!b) return;
+    const prev = bsSnapRef.current;
+    bsSnapRef.current = snapshotBrainstorms(b);
+    if (!prev || (present && autopilot)) return;
+    const completed = detectCompletedBrainstorms(prev, b);
+    if (!completed.length) return;
+    const top = completed[0]!;
+    const rootAsk = b.asks[top.rootId];
+    if (!rootAsk) return;
+    const sum = brainstormSummary(b, top.rootId);
+    const aboutTitle = rootAsk.about ? (base?.cards[rootAsk.about]?.title ?? null) : null;
+    focusOverlay("brainstorm-done");
+    setBrainstormDone((cur) => ({
+      rootId: top.rootId,
+      question: rootAsk.text,
+      aboutTitle,
+      newOptions: cur?.rootId === top.rootId ? cur.newOptions + top.newOptions : top.newOptions,
+      totalOptions: sum.optionCount,
+      openDecisions: sum.openDecisions,
+      alreadyViewing: inBrainstorm && activeBrainstorm === top.rootId,
+    }));
+  }, [b, base, present, autopilot, inBrainstorm, activeBrainstorm, focusOverlay]);
 
   const center = () => {
     const r = desk.current?.getBoundingClientRect();
@@ -1809,7 +2110,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         }
       }
       if (e.key !== "Escape") return;
-      if (composer) setComposer(null);
+      if (brainstormDone) setBrainstormDone(null);
+      else if (composer) setComposer(null);
       else if (openOverflow) setOpenOverflow(null);
       else if (palette) setPalette(false);
       else if (menu) setMenu(null);
@@ -1829,11 +2131,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   });
   // What a look can check that the page's text cannot say.
   useEffect(() => {
-    (window as unknown as { __boardDebug?: unknown }).__boardDebug = () => ({
+    (window as unknown as { __boardDebug?: unknown }).__boardDebug = () => {
+      const jt = document.querySelector<HTMLElement>('[data-testid="ic-jamie-thread"]');
+      return {
       board: boardKey,
       mode: inBrainstorm ? "brainstorm" : "map",
       activeBrainstorm: inBrainstorm ? activeBrainstorm : null,
       jamieOpen: chat,
+      jamieScroll: jt
+        ? {
+            scrollTop: Math.round(jt.scrollTop),
+            scrollHeight: jt.scrollHeight,
+            clientHeight: jt.clientHeight,
+            distanceFromBottom: Math.max(0, Math.round(jt.scrollHeight - jt.scrollTop - jt.clientHeight)),
+          }
+        : null,
+      brainstormDone: brainstormDone ? { rootId: brainstormDone.rootId, question: brainstormDone.question } : null,
       brainstormFilter,
       autopilot,
       camera: cam.current,
@@ -1858,6 +2171,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       picked,
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
+      recentInitiatives: recentGoals,
+      overlays: { order: overlayOrder, menuZ: zOf("menu"), jamieZ: zOf("jamie") },
+      viewState: {
+        restored: restoredViewRef.current,
+        cameraKey: cameraKey(boardKey, inBrainstorm ? activeBrainstorm : null),
+        savedCameraCount: Object.keys(camerasRef.current).length,
+        detailsTab,
+        detailsShowArch,
+        everything,
+        showCrossArcs,
+        openOverflow,
+        openArtOverflow,
+        whyOpen: sheet,
+        briefExpanded,
+        trace,
+      },
       brainstorm: spatial
         ? {
             rootId: spatial.rootId,
@@ -1870,7 +2199,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             box: spatial.box,
           }
         : null,
-    });
+      };
+    };
   });
   const pickedCard = !inBrainstorm && plan && picked ? plan.cards[picked] : undefined;
   const cardWork = useCardWork(base, pickedCard && !pickedCard.pencil ? pickedCard.id : null).data;
@@ -1879,6 +2209,33 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Tracing: with the Why sheet open, what is picked on it lights the work that answers it; picking
   // work on the map lights what it is for instead.
   const tracing = sheet && !!goal && !!why && !inBrainstorm;
+  useEffect(() => {
+    if (menu) focusOverlay("menu");
+  }, [menu, focusOverlay]);
+  useEffect(() => {
+    if (chat) focusOverlay("jamie");
+  }, [chat, jamieAsk?.n, focusJob?.n, focusOverlay]);
+  useEffect(() => {
+    if (tracing) focusOverlay("why");
+  }, [tracing, focusOverlay]);
+  useEffect(() => {
+    if (pickedCard) focusOverlay("detail");
+  }, [pickedCard?.id, focusOverlay]);
+  useEffect(() => {
+    if (palette) focusOverlay("palette");
+  }, [palette, focusOverlay]);
+  useEffect(() => {
+    if (ctx) focusOverlay("ctx");
+  }, [ctx, focusOverlay]);
+  useEffect(() => {
+    if (creatingFeature) focusOverlay("create");
+  }, [creatingFeature, focusOverlay]);
+  useEffect(() => {
+    if (pickedArc) focusOverlay("arc");
+  }, [pickedArc, focusOverlay]);
+  useEffect(() => {
+    if (composer) focusOverlay("composer");
+  }, [composer, focusOverlay]);
   const serving = tracing && pickedCard && pickedCard.role !== "goal" ? new Set(why!.serves[pickedCard.id] ?? []) : null;
   const lit = new Set<string>(!tracing ? [] : serving ? [pickedCard!.id] : trace.requirement ? (why!.answers[trace.requirement] ?? []) : trace.story ? workFor(why!, trace.story) : []);
   const dimmed = tracing && (serving !== null || !!trace.story);
@@ -2131,6 +2488,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [topBarLayout, inBrainstorm, rightCount]);
 
   return (
+    <CanvasRefsContext.Provider value={canvasRefsApi}>
     <div
       className={`sb${present ? " sb-present" : ""}`}
       ref={desk}
@@ -2922,11 +3280,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       </div>
 
       {menu === "boards" && plan && (
-        <div className="sb-menu">
+        <div
+          className="sb-menu"
+          data-testid="ic-boards-menu"
+          style={{ zIndex: zOf("menu") }}
+          onPointerDownCapture={() => focusOverlay("menu")}
+        >
           <button type="button" onClick={() => (takeControl(), open(HOME))}>
             <span>All initiatives</span>
             <b>{plan.goals.length}</b>
           </button>
+          {recentGoals.length > 0 && (
+            <div className="sb-group-list" data-testid="ic-recent-initiatives">
+              <h4>Last 3 viewed</h4>
+              {recentGoals.map((g) => (
+                <button key={g} type="button" className={g === goal ? "ic-active" : undefined} onClick={() => (takeControl(), open(g))}>
+                  <span>{plan.cards[g]!.title}</span>
+                  <b>{plan.kids[g]?.length || ""}</b>
+                </button>
+              ))}
+            </div>
+          )}
           {(["prog", "rest"] as const).map((part) => {
             const list = plan.goals.filter((g) => !plan.cards[g]!.pencil && (plan.cards[g]!.state === "prog") === (part === "prog"));
             if (!list.length) return null;
@@ -2934,7 +3308,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               <div key={part} className="sb-group-list">
                 <h4>{part === "prog" ? "In progress" : "Everything else"}</h4>
                 {list.map((g) => (
-                  <button key={g} type="button" onClick={() => (takeControl(), open(g))}>
+                  <button key={g} type="button" className={g === goal ? "ic-active" : undefined} onClick={() => (takeControl(), open(g))}>
                     <span>{plan.cards[g]!.title}</span>
                     <b>{plan.kids[g]?.length || ""}</b>
                   </button>
@@ -2946,7 +3320,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       )}
 
       {menu === "needs" && plan && (
-        <div className="sb-menu">
+        <div
+          className="sb-menu"
+          style={{ zIndex: zOf("menu") }}
+          onPointerDownCapture={() => focusOverlay("menu")}
+        >
           {needs === 0 && <h4>Nothing about the plan needs you here</h4>}
           {planWaiting.length > 0 && (
             <div className="sb-group-list">
@@ -2997,7 +3375,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       )}
 
       {menu === "live" && (
-        <div className="sb-menu">
+        <div
+          className="sb-menu"
+          style={{ zIndex: zOf("menu") }}
+          onPointerDownCapture={() => focusOverlay("menu")}
+        >
           {working.size > 0 && (
             <div className="sb-group-list">
               <h4>On this map · {working.size}</h4>
@@ -3040,6 +3422,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           }}
           onClose={() => (takeControl(), setSheet(false))}
           onScroll={drawThreads}
+          briefExpanded={briefExpanded}
+          onBriefExpandedChange={setBriefExpanded}
+          zIndex={zOf("why")}
+          onFocusOverlay={() => focusOverlay("why")}
         />
       )}
       <JamieDock
@@ -3050,6 +3436,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         ask={jamieAsk}
         focusJob={focusJob}
         shift={inset}
+        restoredThread={restoredJamieThread}
+        onThreadChange={(session) => {
+          if (jamieThreadRef.current !== session) {
+            jamieThreadRef.current = session;
+            if (chat) scheduleSaveView(150);
+          }
+        }}
+        zIndex={zOf("jamie")}
+        onFocusOverlay={() => focusOverlay("jamie")}
         onOpen={() => {
           takeControl();
           setSheet(false);
@@ -3066,11 +3461,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       />
 
       {pickedCard && plan && pickedCard.pencil && (
-        <div className="sb-detail sb-pencil-detail">
+        <div
+          className="sb-detail sb-pencil-detail"
+          style={{ zIndex: zOf("detail") }}
+          onPointerDownCapture={() => focusOverlay("detail")}
+        >
           <span className="sb-meta">Proposed · waiting on your yes or no</span>
           <h3>{pickedCard.title}</h3>
-          <p>{pickedCard.pencil.title}</p>
-          {pickedCard.pencil.rationale && <p>{pickedCard.pencil.rationale}</p>}
+          <p><LinkedText text={pickedCard.pencil.title} /></p>
+          {pickedCard.pencil.rationale && <p><LinkedText text={pickedCard.pencil.rationale} /></p>}
           <span className="sb-row-btns">
             <button type="button" className="sb-btn sb-primary" onClick={() => void decideOne(pickedCard.pencil!.proposalId, "accept")}>
               Accept
@@ -3087,6 +3486,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           plan={plan}
           roles={PLAN}
           act={act}
+          zIndex={zOf("detail")}
+          onFocusOverlay={() => focusOverlay("detail")}
           initiativeId={goalOf(plan, pickedCard.id)}
           activeGoal={goal}
           trail={trail}
@@ -3146,6 +3547,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
           onDelete={deleteCard}
           stateWord={STATE_WORD}
+          tab={detailsTab}
+          onTabChange={setDetailsTab}
+          showArch={detailsShowArch}
+          onShowArchChange={setDetailsShowArch}
         />
       )}
       {/* A question is answered on the tree itself, never in a panel beside it. */}
@@ -3168,7 +3573,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           <p>Right-click to add one, or ask Jamie to plan one.</p>
         </div>
       )}
-      {palette && plan && <Palette plan={plan} why={why ?? null} b={b ?? null} close={() => setPalette(false)} pick={pick} />}
+      {palette && plan && (
+        <Palette
+          plan={plan}
+          why={why ?? null}
+          b={b ?? null}
+          close={() => setPalette(false)}
+          pick={pick}
+          zIndex={zOf("palette")}
+          onFocusOverlay={() => focusOverlay("palette")}
+        />
+      )}
       {previewArtifact && <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />}
       {ctx &&
         plan &&
@@ -3288,7 +3703,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           return (
             <div
               className="sb-menu sb-ctx"
-              style={{ left: ctx.x, top: ctx.y }}
+              style={{ left: ctx.x, top: ctx.y, zIndex: zOf("ctx") }}
+              onPointerDownCapture={() => focusOverlay("ctx")}
               role="menu"
               data-testid="ic-ctx-menu"
               data-ctx-target={target.kind}
@@ -3394,6 +3810,26 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </div>
           );
         })()}
+      {brainstormDone && (
+        <BrainstormDonePopup
+          notice={brainstormDone}
+          shift={inset}
+          zIndex={zOf("brainstorm-done")}
+          onFocusOverlay={() => focusOverlay("brainstorm-done")}
+          onDismiss={() => setBrainstormDone(null)}
+          onMoveToBrainstorm={() => {
+            const targetId = brainstormDone.rootId;
+            const alreadyThere = inBrainstorm && activeBrainstorm === targetId;
+            setBrainstormDone(null);
+            takeControl();
+            if (alreadyThere) {
+              fit(true);
+            } else {
+              openBrainstorm(targetId);
+            }
+          }}
+        />
+      )}
       {composer && (
         <StartBrainstormComposer
           x={composer.x}
@@ -3401,6 +3837,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           submitting={composer.submitting}
           onCancel={() => setComposer(null)}
           onSubmit={(q) => void submitStartBrainstorm(q)}
+          zIndex={zOf("composer")}
+          onFocusOverlay={() => focusOverlay("composer")}
         />
       )}
       {creatingFeature && plan && (
@@ -3409,7 +3847,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           role="dialog"
           aria-label="New feature"
           data-testid="ic-create-feature-dialog"
-          style={creatingFeature.anchor ? { left: creatingFeature.anchor.x, top: creatingFeature.anchor.y } : undefined}
+          style={
+            creatingFeature.anchor
+              ? { left: creatingFeature.anchor.x, top: creatingFeature.anchor.y, zIndex: zOf("create") }
+              : { zIndex: zOf("create") }
+          }
+          onPointerDownCapture={() => focusOverlay("create")}
         >
           <div className="sb-create-head">
             <h4>
@@ -3527,7 +3970,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         if (!fromCard || !toCard) return null;
         const reversible = canReverseDep(plan, pickedArc.from, pickedArc.to);
         return (
-          <div className="sb-menu sb-arc-pop" data-testid="ic-arc-popover" style={{ left: pickedArc.x, top: pickedArc.y }}>
+          <div
+            className="sb-menu sb-arc-pop"
+            data-testid="ic-arc-popover"
+            style={{ left: pickedArc.x, top: pickedArc.y, zIndex: zOf("arc") }}
+            onPointerDownCapture={() => focusOverlay("arc")}
+          >
             <div className="sb-arc-title">
               <strong>{fromCard.title}</strong>
               <span aria-hidden="true"> → </span>
@@ -3637,5 +4085,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         )
       )}
     </div>
+    </CanvasRefsContext.Provider>
   );
 }

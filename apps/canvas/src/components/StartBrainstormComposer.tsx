@@ -10,9 +10,11 @@ interface Props {
   submitting: boolean;
   onCancel: () => void;
   onSubmit: (question: string) => void;
+  zIndex?: number;
+  onFocusOverlay?: () => void;
 }
 
-export function StartBrainstormComposer({ x, y, submitting, onCancel, onSubmit }: Props) {
+export function StartBrainstormComposer({ x, y, submitting, onCancel, onSubmit, zIndex, onFocusOverlay }: Props) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -69,7 +71,8 @@ export function StartBrainstormComposer({ x, y, submitting, onCancel, onSubmit }
       role="dialog"
       aria-labelledby="bs-comp-heading"
       data-testid="ic-start-brainstorm-composer"
-      style={{ left: x, top: y }}
+      style={{ left: x, top: y, ...(zIndex !== undefined ? { zIndex } : {}) }}
+      onPointerDownCapture={onFocusOverlay}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="bs-comp-head">

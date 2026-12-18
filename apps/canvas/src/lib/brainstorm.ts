@@ -97,6 +97,12 @@ export interface Choice {
   ratings: { fast: number | null; good: number | null; cheap: number | null } | null;
   effects: Effect[];
   recommended: boolean;
+  /** De-prioritized out of active consideration without deleting, revivable later. */
+  minimized: boolean;
+  /** Actor id of who minimized this option, when minimized. */
+  minimizedBy: string | null;
+  /** Epoch ms when this option was minimized, when minimized. */
+  minimizedAt: number | null;
   /** Feature/milestone names choosing this option would create one level down. */
   makes: string[];
   /** Live Feature / Milestone ref_ids directly produced by this option via PRODUCED. */
@@ -240,6 +246,9 @@ export function buildBrainstorms(
     // Brainstorm Method has the agent end a recommended option's text "(recommended)": the card marks it instead.
     const said = textOf(n);
     const marked = /\s*\(recommended\)\s*$/i.test(said);
+    const isMinimized = p["minimized"] === true || p["minimized"] === "true";
+    const minByRaw = typeof p["minimized_by"] === "string" ? p["minimized_by"].trim() : "";
+    const minAtRaw = score(p["minimized_at"]);
     choices[n.ref_id] = {
       id: n.ref_id,
       text: marked ? said.replace(/\s*\(recommended\)\s*$/i, "") || said : said,
@@ -252,6 +261,9 @@ export function buildBrainstorms(
       ratings: fast === null && good === null && cheap === null ? null : { fast, good, cheap },
       effects: [],
       recommended: marked || p["recommended"] === true || p["recommended"] === "true",
+      minimized: isMinimized,
+      minimizedBy: isMinimized && minByRaw ? minByRaw : null,
+      minimizedAt: isMinimized && minAtRaw !== null ? minAtRaw : null,
       makes: parseMakes(p["makes"]),
       produced: [],
       said: typeof p["state_quote"] === "string" && p["state_quote"] ? { speaker: String(p["state_speaker"] ?? ""), quote: p["state_quote"] } : null,
@@ -508,6 +520,16 @@ export function addOptionRequest(opts: { parent: string; text: string; makes?: s
   };
 }
 
+/** Build `ops` input to minimize an option (remove from active consideration without deleting). */
+export function minimizeOptionRequest(optionId: string): OpsInput {
+  return { op: "minimize", ref_id: optionId };
+}
+
+/** Build `ops` input to revive a previously minimized option. */
+export function reviveOptionRequest(optionId: string): OpsInput {
+  return { op: "revive", ref_id: optionId };
+}
+
 /** Build `ops` input to persist an Outcome review (verdict and/or note) on a root Question. */
 export function setOutcomeRequest(
   questionId: string,
@@ -593,3 +615,79 @@ export function brainstormStartJamieTurn(opts: StartBrainstormJamieInput): { abo
   const prompt = `Brainstorm "${text}": lay out 2–3 clear options with pros, cons, ratings, and the downstream features each option would create.`;
   return { about, prompt };
 }
+
+export interface BrainstormSnapshot {
+  rootIds: Set<string>;
+  optionIds: Set<string>;
+}
+
+export interface CompletedBrainstorm {
+  rootId: string;
+  newOptions: number;
+  isNewRoot: boolean;
+}
+
+/** Capture the current brainstorm roots and options so later graph refreshes can detect finished brainstorm sessions. */
+export function snapshotBrainstorms(b: Brainstorms): BrainstormSnapshot {
+  const rootIds = new Set<string>();
+  for (const q of Object.values(b.asks)) {
+    if (q.root && q.about) rootIds.add(q.id);
+  }
+  return {
+    rootIds,
+    optionIds: new Set(Object.keys(b.choices)),
+  };
+}
+
+/** Collect every Question id in the brainstorm tree rooted at `rootId` (root, sub-questions, and option follow-ups). */
+function asksInTree(b: Brainstorms, rootId: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (qId: string) => {
+    if (seen.has(qId)) return;
+    seen.add(qId);
+    const q = b.asks[qId];
+    if (!q) return;
+    out.push(qId);
+    for (const sq of q.subs) walk(sq);
+    for (const oid of q.options) {
+      for (const fq of b.choices[oid]?.asks ?? []) walk(fq);
+    }
+  };
+  walk(rootId);
+  return out;
+}
+
+/**
+ * Detect brainstorm sessions that just landed from an agent/job:
+ * - a brand-new root Question written by an agent (`by !== "person"`), OR
+ * - an existing root Question whose tree gained at least one new agent-authored Option (`by !== "person"`).
+ * Manual edits by a person (`by === "person"`) are excluded so hand-written cards never trigger the popup.
+ */
+export function detectCompletedBrainstorms(prev: BrainstormSnapshot, next: Brainstorms): CompletedBrainstorm[] {
+  const results: CompletedBrainstorm[] = [];
+  for (const root of Object.values(next.asks)) {
+    if (!root.root || !root.about) continue;
+    const isNewRoot = !prev.rootIds.has(root.id) && root.by !== "person";
+    let newOptions = 0;
+    for (const askId of asksInTree(next, root.id)) {
+      const ask = next.asks[askId];
+      if (!ask) continue;
+      for (const optId of ask.options) {
+        if (prev.optionIds.has(optId)) continue;
+        const opt = next.choices[optId];
+        if (opt && opt.by !== "person") newOptions++;
+      }
+    }
+    if (isNewRoot || newOptions > 0) {
+      results.push({ rootId: root.id, newOptions, isNewRoot });
+    }
+  }
+  results.sort((a, b) => {
+    const atA = next.asks[a.rootId]?.at ?? 0;
+    const atB = next.asks[b.rootId]?.at ?? 0;
+    return atB - atA || b.newOptions - a.newOptions || a.rootId.localeCompare(b.rootId);
+  });
+  return results;
+}
+

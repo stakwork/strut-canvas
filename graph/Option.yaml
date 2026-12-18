@@ -34,6 +34,9 @@ attributes:
   source: ?string
   asked_by: ?string
   source_job: ?string
+  minimized_at: ?int
+  minimized: ?boolean
+  minimized_by: ?string
 key_spec: ref_id
 index: [text, quote]
 title_key: text

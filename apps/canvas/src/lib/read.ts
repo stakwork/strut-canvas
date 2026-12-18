@@ -422,6 +422,8 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "add_option":
     case "choose":
     case "unchoose":
+    case "minimize":
+    case "revive":
     case "set_outcome":
       return TREE_READS;
     case "merge_brainstorm":

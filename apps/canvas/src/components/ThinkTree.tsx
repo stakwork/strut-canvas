@@ -3,13 +3,14 @@
 // it — the chosen one marked, the ones passed over dimmed, the questions a
 // choice leads to hanging under it — so the decisions read as a tree. Every
 // change is one `ops` run, as in the rest of the canvas.
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 type Sty = { n: TNode; style: CSSProperties };
-import type { Brainstorms } from "../lib/brainstorm";
+import { minimizeOptionRequest, reviveOptionRequest, type Brainstorms } from "../lib/brainstorm";
+import { displayActor } from "../lib/author";
 import { goalOf, type Plan } from "../lib/plan";
 import type { ThinkLayout, TNode } from "../lib/thinktree";
 import { Editable, type Act } from "./Details";
-import { Byline } from "./Byline";
+import { AuthorDirectory, Byline } from "./Byline";
 import { Pips } from "./Brainstorm";
 import { FromCall } from "./Transcript";
 
@@ -224,9 +225,27 @@ function AskNode({ n, style, b, plan, picked, expanded, act, onToggleAsk, onAsk,
 
 function OptionNode({ n, style, b, act }: Props & Sty) {
   const o = b.choices[n.id]!;
+  const dir = useContext(AuthorDirectory);
   const pros = o.effects.filter((e) => e.direction === "pro");
   const cons = o.effects.filter((e) => e.direction !== "pro");
   const pencil = o.by !== "person" && o.state === "open";
+  if (o.minimized) {
+    const minimizedByName = o.minimizedBy === "You" ? "You" : displayActor(o.minimizedBy ?? undefined, dir);
+    return (
+      <div data-tnode={n.id} data-id={n.id} data-minimized="true" className="bt-node bt-opt bt-opt-minimized" style={style}>
+        <strong className={o.hand ? "ic-hand" : ""}>
+          {o.label ? <b className="ic-letter">{o.label}</b> : null}
+          {o.text}
+        </strong>
+        <span className="bt-row">
+          <small className="bt-state">{minimizedByName ? `Minimized by ${minimizedByName}` : "Minimized"}</small>
+          <button type="button" className="sb-btn sb-small" onClick={() => void act(reviveOptionRequest(o.id), "Reviving")}>
+            Revive
+          </button>
+        </span>
+      </div>
+    );
+  }
   return (
     <div data-tnode={n.id} data-id={n.id} className={`bt-node bt-opt bt-opt-${o.state}${pencil ? " bt-pencil" : ""}`} style={style}>
       {o.state === "chosen" && <span className="bt-stamp">✓ Chosen</span>}
@@ -275,9 +294,14 @@ function OptionNode({ n, style, b, act }: Props & Sty) {
             Un-choose
           </button>
         ) : (
-          <button type="button" className="sb-btn sb-small bt-choose" onClick={() => void act({ op: "choose", ref_id: o.id }, "Choosing")}>
-            Choose this
-          </button>
+          <>
+            <button type="button" className="sb-btn sb-small bt-choose" onClick={() => void act({ op: "choose", ref_id: o.id }, "Choosing")}>
+              Choose this
+            </button>
+            <button type="button" className="sb-btn sb-small bs-minimize-btn" onClick={() => void act(minimizeOptionRequest(o.id), "Minimizing")}>
+              Minimize
+            </button>
+          </>
         )}
       </span>
     </div>

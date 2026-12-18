@@ -192,6 +192,11 @@ export default defineStep({
         const said = { speaker: String(a["speaker"]).trim(), quote: String(a["quote"]).trim() };
         await choose(ctx, ref, `${said.speaker}: "${clip(said.quote, 200)}"`, WHO, said);
         chosen.push(ref);
+        const chosenNode = await getNode(ctx, ref, WHO).catch(() => null);
+        if (chosenNode && (chosenNode.properties["minimized"] === true || chosenNode.properties["minimized"] === "true")) {
+          const toDel = ["minimized_by", "minimized_at"].filter((k) => chosenNode.properties[k] !== undefined && chosenNode.properties[k] !== null);
+          await call(ctx, "graph/edit-node", { ref_id: ref, node_data: { minimized: false }, ...(toDel.length ? { properties_to_be_deleted: toDel } : {}) }, WHO).catch(() => {});
+        }
         if (from["call_job"]) await call(ctx, "graph/edit-node", { ref_id: ref, node_data: { state_call_job: from["call_job"], state_call_lines: from["call_lines"] ?? "[]" } }, WHO);
         written.push({ ref_id: ref, node_type: OPTION, chosen: true, speaker: said.speaker });
       }

@@ -196,13 +196,38 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
   if (o && asker && (input.op === "choose" || input.op === "unchoose")) {
     const choices = { ...b.choices };
     if (input.op === "choose") {
-      for (const k of asker.options) if (choices[k]) choices[k] = { ...choices[k]!, state: k === id ? "chosen" : "rejected" };
+      for (const k of asker.options) {
+        if (choices[k]) {
+          choices[k] = k === id
+            ? { ...choices[k]!, state: "chosen", minimized: false, minimizedBy: null, minimizedAt: null }
+            : { ...choices[k]!, state: "rejected" };
+        }
+      }
       return { ...b, choices, asks: { ...b.asks, [asker.id]: { ...asker, open: false } } };
     }
     choices[id] = { ...o, state: "open", said: null };
     const still = asker.options.some((k) => k !== id && choices[k]?.state === "chosen");
     if (!still) for (const k of asker.options) if (choices[k]?.state === "rejected") choices[k] = { ...choices[k]!, state: "open" };
     return { ...b, choices, asks: { ...b.asks, [asker.id]: { ...asker, open: !still } } };
+  }
+  if (o && input.op === "minimize") {
+    if (o.state === "chosen") return null;
+    return {
+      ...b,
+      choices: {
+        ...b.choices,
+        [id]: { ...o, minimized: true, minimizedBy: "You", minimizedAt: Date.now() },
+      },
+    };
+  }
+  if (o && input.op === "revive") {
+    return {
+      ...b,
+      choices: {
+        ...b.choices,
+        [id]: { ...o, minimized: false, minimizedBy: null, minimizedAt: null },
+      },
+    };
   }
   if (input.op === "set_outcome" && q) {
     const nextOutcome: OutcomeVerdict | null =
