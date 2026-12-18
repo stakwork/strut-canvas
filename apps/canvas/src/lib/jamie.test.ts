@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
-import {
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// When apps/canvas is bundled by strut, "strut/jamie/*" and "@strut/kit/folds"
+// are resolved by strut's app kit. Under standalone `node --test`, map them to
+// the checked-out strut repo (STRUT_DIR, default ../strut).
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+const STRUT_DIR = resolve(REPO_ROOT, process.env["STRUT_DIR"] ?? "../strut");
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@strut/kit/folds") {
+      return { url: pathToFileURL(resolve(STRUT_DIR, "kit/src/folds/index.ts")).href, shortCircuit: true };
+    }
+    if (specifier.startsWith("strut/jamie/")) {
+      const sub = specifier.slice("strut/jamie/".length);
+      return { url: pathToFileURL(resolve(STRUT_DIR, "src/apps/jamie/src", `${sub}.ts`)).href, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
@@ -15,7 +37,7 @@ import {
   proposalsFromJobUpdates,
   pruneSeenThreads,
   turnRunsFor,
-} from "./jamie";
+} = await import("./jamie");
 
 test("extractAsk handles string, object with message, and valid/invalid secret names", () => {
   assert.deepEqual(extractAsk("Which repo?"), { message: "Which repo?" });

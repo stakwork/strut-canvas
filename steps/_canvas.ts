@@ -76,16 +76,6 @@ export const isTrue = (x: unknown) => x === true || x === "true";
 /** A removed card stays in the graph with `removed_at` set, so it can be put back with everything under it. */
 export const live = (props: Record<string, unknown> | undefined | null) => !props?.["removed_at"];
 
-/** The jobs on a card, as it holds them: a JSON list of job ids. */
-export const jobsOf = (raw: unknown): string[] => {
-  try {
-    const v = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return Array.isArray(v) ? v.map(String).filter(Boolean) : [];
-  } catch {
-    return [];
-  }
-};
-
 /** A write-order number for a brainstorm card: its labels (A, B, 1, 2) follow it. */
 const SEQ: { n: number } = ((globalThis as { __canvasSeq?: { n: number } }).__canvasSeq ??= { n: 0 });
 export const nextSeq = () => Date.now() * 1000 + (SEQ.n++ % 1000);
@@ -157,6 +147,46 @@ export async function call(ctx: any, type: string, cfg: Record<string, unknown>,
   const out = await def.run(def.input.parse(cfg), ctx);
   if (typeof out === "string") throw new Error(`${who}: ${type}: ${out}`);
   return out;
+}
+
+// ── work about a card ───────────────────────────────────────────────────
+// A chat or a job linked to a card is kept by strut, on the chat's or the job's own record (about/link,
+// plans/work-about-a-node.md in stakwork/strut), never on the card. A page's own call links as its viewer; a
+// workflow's run links as the workflow, and strut refuses it a link a person removed.
+
+export type WorkKind = "chat" | "job";
+/** How a link went: made, already there, refused (a person had removed it), or no such chat or job here. */
+export type Linked = "linked" | "kept" | "refused" | "missing";
+
+const REFUSED = /only a person links it again/;
+const MISSING = /no job "|no conversation "|not yours to read/i;
+
+/** Link a chat or a job to a card, as the calling run (`about/link`). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function linkWork(ctx: any, card: string, kind: WorkKind, id: string, why?: string, who = "canvas"): Promise<Linked> {
+  const since = new Date().toISOString();
+  try {
+    const out = await call(ctx, "about/link", { node: card, [kind]: id, ...(why?.trim() ? { why: why.trim() } : {}) }, who);
+    const link = ((out?.about ?? []) as Array<{ node: string; at?: string }>).find((l) => l.node === card);
+    return link && String(link.at ?? "") >= since ? "linked" : "kept";
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (REFUSED.test(msg)) return "refused";
+    if (MISSING.test(msg)) return "missing";
+    throw e;
+  }
+}
+
+/** Unlink a chat or a job from a card, as the calling run (`about/unlink`): strut keeps the removal. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function unlinkWork(ctx: any, card: string, kind: WorkKind, id: string, who = "canvas"): Promise<"unlinked" | "missing"> {
+  try {
+    await call(ctx, "about/unlink", { node: card, [kind]: id }, who);
+    return "unlinked";
+  } catch (e) {
+    if (MISSING.test(e instanceof Error ? e.message : String(e))) return "missing";
+    throw e;
+  }
 }
 
 export interface Node {

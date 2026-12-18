@@ -22,7 +22,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLinkChatSilent, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
@@ -565,7 +565,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const live = useLiveJobs().data ?? [];
   const qc = useQueryClient();
   const act = useOps();
-  const linkChatSilent = useLinkChatSilent();
   const [dismissedLive, setDismissedLive] = useState<Set<string>>(() => new Set());
   const decide = useDecide();
   const toolInput = useToolInput<Record<string, string>>();
@@ -1049,7 +1048,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [ctxOptionDraft, setCtxOptionDraft] = useState("");
   const [composer, setComposer] = useState<{ x: number; y: number; aboutId: string; anchorHint: AnchorHint | null; submitting: boolean } | null>(null);
   const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; about?: string; n: number } | null>(null);
-  const pendingBrainstormAboutRef = useRef<string | null>(null);
   useEffect(() => {
     if (!handoff) return;
     setSheet(false);
@@ -1231,7 +1229,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       initiative,
     });
     const session = newSession();
-    pendingBrainstormAboutRef.current = aboutId;
     setComposer(null);
     setSheet(false);
     setBsSizes({});
@@ -3451,13 +3448,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           setChat(true);
         }}
         onClose={() => setChat(false)}
-        onSent={({ session, prompt }) => {
-          const linkCardId = subject ?? pendingBrainstormAboutRef.current;
-          pendingBrainstormAboutRef.current = null;
-          if (linkCardId && plan?.cards[linkCardId] && !plan.cards[linkCardId]!.pencil) {
-            linkChatSilent(linkCardId, session, prompt);
-          }
-        }}
       />
 
       {pickedCard && plan && pickedCard.pencil && (
@@ -3531,12 +3521,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
           artifacts={cardWork?.artifacts_by_ref?.[pickedCard.id] ?? work?.artifacts_by_ref?.[pickedCard.id]}
           workLoading={!cardWork}
-          onOpenChat={(session) => {
-            takeControl();
-            setSheet(false);
-            setChat(true);
-            setJamieAsk((a) => ({ session, n: (a?.n ?? 0) + 1 }));
-          }}
           onPreviewArtifact={(a) => {
             takeControl();
             setOpenArtOverflow(null);

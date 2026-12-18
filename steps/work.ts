@@ -1,5 +1,5 @@
 import { z, defineStep } from "strut";
-import { getNodes, jobsOf } from "./_canvas.js";
+import { getNodes } from "./_canvas.js";
 
 async function call(ctx: any, type: string, cfg: any) {
   const def = ctx.registry?.[type];
@@ -20,44 +20,6 @@ const jobState = (busy: boolean, newest: string | null): "running" | "failed" | 
       ? "failed"
       : "done";
 
-interface ChatLink {
-  session: string;
-  title?: string | null;
-  linked_by?: "person" | "auto";
-  linked_at?: string;
-  why?: string | null;
-}
-
-function chatsOf(raw: unknown): ChatLink[] {
-  if (!raw) return [];
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return [];
-    const out: ChatLink[] = [];
-    const seen = new Set<string>();
-    for (const item of parsed) {
-      if (typeof item === "string") {
-        const s = item.trim();
-        if (s && !seen.has(s)) { seen.add(s); out.push({ session: s }); }
-      } else if (item && typeof item === "object") {
-        const s = String((item as any).session ?? "").trim();
-        if (s && !seen.has(s)) {
-          seen.add(s);
-          const entry: ChatLink = { session: s };
-          if ((item as any).title != null && String((item as any).title).trim()) entry.title = String((item as any).title).trim();
-          if ((item as any).linked_by === "person" || (item as any).linked_by === "auto") entry.linked_by = (item as any).linked_by;
-          if ((item as any).linked_at != null && String((item as any).linked_at).trim()) entry.linked_at = String((item as any).linked_at).trim();
-          if ((item as any).why != null && String((item as any).why).trim()) entry.why = String((item as any).why).trim();
-          out.push(entry);
-        }
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
 const chatUrl = (session: string) => `?app=strut/jamie&input=session%3D${encodeURIComponent(session)}`;
 const jobUrl = (jobId: string) => `/jobs/${encodeURIComponent(jobId)}`;
 
@@ -72,14 +34,15 @@ function convState(conv: any): "running" | "failed" | "done" | "idle" {
 
 /**
  * Where a canvas card's work is, from its strut jobs, pull requests, linked Jamie chats, and suggested status.
- * Reads `jobs`, `chats`, and `suggested_status*` across Features, Milestones, and Initiatives (`refs = features + also`),
+ * The jobs and chats linked to each card are strut's (`job/list { about }`, and the viewer's own chats from
+ * `conversation/list { about }`), across Features, Milestones, and Initiatives (`refs = features + also`); it
  * populates `links: Record<string, CardLink[]>` and `suggested_by_ref`.
  */
 export default defineStep({
   type: "stadeum/canvas/work",
   effect: "read",
   description:
-    "Work state of canvas cards (Initiatives, Milestones, Features) from their linked jobs, linked Jamie chats, pull requests, and suggested status. " +
+    "Work state of canvas cards (Initiatives, Milestones, Features) from the jobs linked to them, the viewer's Jamie chats linked to them, pull requests, and suggested status. " +
     "Input { features: [{ref_id,name}], also: [refs of milestones or initiatives], ignore_jobs?, detail? }. " +
     "Output { work: { <feature ref>: { state, line, started, jobs, prs, repos, artifacts, suggested_status? } }, jobs_by_ref, links, suggested_by_ref, jobs_matched }.",
   input: z.object({
@@ -105,23 +68,29 @@ export default defineStep({
     ]);
     const ignore = new Set(cfg.ignore_jobs);
     const jobs: any[] = listed?.jobs ?? [];
+    const byId = new Map<string, any>(jobs.map((j) => [j.job, j]));
     const matches = new Map<string, Set<string>>(); // job -> card refs
     const add = (job: string, ref: string) => { if (job) (matches.get(job) ?? matches.set(job, new Set()).get(job)!).add(ref); };
 
-    // 1. Jobs and chats recorded on each card (Initiative, Milestone, Feature)
+    // 1. The jobs and chats linked to each card: every job, and the viewer's own chats (a chat is as private as its person's).
     const linkedJobs = new Map<string, Set<string>>();
-    const linkedChats = new Map<string, ChatLink[]>();
-    let anyChats = false;
-    for (const ref of refs) {
-      const props = cards.get(ref)?.properties ?? {};
-      const jIds = jobsOf(props["jobs"]);
-      if (jIds.length) linkedJobs.set(ref, new Set(jIds));
-      for (const id of jIds) add(id, ref);
-      const cs = chatsOf(props["chats"]);
-      if (cs.length) {
-        linkedChats.set(ref, cs);
-        anyChats = true;
+    const linkedChats = new Map<string, any[]>();
+    const about = await pool(refs, 8, async (ref) => {
+      const [js, cs]: [any, any] = await Promise.all([
+        call(ctx, "job/list", { about: ref }),
+        call(ctx, "conversation/list", { about: ref, limit: 50 }).catch(() => null),
+      ]);
+      return { ref, jobs: (js?.jobs ?? []) as any[], chats: (cs?.conversations ?? []) as any[] };
+    });
+    for (const a of about) {
+      for (const j of a.jobs) {
+        if (!j?.job) continue;
+        if (!byId.has(j.job)) byId.set(j.job, j);
+        (linkedJobs.get(a.ref) ?? linkedJobs.set(a.ref, new Set()).get(a.ref)!).add(j.job);
+        add(j.job, a.ref);
       }
+      const chats = a.chats.filter((c) => c?.id);
+      if (chats.length) linkedChats.set(a.ref, chats);
     }
 
     // 2. Jobs whose title carries the card's ref
@@ -130,46 +99,12 @@ export default defineStep({
       for (const ref of refs) if (raw.includes(ref)) add(j.job, ref);
     }
 
-    // 3. Resolve linked Jamie chats in one call (conversation/list, falling back to StrutChat nodes when called from an app)
-    const convById = new Map<string, any>();
-    if (anyChats) {
-      let gotConvs = false;
-      try {
-        const res: any = await call(ctx, "conversation/list", { limit: 200 });
-        for (const c of res?.conversations ?? []) {
-          if (c?.id) {
-            convById.set(String(c.id), c);
-            gotConvs = true;
-          }
-        }
-      } catch {
-        // Fall through to StrutChat graph fallback when conversation/list is restricted to strut's own apps
-      }
-      if (!gotConvs) {
-        try {
-          const chatNodes: any = await call(ctx, "graph/find", { node_type: "StrutChat", limit: 200 });
-          for (const n of chatNodes?.nodes ?? []) {
-            const p = n?.properties ?? {};
-            const id = String(p.chat_id ?? p.log_ref ?? "").trim();
-            if (!id) continue;
-            const st = String(p.status ?? "done").toLowerCase();
-            convById.set(id, {
-              id,
-              title: String(p.title ?? n.name ?? id),
-              status: st,
-              running: ["running", "paused", "queued", "pending"].includes(st),
-              jobs: [],
-            });
-          }
-        } catch {
-          // Fallback: keep stored chat metadata
-        }
-      }
-    }
-
-    const byId = new Map(jobs.map((j) => [j.job, j]));
-    const linkedAny = new Set([...linkedJobs.values()].flatMap((s) => [...s]));
-    const ids = [...matches.keys()].filter((id) => (byId.has(id) || linkedAny.has(id)) && !ignore.has(id)).slice(0, 80);
+    const ids = [...matches.keys()].filter((id) => !ignore.has(id)).slice(0, 80);
+    /** How a linked job is on a card: who linked it (a person, or a workflow's run) and why, from job/get's links. */
+    const linkOf = (d: any, ref: string) => {
+      const l = Array.isArray(d?.about) ? d.about.find((x: any) => x?.node === ref) : null;
+      return l ? { linked: l.auto ? "auto" : "person", ...(l.why ? { why: String(l.why) } : {}) } : {};
+    };
 
     if (!cfg.detail) {
       for (const id of ids) {
@@ -240,7 +175,7 @@ export default defineStep({
           }
         }
         for (const ref of matches.get(id) ?? []) {
-          const mine = { ...job, via: linkedJobs.get(ref)?.has(id) ? "card" : "title" };
+          const mine = { ...job, ...(linkedJobs.get(ref)?.has(id) ? { via: "card", ...linkOf(d, ref) } : { via: "title" }) };
           (jobsByRef[ref] ??= []).push(mine);
           if (allArts.length) (artifactsByRef[ref] ??= []).push(...allArts);
           const w = work[ref];
@@ -274,9 +209,9 @@ export default defineStep({
     for (const ref of refs) {
       const cardLinks: any[] = [];
       for (const c of linkedChats.get(ref) ?? []) {
-        const liveConv = convById.get(c.session);
-        const spawnedJobs = Array.isArray(liveConv?.jobs)
-          ? liveConv.jobs.map((j: any) => ({
+        const session = String(c.id);
+        const spawnedJobs = Array.isArray(c.jobs)
+          ? c.jobs.map((j: any) => ({
               job: String(j.job),
               title: String(j.title ?? j.job),
               state: j.running ? "running" : "done",
@@ -284,17 +219,17 @@ export default defineStep({
           : [];
         cardLinks.push({
           kind: "chat",
-          id: c.session,
-          session: c.session,
-          title: (liveConv?.title ? String(liveConv.title) : null) ?? c.title ?? c.session,
-          url: chatUrl(c.session),
+          id: session,
+          session,
+          title: c.title ? String(c.title) : session,
+          url: chatUrl(session),
           job: spawnedJobs[0]?.job ?? null,
           ...(spawnedJobs.length ? { jobs: spawnedJobs } : {}),
           run: null,
           workflow: null,
-          state: convState(liveConv),
-          by: c.linked_by ?? null,
-          why: c.why ?? null,
+          state: convState(c),
+          by: null,
+          why: null,
         });
       }
       for (const j of jobsByRef[ref] ?? []) {
@@ -308,8 +243,8 @@ export default defineStep({
           run: null,
           workflow: null,
           state: j.state,
-          by: j.via === "card" ? "person" : "auto",
-          why: null,
+          by: j.via === "title" ? "auto" : (j.linked ?? null),
+          why: j.why ?? null,
         });
       }
       if (cardLinks.length) links[ref] = cardLinks;

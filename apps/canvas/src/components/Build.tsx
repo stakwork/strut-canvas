@@ -1,18 +1,18 @@
-// Where a card's build is: the jobs and Jamie chats linked to it (manually or
-// automatically), their pull requests with failing checks, what they delivered,
-// the other work linked to it, its architecture, a searchable picker to link a
-// chat or job, and — on a feature with an architecture — Implement, which starts
-// the job that builds it through the `implement` workflow.
+// Where a card's build is: the jobs and the viewer's Jamie chats linked to it
+// (strut's links, by a person or a workflow's run), their pull requests with
+// failing checks, what they delivered, the other work linked to it, its
+// architecture, a searchable picker to link a chat or job (strut's link, as the
+// viewer), and — on a feature with an architecture — Implement, which starts the
+// job that builds it through the `implement` workflow.
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { toast } from "sonner";
 import type { Card } from "../lib/plan";
-import { runToEnd, useLinkable, type CardArtifact, type CardJob, type CardLink, type CardWork } from "../lib/read";
+import { runToEnd, useLinkable, useLinkWork, type CardArtifact, type CardJob, type CardLink, type CardWork } from "../lib/read";
 import { artifactKindLabel, artifactReactKey, curateArtifacts } from "../lib/artifacts";
 import type { Architecture } from "../lib/why";
 import type { Act } from "./Details";
 import { ArtifactIcon } from "./ArtifactPreviewModal";
-import { newSession } from "./Jamie";
 import { showBuildSummary } from "../lib/details";
 
 const STATE: Record<string, string> = { running: "working", done: "finished", failed: "failed", idle: "idle" };
@@ -29,6 +29,8 @@ const dotClass = (state?: string) =>
   `sb-dot${state === "running" ? " sb-s-prog" : state === "failed" ? " sb-s-block" : state === "done" ? " sb-s-done" : ""}`;
 
 const chatUrlOf = (session: string) => `?app=strut/jamie&input=session%3D${encodeURIComponent(session)}`;
+/** A new Jamie chat about a card: Jamie links it to the card at its first message. */
+const newChatUrlOf = (card: string) => `?app=strut/jamie&input=${encodeURIComponent(`about=${card}`)}`;
 
 /** Parse a pasted Jamie chat URL, job URL, or raw ID for the manual fallback in the picker. */
 function parsePastedWork(raw: string): { kind: "chat" | "job" | "either"; id: string } | null {
@@ -56,7 +58,6 @@ function parsePastedWork(raw: string): { kind: "chat" | "job" | "either"; id: st
       return { kind: "chat", id: sessMatch[1]! };
     }
   }
-  if (/^canvas-[a-z0-9-]+$/i.test(s)) return { kind: "chat", id: s };
   // UUID-like or slash-delimited session ID
   if (s.length >= 6) return { kind: "either", id: s };
   return null;
@@ -71,7 +72,6 @@ export function BuildPanel({
   architecture,
   loading,
   act,
-  onOpenChat,
   onPreviewArtifact,
   hideArchitecture,
 }: {
@@ -83,7 +83,6 @@ export function BuildPanel({
   architecture?: Architecture;
   loading?: boolean;
   act?: Act;
-  onOpenChat?: (session: string) => void;
   onPreviewArtifact?: (artifact: CardArtifact) => void;
   hideArchitecture?: boolean;
 }) {
@@ -115,6 +114,7 @@ export function BuildPanel({
   }, [query, pickerOpen]);
 
   const linkable = useLinkable(debouncedQuery, filter, pickerOpen);
+  const linkWork = useLinkWork();
 
   const open = (url?: string | null) => url && host.openLink(url);
   const chats = useMemo(() => links.filter((l) => l.kind === "chat"), [links]);
@@ -155,15 +155,11 @@ export function BuildPanel({
     }
   };
 
-  const linkOne = async (kind: "chat" | "job", id: string, title?: string) => {
+  const linkOne = async (kind: "chat" | "job", id: string) => {
     if (!act || linkingId) return;
     setLinkingId(`${kind}:${id}`);
     try {
-      const res = await act(
-        { op: "link_work", ref_id: card.id, kind, value: id, ...(title ? { text: title } : {}) },
-        `Linking ${kind === "chat" ? "chat" : "job"}`,
-      );
-      if (res) {
+      if (await linkWork("link", card.id, kind, id, `Linking ${kind === "chat" ? "chat" : "job"}`)) {
         setPickerOpen(false);
         setQuery("");
         setDebouncedQuery("");
@@ -173,24 +169,10 @@ export function BuildPanel({
     }
   };
 
-  const startNewChat = async () => {
-    if (!act || linkingId) return;
-    const session = newSession();
-    setLinkingId(`chat:${session}`);
-    try {
-      const res = await act(
-        { op: "link_work", ref_id: card.id, kind: "chat", value: session, text: card.title },
-        "Starting new chat",
-      );
-      if (res) {
-        setPickerOpen(false);
-        setQuery("");
-        setDebouncedQuery("");
-        onOpenChat?.(session);
-      }
-    } finally {
-      setLinkingId(null);
-    }
+  /** Jamie, on a new chat about this card: it is linked to the card at its first message. */
+  const startNewChat = () => {
+    setPickerOpen(false);
+    open(newChatUrlOf(card.id));
   };
 
   const unlinkOne = async (kind: "chat" | "job", id: string) => {
@@ -198,7 +180,7 @@ export function BuildPanel({
     const key = `${kind}:${id}`;
     setUnlinkingKey(key);
     try {
-      await act({ op: "unlink_work", ref_id: card.id, kind, value: id }, `Unlinking ${kind === "chat" ? "chat" : "job"}`);
+      await linkWork("unlink", card.id, kind, id, `Unlinking ${kind === "chat" ? "chat" : "job"}`);
     } finally {
       setUnlinkingKey(null);
     }
@@ -261,7 +243,6 @@ export function BuildPanel({
             {chats.map((l, i) => {
               const session = l.session ?? l.id ?? "";
               const url = l.url ?? (session ? chatUrlOf(session) : null);
-              const isCanvasChat = session.startsWith("canvas-") && !!onOpenChat;
               const byTag = l.by === "auto" ? "auto" : l.by === "person" ? "manual" : null;
               const runningJobs = (l.jobs ?? []).filter((j) => j.state === "running").length;
               return (
@@ -269,27 +250,12 @@ export function BuildPanel({
                   <i className={dotClass(l.state)} title={STATE[l.state ?? ""] ?? l.state ?? "chat"} />
                   <span className="sb-work-item">
                     <span className="sb-work-main">
-                      {isCanvasChat ? (
-                        <button type="button" className="sb-link" onClick={() => onOpenChat!(session)}>
-                          {l.title ?? session}
-                        </button>
-                      ) : url ? (
+                      {url ? (
                         <button type="button" className="sb-link" onClick={() => open(url)}>
                           {l.title ?? session}
                         </button>
                       ) : (
                         <span>{l.title ?? session}</span>
-                      )}
-                      {isCanvasChat && url && (
-                        <button
-                          type="button"
-                          className="sb-ext-btn"
-                          title="Open in Jamie"
-                          aria-label={`Open ${l.title ?? session} in Jamie`}
-                          onClick={() => open(url)}
-                        >
-                          Open in Jamie ↗
-                        </button>
                       )}
                       <small className="sb-quiet">
                         {l.state && l.state !== "idle" ? ` · ${STATE[l.state] ?? l.state}` : ""}
@@ -322,7 +288,7 @@ export function BuildPanel({
           <span className="sb-meta">Jobs · {jobs.length}</span>
           <ul className="sb-kids sb-work-list">
             {jobs.map((j) => (
-              <li key={j.job} data-testid="ic-linked-job">
+              <li key={j.job} title={j.why} data-testid="ic-linked-job">
                 <i className={dotClass(j.state)} title={STATE[j.state]} />
                 <span className="sb-work-item">
                   <span className="sb-work-main">
@@ -332,7 +298,7 @@ export function BuildPanel({
                     <small className="sb-quiet">
                       {" "}
                       · {STATE[j.state] ?? j.state}
-                      {j.via === "title" ? " · auto" : j.via === "card" ? " · manual" : ""}
+                      {j.via === "title" || j.linked === "auto" ? " · auto" : j.linked === "person" ? " · manual" : ""}
                     </small>
                   </span>
                   {act && (
@@ -499,15 +465,14 @@ export function BuildPanel({
                   <button
                     type="button"
                     className="sb-link-option sb-link-new-chat"
-                    disabled={!!linkingId}
                     data-testid="ic-start-new-chat"
-                    onClick={() => void startNewChat()}
+                    onClick={startNewChat}
                   >
                     <span className="sb-link-new-icon" aria-hidden="true">
                       +
                     </span>
                     <span className="sb-link-option-title">Start new chat</span>
-                    <small className="sb-quiet">Linked to this card</small>
+                    <small className="sb-quiet">In Jamie, linked to this card</small>
                   </button>
                 )}
                 {linkable.isLoading && <p className="sb-quiet">Loading recent chats and jobs…</p>}
@@ -553,7 +518,7 @@ export function BuildPanel({
                           className="sb-link-option"
                           disabled={already || !!linkingId}
                           data-testid="ic-link-option-chat"
-                          onClick={() => void linkOne("chat", c.session, c.title)}
+                          onClick={() => void linkOne("chat", c.session)}
                         >
                           <i className={dotClass(c.state)} />
                           <span className="sb-link-option-title">{c.title}</span>
@@ -575,7 +540,7 @@ export function BuildPanel({
                           className="sb-link-option"
                           disabled={already || !!linkingId}
                           data-testid="ic-link-option-job"
-                          onClick={() => void linkOne("job", j.job, j.title)}
+                          onClick={() => void linkOne("job", j.job)}
                         >
                           <i className={dotClass(j.state)} />
                           <span className="sb-link-option-title">{j.title}</span>
