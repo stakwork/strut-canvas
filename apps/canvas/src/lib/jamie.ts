@@ -212,3 +212,152 @@ export function jobSummaryParts(
   return { text, artifacts };
 }
 
+export type ThreadStatusKind = "needs-reply" | "finished" | "running";
+
+export interface ThreadSummary {
+  session: string;
+  title: string;
+  lastAt: string;
+  running: boolean;
+  waiting?: boolean;
+  source?: "canvas" | "jamie";
+}
+
+export interface ChangedThread {
+  session: string;
+  title: string;
+  lastAt: string;
+  status: ThreadStatusKind;
+  source?: "canvas" | "jamie";
+}
+
+export interface ChatHeaderStatus {
+  /** Other chats with a status change, ordered: needs-reply, finished, running (newest first within each). */
+  changed: ChangedThread[];
+  /** Number of other chats that finished with unread updates or need a reply. */
+  attentionCount: number;
+  /** Number of other chats currently running in the background. */
+  runningCount: number;
+}
+
+export interface SeenThreadsState {
+  /** Watermark ISO timestamp captured on first load so historical settled chats stay quiet. */
+  baselineAt: string;
+  /** Per-session ISO timestamp of the latest turn the viewer has opened/seen. */
+  seen: Record<string, string>;
+}
+
+const STATUS_PRIORITY: Record<ThreadStatusKind, number> = {
+  "needs-reply": 0,
+  finished: 1,
+  running: 2,
+};
+
+/** Newest `lastAt` across all settled (non-running) threads, used as initial quiet watermark. */
+export function newestSettledAt(threads: readonly ThreadSummary[]): string {
+  let newest = "";
+  for (const t of threads) {
+    if (!t.running && t.lastAt && t.lastAt > newest) newest = t.lastAt;
+  }
+  return newest;
+}
+
+/** Cap the persisted `seen` map to the most recently seen sessions so app state stays tiny. */
+export function pruneSeenThreads(seen: Readonly<Record<string, string>>, max = 120): Record<string, string> {
+  const entries = Object.entries(seen);
+  if (entries.length <= max) return { ...seen };
+  entries.sort((a, b) => b[1].localeCompare(a[1]));
+  return Object.fromEntries(entries.slice(0, max));
+}
+
+/**
+ * Compute background chat status changes for the Option 4 header badge and hover preview.
+ * Excludes the currently open `activeSession`. Quiet by default when no other chat is
+ * running, finished with unread updates, or waiting for a reply.
+ */
+export function computeChatHeaderStatus(args: {
+  threads: readonly ThreadSummary[];
+  activeSession: string;
+  seenState: SeenThreadsState;
+  localRunning?: ReadonlySet<string>;
+  localTitles?: ReadonlyMap<string, string>;
+  recentlyFinished?: ReadonlySet<string>;
+}): ChatHeaderStatus {
+  const { threads, activeSession, seenState, localRunning, localTitles, recentlyFinished } = args;
+  const changed: ChangedThread[] = [];
+  const listed = new Set<string>();
+
+  for (const t of threads) {
+    listed.add(t.session);
+    if (t.session === activeSession) continue;
+
+    const isRunning = t.running || !!localRunning?.has(t.session);
+    if (isRunning) {
+      changed.push({
+        session: t.session,
+        title: t.title || "Chat",
+        lastAt: t.lastAt,
+        status: "running",
+        ...(t.source ? { source: t.source } : {}),
+      });
+      continue;
+    }
+
+    const seenAt = seenState.seen[t.session];
+    const hasNewUpdate =
+      !!recentlyFinished?.has(t.session) ||
+      (seenAt ? !!t.lastAt && t.lastAt > seenAt : !!seenState.baselineAt && !!t.lastAt && t.lastAt > seenState.baselineAt);
+
+    if (!hasNewUpdate) continue;
+
+    changed.push({
+      session: t.session,
+      title: t.title || "Chat",
+      lastAt: t.lastAt,
+      status: t.waiting ? "needs-reply" : "finished",
+      ...(t.source ? { source: t.source } : {}),
+    });
+  }
+
+  // Include locally started background turns that haven't appeared in `threads` yet.
+  if (localRunning) {
+    for (const session of localRunning) {
+      if (session === activeSession || listed.has(session)) continue;
+      changed.push({
+        session,
+        title: localTitles?.get(session) || "Chat",
+        lastAt: "",
+        status: "running",
+        source: "canvas",
+      });
+    }
+  }
+
+  changed.sort(
+    (a, b) =>
+      STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status] ||
+      b.lastAt.localeCompare(a.lastAt) ||
+      a.title.localeCompare(b.title),
+  );
+
+  let attentionCount = 0;
+  let runningCount = 0;
+  for (const item of changed) {
+    if (item.status === "running") runningCount++;
+    else attentionCount++;
+  }
+
+  return { changed, attentionCount, runningCount };
+}
+
+/** True when a scroll container is already at or within `threshold` px of its bottom edge. */
+export function isNearBottom(
+  metrics: { scrollTop: number; scrollHeight: number; clientHeight: number },
+  threshold = 48,
+): boolean {
+  const remaining = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
+  return remaining <= Math.max(0, threshold);
+}
+
+
+

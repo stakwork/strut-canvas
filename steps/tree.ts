@@ -47,6 +47,9 @@ export interface TreeNode {
   criteria: string | null;
   reversibility: string | null;
   recommended: boolean;
+  minimized: boolean;
+  minimized_by: string | null;
+  minimized_at: number | null;
   makes: string[];
   ratings: { fast: number | null; good: number | null; cheap: number | null } | null;
   job: string | null;
@@ -238,6 +241,9 @@ export default defineStep({
         criteria: (p["criteria"] as string) ?? null,
         reversibility: (p["reversibility"] as string) ?? null,
         recommended: !isQ && (p["recommended"] === true || p["recommended"] === "true"),
+        minimized: !isQ && (p["minimized"] === true || p["minimized"] === "true"),
+        minimized_by: !isQ && (p["minimized"] === true || p["minimized"] === "true") ? ((p["minimized_by"] as string) ?? null) : null,
+        minimized_at: !isQ && (p["minimized"] === true || p["minimized"] === "true") ? num(p["minimized_at"]) : null,
         makes: isQ ? [] : makesOf(p["makes"]),
         ratings: isQ || (fast === null && good === null && cheap === null) ? null : { fast, good, cheap },
         job: (p["job"] as string) ?? null,
@@ -305,7 +311,9 @@ export default defineStep({
     const ordered: TreeNode[] = [];
     const walk = (n: TreeNode) => {
       ordered.push(n);
-      const tag = `[${n.made_by}, ${n.state}${n.speaker ? `, ${n.speaker}` : ""}${n.recommended ? ", recommended" : ""}]`;
+      const minWho = n.minimized_by ? n.minimized_by.replace(/-[0-9a-f]{12,}$/i, "") : "person";
+      const minTag = n.minimized ? `, minimized by ${minWho} — de-prioritized out of active consideration` : "";
+      const tag = `[${n.made_by}, ${n.state}${n.speaker ? `, ${n.speaker}` : ""}${n.recommended ? ", recommended" : ""}${minTag}]`;
       const q = n.quote ? ` — "${n.quote}"` : "";
       const chose = n.state_quote ? ` (chosen by ${n.state_speaker ?? "?"}: "${n.state_quote}")` : "";
       const crit = n.kind === "question" && (n.criteria || n.reversibility) ? ` {criteria: ${n.criteria ?? "-"}; ${n.reversibility ?? "-"}}` : "";

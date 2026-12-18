@@ -24,6 +24,9 @@ export default defineStep({
       made_by: n["made_by"] ?? null,
       state: n["state"] ?? "open",
       recommended: !!n["recommended"],
+      minimized: !!n["minimized"],
+      minimized_by: n["minimized_by"] ?? null,
+      minimized_at: n["minimized_at"] ?? null,
       ratings: n["ratings"] ?? null,
       effects: (n["effects"] ?? []).map((e: Record<string, unknown>) => ({ name: e["name"], description: e["description"], score: e["score"], direction: e["direction"] })),
     }));

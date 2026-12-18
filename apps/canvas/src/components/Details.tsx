@@ -20,13 +20,16 @@ import {
   type Plan,
   type Roles,
 } from "../lib/plan";
-import { suggestionDiffers, type CardJob, type CardLink, type CardWork, type SuggestedStatus } from "../lib/read";
+import { suggestionDiffers, type CardArtifact, type CardJob, type CardLink, type CardWork, type SuggestedStatus } from "../lib/read";
+import { artifactKindLabel, artifactReactKey, curateArtifacts } from "../lib/artifacts";
 import type { Architecture } from "../lib/why";
 import { fontOf } from "../lib/font";
 import { authorName, authorOf } from "../lib/author";
 import { breadcrumbsForCard, countCardWork, statusTone, tabsForCard, type DetailsTabId } from "../lib/details";
+import { ArtifactIcon } from "./ArtifactPreviewModal";
 import { Byline } from "./Byline";
 import { BuildPanel } from "./Build";
+import { LinkedText } from "./CanvasRef";
 
 /** Run one write; null when it did not happen. */
 export type Act = (input: OpsInput, label: string) => Promise<Record<string, unknown> | null>;
@@ -55,6 +58,29 @@ export function Editable({ value, placeholder, long, className, label, onSave, h
   }, [draft]);
   const cls = `${className ?? ""}${hand ? " ic-hand" : ""}`;
   if (draft === null) {
+    if (long && value) {
+      return (
+        <div
+          role="button"
+          tabIndex={0}
+          className={`sb-edit ${cls}`}
+          aria-label={`${label}: press to edit`}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("a, [role='link']")) return;
+            setDraft(value);
+          }}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setDraft(value);
+            }
+          }}
+        >
+          <LinkedText text={value} />
+        </div>
+      );
+    }
     return (
       <button type="button" className={`sb-edit ${cls}${value ? "" : " sb-empty"}`} aria-label={`${label}: press to edit`} onClick={() => setDraft(value)}>
         {value || placeholder}
@@ -175,7 +201,7 @@ export function CardFacts({ card, roles, act, suggested, onDismissLive }: { card
             <i className={`sb-dot sb-s-${stateOf(suggested.status, suggested.status === "blocked")}`} />
             <span>
               <strong>Suggested: {words(suggested.status)}</strong>
-              {suggested.reason ? <span className="sb-suggest-why"> — {suggested.reason}</span> : null}
+              {suggested.reason ? <span className="sb-suggest-why"> — <LinkedText text={suggested.reason} /></span> : null}
             </span>
           </div>
           <span className="sb-row-btns">
@@ -544,6 +570,7 @@ export function CardDetailsPanel({
   requirements,
   architecture,
   questions,
+  producedByBrainstorms,
   workingJob,
   onOpenJob,
   suggested,
@@ -552,12 +579,20 @@ export function CardDetailsPanel({
   work,
   jobs,
   links,
+  artifacts,
   workLoading,
+  onPreviewArtifact,
   fromCall,
   onAddChild,
-  onAddNote,
+  onStartBrainstorm,
   onDelete,
   stateWord,
+  zIndex,
+  onFocusOverlay,
+  tab: controlledTab,
+  onTabChange,
+  showArch: controlledShowArch,
+  onShowArchChange,
 }: {
   card: Card;
   plan: Plan;
@@ -577,6 +612,7 @@ export function CardDetailsPanel({
   requirements?: { id: string; text: string }[];
   architecture?: Architecture;
   questions?: { id: string; text: string; open: boolean }[];
+  producedByBrainstorms?: { id: string; text: string; open: boolean }[];
   workingJob?: { job: string; title: string } | null;
   onOpenJob: (job: string) => void;
   suggested?: SuggestedStatus | null;
@@ -585,22 +621,42 @@ export function CardDetailsPanel({
   work?: CardWork;
   jobs: CardJob[];
   links: CardLink[];
+  artifacts?: CardArtifact[];
   workLoading?: boolean;
+  onPreviewArtifact?: (artifact: CardArtifact) => void;
   fromCall?: ReactNode;
   onAddChild?: (role: "group" | "work", parent: Card) => void;
-  onAddNote: (card: Card) => void;
+  onStartBrainstorm: (card: Card) => void;
   onDelete: (card: Card) => void;
   stateWord: Record<Card["state"], string>;
+  zIndex?: number;
+  onFocusOverlay?: () => void;
+  tab?: DetailsTabId;
+  onTabChange?: (tab: DetailsTabId) => void;
+  showArch?: boolean;
+  onShowArchChange?: (show: boolean) => void;
 }) {
   const [typed, setTyped] = useState<Record<string, unknown>>({});
   const [busySuggest, setBusySuggest] = useState(false);
   const storedSeq = typeof card.props["sequence"] === "number" && Number.isFinite(card.props["sequence"]) ? String(card.props["sequence"]) : "";
   const [seqDraft, setSeqDraft] = useState(storedSeq);
   const [seqErr, setSeqErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<DetailsTabId>("overview");
+  const [internalTab, setInternalTab] = useState<DetailsTabId>(controlledTab ?? "overview");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [showArch, setShowArch] = useState(false);
+  const [internalShowArch, setInternalShowArch] = useState(controlledShowArch ?? false);
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: DetailsTabId) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
+  const showArch = controlledShowArch ?? internalShowArch;
+  const setShowArch = (next: boolean | ((v: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(showArch) : next;
+    setInternalShowArch(resolved);
+    onShowArchChange?.(resolved);
+  };
   const keepDepsTabRef = useRef(false);
+  const prevCardIdRef = useRef(card.id);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -611,6 +667,8 @@ export function CardDetailsPanel({
   }, [card.id, card.props, storedSeq]);
 
   useEffect(() => {
+    if (prevCardIdRef.current === card.id) return;
+    prevCardIdRef.current = card.id;
     setMenuOpen(false);
     setShowArch(false);
     if (keepDepsTabRef.current && card.role === "work") {
@@ -718,7 +776,11 @@ export function CardDetailsPanel({
   };
 
   const crumbs = useMemo(() => breadcrumbsForCard(card, plan, initiativeId), [card, plan, initiativeId]);
-  const workCounts = useMemo(() => countCardWork(work, jobs, links), [work, jobs, links]);
+  const curatedArtifacts = useMemo(() => curateArtifacts(artifacts ?? work?.artifacts ?? []), [artifacts, work?.artifacts]);
+  const workCounts = useMemo(
+    () => countCardWork(work, jobs, links, curatedArtifacts.items.length),
+    [work, jobs, links, curatedArtifacts.items.length],
+  );
   const tabs = useMemo(() => tabsForCard(card, plan, workCounts.total), [card, plan, workCounts.total]);
   const depCount = (plan.deps[card.id]?.length ?? 0) + (plan.blocks[card.id]?.length ?? 0);
   const childIds = plan.kids[card.id] ?? [];
@@ -736,7 +798,12 @@ export function CardDetailsPanel({
   const hasFooter = !!(created || completed || hasAuthor || fromCall);
 
   return (
-    <div className="sb-detail sb-detail-a" data-testid="ic-detail-panel">
+    <div
+      className="sb-detail sb-detail-a"
+      data-testid="ic-detail-panel"
+      style={zIndex !== undefined ? { zIndex } : undefined}
+      onPointerDownCapture={onFocusOverlay}
+    >
       <div className="sb-da-head">
         <div className="sb-da-topbar">
           <nav className="sb-da-crumbs" aria-label="Card path">
@@ -794,8 +861,8 @@ export function CardDetailsPanel({
                     + Feature
                   </button>
                 )}
-                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAddNote(card); }}>
-                  + Sticky note
+                <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onStartBrainstorm(card); }}>
+                  Start brainstorm
                 </button>
                 <div className="sb-da-menu-sep" />
                 <button type="button" role="menuitem" className="sb-da-danger" onClick={() => { setMenuOpen(false); onDelete(card); }}>
@@ -910,7 +977,7 @@ export function CardDetailsPanel({
 
         {card.pencilEdit && onDecideProposal && (
           <div className="sb-pencil-box">
-            <p>{card.pencilEdit.title}</p>
+            <p><LinkedText text={card.pencilEdit.title} /></p>
             <span className="sb-row-btns">
               <button type="button" className="sb-btn sb-small" onClick={() => onDecideProposal(card.pencilEdit!.proposalId, "accept")}>
                 Accept
@@ -972,7 +1039,7 @@ export function CardDetailsPanel({
                     <i className={`sb-dot sb-s-${stateOf(suggested.status, suggested.status === "blocked")}`} />
                     <span>
                       <strong>Suggested: {words(suggested.status)}</strong>
-                      {suggested.reason ? <span className="sb-suggest-why"> — {suggested.reason}</span> : null}
+                      {suggested.reason ? <span className="sb-suggest-why"> — <LinkedText text={suggested.reason} /></span> : null}
                     </span>
                   </div>
                   <span className="sb-row-btns">
@@ -1003,7 +1070,7 @@ export function CardDetailsPanel({
                 </button>
               )}
 
-              {card.role === "goal" && brief && <p className="sb-brief">{brief}</p>}
+              {card.role === "goal" && brief && <p className="sb-brief"><LinkedText text={brief} /></p>}
 
               {(card.role === "goal" || card.role === "group" || (!activeGoal && initiativeId)) && (
                 <div className="sb-row-btns">
@@ -1040,7 +1107,7 @@ export function CardDetailsPanel({
                   <span className="sb-meta">What it is for</span>
                   {requirements.map((r) => (
                     <p key={r.id} className="sb-for">
-                      {r.text}
+                      <LinkedText text={r.text} />
                     </p>
                   ))}
                 </div>
@@ -1057,18 +1124,54 @@ export function CardDetailsPanel({
                   <button type="button" className="sb-link" onClick={() => setShowArch((v) => !v)}>
                     {architecture.name}
                   </button>
-                  {showArch && architecture.description && <p className="ic-pre">{architecture.description}</p>}
+                  {showArch && architecture.description && <p className="ic-pre"><LinkedText text={architecture.description} /></p>}
                   {showArch && architecture.diagram && <pre className="ic-diagram">{architecture.diagram}</pre>}
+                </div>
+              )}
+
+              {producedByBrainstorms && producedByBrainstorms.length > 0 && (
+                <div className="sb-da-sec" data-testid="ic-produced-by-brainstorm">
+                  <span className="sb-meta">Produced by brainstorm</span>
+                  {producedByBrainstorms.map((q) => (
+                    <button key={q.id} type="button" className="bs-detail-pill-link" onClick={() => onNav(q.id)}>
+                      <i className={`sb-dot ${q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                      <span>{q.text}</span>
+                      <span className="bs-detail-open-hint">Open ›</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {curatedArtifacts.items.length > 0 && (
+                <div className="sb-da-sec" data-testid="ic-overview-artifacts">
+                  <span className="sb-meta">Deliverables · {curatedArtifacts.items.length}</span>
+                  {curatedArtifacts.items.map((a) => (
+                    <button
+                      key={artifactReactKey(a)}
+                      type="button"
+                      className="art-detail-link"
+                      data-testid="ic-overview-artifact"
+                      title={a.summary ?? a.title}
+                      onClick={() => onPreviewArtifact?.(a)}
+                    >
+                      <span className="art-detail-ico">
+                        <ArtifactIcon artifact={a} />
+                      </span>
+                      <span className="art-detail-title">{a.title}</span>
+                      <span className="art-detail-kind">{artifactKindLabel(a)}</span>
+                    </button>
+                  ))}
                 </div>
               )}
 
               {questions && questions.length > 0 && (
                 <div className="sb-da-sec">
-                  <span className="sb-meta">Questions about it</span>
+                  <span className="sb-meta">Brainstorms here</span>
                   {questions.map((q) => (
-                    <button key={q.id} type="button" className="sb-link" onClick={() => onNav(q.id)}>
-                      {q.open ? "" : "✓ "}
-                      {q.text}
+                    <button key={q.id} type="button" className="bs-detail-pill-link" onClick={() => onNav(q.id)}>
+                      <i className={`sb-dot ${q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                      <span>{q.text}</span>
+                      <span className="bs-detail-open-hint">{q.open ? "Open ›" : "Decided ›"}</span>
                     </button>
                   ))}
                 </div>
@@ -1093,8 +1196,10 @@ export function CardDetailsPanel({
               work={work}
               jobs={jobs}
               links={links}
+              artifacts={artifacts}
               loading={workLoading}
               act={act}
+              onPreviewArtifact={onPreviewArtifact}
               architecture={architecture}
               hideArchitecture
             />

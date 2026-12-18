@@ -13,6 +13,7 @@ import { Byline } from "./Byline";
 import { parseStory, workFor, type Why } from "../lib/why";
 import { Editable, type Act } from "./Details";
 import { FromCall } from "./Transcript";
+import { LinkedText } from "./CanvasRef";
 
 export interface Trace {
   story: string | null;
@@ -56,6 +57,10 @@ export function WhySheet({
   onClose,
   onScroll,
   act,
+  zIndex,
+  onFocusOverlay,
+  briefExpanded,
+  onBriefExpandedChange,
 }: {
   plan: Plan;
   why: Why;
@@ -69,13 +74,29 @@ export function WhySheet({
   onClose: () => void;
   onScroll: () => void;
   act: Act;
+  zIndex?: number;
+  onFocusOverlay?: () => void;
+  briefExpanded?: boolean;
+  onBriefExpandedChange?: (expanded: boolean) => void;
 }) {
-  const [whole, setWhole] = useState(false);
+  const [internalWhole, setInternalWhole] = useState(false);
+  const whole = briefExpanded ?? internalWhole;
+  const setWhole = (next: boolean | ((v: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(whole) : next;
+    setInternalWhole(resolved);
+    onBriefExpandedChange?.(resolved);
+  };
   const brief = why.brief[goal] ?? "";
   const briefId = why.briefId[goal];
   const stories = why.byGoal[goal] ?? [];
   return (
-    <aside className={`sb-why${serving ? " sb-why-rev" : ""}`} onScroll={onScroll} data-testid="ic-why">
+    <aside
+      className={`sb-why${serving ? " sb-why-rev" : ""}`}
+      onScroll={onScroll}
+      data-testid="ic-why"
+      style={zIndex !== undefined ? { zIndex } : undefined}
+      onPointerDownCapture={onFocusOverlay}
+    >
       <header className="sb-why-head">
         <span className="sb-meta">Why</span>
         <button type="button" className="sb-btn" aria-label="Close" onClick={onClose}>
@@ -114,12 +135,12 @@ export function WhySheet({
             <button type="button" className="sb-story-head" aria-expanded={open} {...(from ? { "data-thread": "from" } : {})} onClick={() => onTrace({ story: id, requirement: null })}>
               {parts ? (
                 <>
-                  <span className="sb-who">As {/^[aeiou]/i.test(parts.who) ? "an" : "a"} {parts.who}</span>
-                  <span className="sb-want">{parts.want}</span>
-                  {parts.why && <span className="sb-sothat">so that {parts.why}</span>}
+                  <span className="sb-who">As {/^[aeiou]/i.test(parts.who) ? "an" : "a"} <LinkedText text={parts.who} insideButton /></span>
+                  <span className="sb-want"><LinkedText text={parts.want} insideButton /></span>
+                  {parts.why && <span className="sb-sothat">so that <LinkedText text={parts.why} insideButton /></span>}
                 </>
               ) : (
-                <span className="sb-want">{s.text || "A story with no words yet"}</span>
+                <span className="sb-want">{s.text ? <LinkedText text={s.text} insideButton /> : "A story with no words yet"}</span>
               )}
               <span className="sb-cov">
                 <span>{count(s.requirements.length, "requirement")}</span>
@@ -149,7 +170,7 @@ export function WhySheet({
                     <li key={r} className={`${q.status === "dropped" ? "sb-dropped" : ""}${fresh?.has(r) ? " sb-fresh" : ""}`}>
                       <button type="button" className={`sb-req${on ? " sb-req-on" : ""}${rp ? " sb-pencil" : ""}`} {...(on ? { "data-thread": "from" } : {})} onClick={() => onTrace({ story: id, requirement: trace.requirement === r && !serving ? null : r })}>
                         <i className={`sb-dot${q.status === "accepted" ? " sb-s-done" : ""}`} />
-                        <span className={`sb-req-text${fontOf("plan", q.by) === "hand" ? " ic-hand" : ""}`}>{q.text}</span>
+                        <span className={`sb-req-text${fontOf("plan", q.by) === "hand" ? " ic-hand" : ""}`}><LinkedText text={q.text} insideButton /></span>
                         <small>
                           <span>{q.status}</span>
                           {n ? <span>{count(n, "feature")}</span> : <span className="sb-need">no feature answers this yet</span>}

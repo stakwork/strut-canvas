@@ -27,6 +27,11 @@ attributes:
   source: ?string
   asked_by: ?string
   source_job: ?string
+  outcome_note: ?string
+  outcome_at: ?string
+  outcome: ?string
+  outcome_by: ?string
+  anchor_hint: ?string
 key_spec: ref_id
 index: [text, quote]
 title_key: text
@@ -36,3 +41,4 @@ edges:
   - [ABOUT, Initiative]
   - [ABOUT, Milestone]
   - [ABOUT, Feature]
+  - [PRODUCED, Feature]

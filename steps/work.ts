@@ -56,10 +56,11 @@ export default defineStep({
     const empty = (): any => ({ state: "not_started", line: "Not built yet", started: false, jobs: [], prs: [], repos: [], artifacts: [] });
     const work: Record<string, any> = Object.fromEntries(cfg.features.map((f) => [f.ref_id, empty()]));
     const jobsByRef: Record<string, any[]> = {};
+    const artifactsByRef: Record<string, any[]> = {};
     const links: Record<string, any[]> = {};
     const suggestedByRef: Record<string, { status: string; reason: string | null; at: string | null; source: "stored" | "live" }> = {};
     const refs = [...new Set([...cfg.features.map((f) => f.ref_id), ...cfg.also])];
-    if (!refs.length) return { work, jobs_by_ref: jobsByRef, links, suggested_by_ref: suggestedByRef, jobs_matched: 0 };
+    if (!refs.length) return { work, jobs_by_ref: jobsByRef, artifacts_by_ref: artifactsByRef, links, suggested_by_ref: suggestedByRef, jobs_matched: 0 };
 
     const [listed, cards]: [any, Map<string, any>] = await Promise.all([
       call(ctx, "job/list", { limit: 500 }),
@@ -125,18 +126,58 @@ export default defineStep({
         const state = jobState(!!li.busy, newest?.status ?? null);
         const by = String(li.createdBy ?? "") || undefined;
         const job = { job: id, title: li.title ?? id, state, ...(state === "failed" && newest?.error ? { error: String(newest.error?.message ?? newest.error) } : {}), ...(by ? { by } : {}) };
-        const prs: any[] = [], arts: any[] = [];
+        const prs: any[] = [], arts: any[] = [], allArts: any[] = [];
+        const allRuns: any[] = d?.runs ?? [];
         for (const a of d?.artifacts ?? []) {
+          const artRun = a.runId ? allRuns.find((r: any) => r.runId === a.runId) : newest;
+          const runId = a.runId ?? newest?.runId ?? null;
+          const workflow = artRun?.workflow ?? newest?.workflow ?? "job";
+          const at = artRun?.at ?? newest?.at ?? li.usedAt ?? null;
           if (a.kind === "pull_request") {
             let c: any = {};
             try { c = typeof a.content === "string" ? JSON.parse(a.content) : a.content ?? {}; } catch { /* keep the url */ }
             const failing = ["open", "draft"].includes(String(c.state ?? "open").toLowerCase()) ? (Array.isArray(c.checks) ? c.checks : []).filter((x: any) => x?.status === "failure").map((x: any) => String(x.name)) : [];
-            prs.push({ url: c.url ?? a.url, repo: c.repo ?? null, number: c.number ?? null, state: String(c.state ?? "open").toLowerCase(), failing, title: a.title });
-          } else arts.push({ id: a.id, kind: a.kind, title: a.title, url: a.url, path: a.path ?? null, job: id });
+            const prInfo = { url: c.url ?? a.url, repo: c.repo ?? null, number: c.number ?? null, state: String(c.state ?? "open").toLowerCase(), failing, title: a.title };
+            prs.push(prInfo);
+            allArts.push({
+              id: a.id,
+              kind: "pull_request",
+              title: a.title,
+              url: prInfo.url ?? null,
+              path: null,
+              summary: a.summary ?? null,
+              label: a.label ?? null,
+              job: id,
+              jobTitle: li.title ?? id,
+              runId,
+              workflow,
+              at,
+              pr: prInfo,
+            });
+          } else {
+            const item = {
+              id: a.id,
+              kind: a.kind,
+              title: a.title,
+              url: a.url ?? null,
+              path: a.path ?? null,
+              summary: a.summary ?? null,
+              label: a.label ?? null,
+              ...(a.app ? { app: a.app } : {}),
+              job: id,
+              jobTitle: li.title ?? id,
+              runId,
+              workflow,
+              at,
+            };
+            arts.push(item);
+            allArts.push(item);
+          }
         }
         for (const ref of matches.get(id) ?? []) {
           const mine = { ...job, ...(linkedJobs.get(ref)?.has(id) ? { via: "card", ...linkOf(d, ref) } : { via: "title" }) };
           (jobsByRef[ref] ??= []).push(mine);
+          if (allArts.length) (artifactsByRef[ref] ??= []).push(...allArts);
           const w = work[ref];
           if (!w) continue;
           w.jobs.push(mine);
@@ -250,6 +291,7 @@ export default defineStep({
     return {
       work,
       jobs_by_ref: jobsByRef,
+      artifacts_by_ref: artifactsByRef,
       links,
       suggested_by_ref: suggestedByRef,
       jobs_matched: ids.length,

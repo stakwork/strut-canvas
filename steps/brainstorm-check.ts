@@ -200,7 +200,7 @@ export default defineStep({
     });
     for (const [pk, list] of children) {
       const newRec = list.filter((o) => o.recommended).length;
-      const oldRec = (tree.nodes ?? []).filter((n: any) => n.parent === pk && n.kind === "option" && n.state !== "rejected" && n.recommended).length;
+      const oldRec = (tree.nodes ?? []).filter((n: any) => n.parent === pk && n.kind === "option" && n.state !== "rejected" && !n.minimized && n.recommended).length;
       if (newRec + oldRec > 1) P(`question ${pk} would have ${newRec + oldRec} recommended options (at most one)`);
     }
     return { ok: problems.length === 0, problems, outline: `${tree.outline ?? "(empty tree)"}\n\n${out.join("\n")}` };

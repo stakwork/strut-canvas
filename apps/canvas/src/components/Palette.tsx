@@ -5,7 +5,23 @@ import type { Plan } from "../lib/plan";
 import { KIND_WORD, search, type Hit } from "../lib/search";
 import type { Why } from "../lib/why";
 
-export function Palette({ plan, why, b, close, pick }: { plan: Plan; why?: Why | null; b?: Brainstorms | null; close: () => void; pick: (hit: Hit) => void }) {
+export function Palette({
+  plan,
+  why,
+  b,
+  close,
+  pick,
+  zIndex,
+  onFocusOverlay,
+}: {
+  plan: Plan;
+  why?: Why | null;
+  b?: Brainstorms | null;
+  close: () => void;
+  pick: (hit: Hit) => void;
+  zIndex?: number;
+  onFocusOverlay?: () => void;
+}) {
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -17,7 +33,13 @@ export function Palette({ plan, why, b, close, pick }: { plan: Plan; why?: Why |
   }, [active]);
   let i = -1;
   return (
-    <div className="sb-menu ic-palette" data-palette onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="sb-menu ic-palette"
+      data-palette
+      style={zIndex !== undefined ? { zIndex } : undefined}
+      onPointerDownCapture={onFocusOverlay}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <input
         autoFocus
         className="ic-palette-input"

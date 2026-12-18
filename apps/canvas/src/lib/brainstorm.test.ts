@@ -108,3 +108,360 @@ test("a choice said aloud on a call keeps who said it and their words, until it 
   assert.equal(back.choices["o3"]!.state, "open");
   assert.equal(back.choices["o3"]!.said, null);
 });
+
+
+import {
+  addOptionRequest,
+  brainstormStartJamieTurn,
+  brainstormSummary,
+  detectCompletedBrainstorms,
+  mergeBrainstormRequest,
+  outcomeLabel,
+  rootOfAsk,
+  setOutcomeRequest,
+  shortQuestionTitle,
+  snapshotBrainstorms,
+  minimizeOptionRequest,
+  reviveOptionRequest,
+  startBrainstormRequest,
+} from "./brainstorm.ts";
+import { brainstormSpatialLayout, SPATIAL_DOWNSTREAM_ID, SPATIAL_OUTCOME_ID } from "./thinktree.ts";
+import { anchorHintForPoint, boundsOf, goalMap, MAX_PILLS_PER_ANCHOR } from "./map.ts";
+
+test("buildBrainstorms reads makes, outcome review, anchor_hint, and PRODUCED lineage links", () => {
+  const p = buildPlan(
+    {
+      goal: [node("g", { name: "Cloud Access", status: "active" })],
+      group: [
+        node("m1", { name: "Baseline", status: "done", sequence: 1 }),
+        node("m2", { name: "Passkey Gate", status: "active", sequence: 2 }),
+      ],
+      work: [
+        node("f1", { name: "WebAuthn prompt", status: "done", sequence: 1 }),
+        node("f2", { name: "TOTP fallback", status: "active", sequence: 2 }),
+      ],
+    },
+    [
+      { source: "g", target: "m1", edge_type: "HAS_MILESTONE" },
+      { source: "g", target: "m2", edge_type: "HAS_MILESTONE" },
+      { source: "m2", target: "f1", edge_type: "HAS_FEATURE" },
+      { source: "m2", target: "f2", edge_type: "HAS_FEATURE" },
+      { source: "f2", target: "f1", edge_type: "DEPENDS_ON" },
+    ],
+  );
+  const bs = buildBrainstorms(
+    [
+      node("q1", {
+        text: "How should admins approve temporary credentials?",
+        state: "decided",
+        outcome: "worked_well",
+        outcome_note: "Fast in staging.",
+        anchor_hint: JSON.stringify({ target: "m2", placement: "before", label: "Before M2" }),
+      }),
+      node("q2", { text: "What fallback covers headless SSH?", state: "decided" }),
+    ],
+    [
+      node("o1", { text: "WebAuthn passkey", state: "chosen", makes: JSON.stringify(["WebAuthn prompt"]) }),
+      node("o2", { text: "Static keys", state: "open" }),
+      node("o1a", { text: "6-digit TOTP", state: "chosen", makes: JSON.stringify(["WebAuthn prompt", "TOTP fallback"]) }),
+      node("o1b", { text: "SMS code", state: "open" }),
+    ],
+    [
+      { source: "q1", target: "m2", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+      { source: "q1", target: "o2", edge_type: "PARENT_OF" },
+      { source: "o1", target: "q2", edge_type: "PARENT_OF" },
+      { source: "q2", target: "o1a", edge_type: "PARENT_OF" },
+      { source: "q2", target: "o1b", edge_type: "PARENT_OF" },
+      { source: "q1", target: "f1", edge_type: "PRODUCED" },
+      { source: "o1a", target: "f2", edge_type: "PRODUCED" },
+    ],
+    p,
+  );
+  assert.equal(bs.asks["q1"]!.outcome, "worked_well");
+  assert.equal(bs.asks["q1"]!.outcomeNote, "Fast in staging.");
+  assert.equal(outcomeLabel(bs.asks["q1"]!.outcome), "Worked well");
+  assert.deepEqual(bs.asks["q1"]!.anchorHint, { target: "m2", placement: "before", label: "Before M2" });
+  assert.deepEqual(bs.asks["q1"]!.produced, ["f1", "f2"]);
+  assert.deepEqual(bs.producedBy["f1"], ["q1"]);
+  assert.deepEqual(bs.producedBy["f2"], ["q1"]);
+  assert.deepEqual(bs.choices["o1a"]!.makes, ["WebAuthn prompt", "TOTP fallback"]);
+  assert.equal(rootOfAsk(bs, "o1a"), "q1");
+  assert.equal(rootOfAsk(bs, "q2"), "q1");
+
+  const sum = brainstormSummary(bs, "q1");
+  assert.equal(sum.open, false);
+  assert.equal(sum.openDecisions, 0);
+  assert.equal(sum.totalDecisions, 2);
+  assert.equal(sum.producedCount, 2);
+  assert.equal(sum.outcome, "worked_well");
+
+  // Inline pill layout anchors beside M2's plot and creates curved PRODUCED lineage arcs
+  const mapLayout = goalMap(p, "g", bs);
+  assert.equal(mapLayout.brainstormPills.length, 1);
+  assert.equal(mapLayout.brainstormPills[0]!.id, "q1");
+  assert.equal(mapLayout.brainstormPills[0]!.anchorId, "m2");
+  const prodArcs = mapLayout.lineageArcs.filter((a) => a.kind === "produced");
+  assert.equal(prodArcs.length, 2);
+  assert.ok(prodArcs.every((a) => a.brainstormId === "q1" && a.tone === "done" && a.d.startsWith("M")));
+
+  // Spatial drill-down lays out Q1 -> O1 (chosen top) -> Q2 -> O1A (chosen top) -> Downstream + Outcome left to right
+  const sp = brainstormSpatialLayout(p, bs, "q1", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.ok(sp.nodes["q1"]!.x < sp.nodes["o1"]!.x);
+  assert.ok(sp.nodes["o1"]!.x < sp.nodes["q2"]!.x);
+  assert.ok(sp.nodes["q2"]!.x < sp.nodes["o1a"]!.x);
+  assert.ok(sp.nodes["o1a"]!.x < sp.nodes[SPATIAL_DOWNSTREAM_ID]!.x);
+  assert.ok(sp.nodes["o1"]!.y < sp.nodes["o2"]!.y, "chosen option sits at top of column");
+  assert.ok(sp.nodes["o1a"]!.y < sp.nodes["o1b"]!.y, "chosen follow-up option sits at top of column");
+  assert.ok(sp.nodes[SPATIAL_OUTCOME_ID], "decided brainstorm shows Outcome Review card");
+  assert.equal(sp.trace.allChosen, true);
+  assert.deepEqual(sp.trace.producedCards, ["f1", "f2"]);
+});
+
+
+test("brainstormSpatialLayout deduplicates multi-parent legacy options cleanly without dropping nodes", () => {
+  const p = buildPlan({ goal: [node("g", { name: "Goal", status: "active" })], group: [], work: [] }, []);
+  const bs = buildBrainstorms(
+    [node("r", { text: "Root?", state: "decided" }), node("f1", { text: "Follow 1?" }), node("f2", { text: "Follow 2?" })],
+    [node("oa", { text: "Chosen A", state: "chosen" }), node("shared", { text: "Shared opt" }), node("u1", { text: "Unique 1" })],
+    [
+      { source: "r", target: "g", edge_type: "ABOUT" },
+      { source: "r", target: "oa", edge_type: "PARENT_OF" },
+      { source: "oa", target: "f1", edge_type: "PARENT_OF" },
+      { source: "oa", target: "f2", edge_type: "PARENT_OF" },
+      { source: "f1", target: "shared", edge_type: "PARENT_OF" },
+      { source: "f1", target: "u1", edge_type: "PARENT_OF" },
+      { source: "f2", target: "shared", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  const sp = brainstormSpatialLayout(p, bs, "r", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  const optNodes = sp.order.filter((id) => sp.nodes[id]!.kind === "option");
+  // oa + shared under f1 + u1 under f1 + deduplicated shared under f2 = 4 distinct option nodes
+  assert.equal(optNodes.length, 4);
+  assert.equal(new Set(optNodes).size, 4);
+  assert.equal(sp.nodes[SPATIAL_DOWNSTREAM_ID]!.y, 0);
+});
+
+test("multiple brainstorms on one card stay compact with overflow chip beyond MAX_PILLS_PER_ANCHOR", () => {
+  const p = buildPlan(
+    { goal: [node("g", { name: "Goal", status: "active" })], group: [node("m1", { name: "M1", sequence: 1 })], work: [] },
+    [{ source: "g", target: "m1", edge_type: "HAS_MILESTONE" }],
+  );
+  const qs = Array.from({ length: 5 }, (_, i) => node(`q${i + 1}`, { text: `Question ${i + 1}?`, seq: i + 1 }));
+  const edges = qs.map((q) => ({ source: q.ref_id, target: "g", edge_type: "ABOUT" }));
+  const bs = buildBrainstorms(qs, [], edges, p);
+  const mapLayout = goalMap(p, "g", bs);
+  assert.equal(mapLayout.brainstormPills.length, MAX_PILLS_PER_ANCHOR);
+  assert.equal(mapLayout.overflowPills.length, 1);
+  assert.equal(mapLayout.overflowPills[0]!.ids.length, 5 - MAX_PILLS_PER_ANCHOR);
+  const box = boundsOf(mapLayout)!;
+  assert.ok(box.y1 < 400, "bounded stack keeps map bounding box compact");
+  const hint = anchorHintForPoint(p, mapLayout, "g", -50);
+  assert.equal(hint?.target, "m1");
+  assert.equal(hint?.placement, "before");
+});
+
+test("request builders & optimistic set_outcome produce exact ops payloads", () => {
+  const start = startBrainstormRequest({ about: "m1", text: "How should caching work?", anchorHint: { target: "m1", placement: "before", label: "Before M1" } });
+  assert.equal(start["op"], "add_question");
+  assert.equal(start["about"], "m1");
+  assert.ok(start["value"]!.includes("Before M1"));
+
+  const opt = addOptionRequest({ parent: "q1", text: "Redis TTL", makes: ["Add Redis cache"] });
+  assert.equal(opt["op"], "add_option");
+  assert.equal(opt["value"], JSON.stringify(["Add Redis cache"]));
+
+  const outReq = setOutcomeRequest("q1", { outcome: "revisit", note: "Latency spiked" });
+  assert.deepEqual(outReq, { op: "set_outcome", ref_id: "q1", value: "revisit", text: "Latency spiked" });
+
+  const mergeReq = mergeBrainstormRequest({
+    rootId: "q1",
+    targetMilestoneId: "__new__",
+    milestoneTitle: "Cache rollout",
+    features: [{ title: "Add Redis cache", step: 1, depsIdx: [], optionId: "o1" }],
+    optionIds: ["o1"],
+  });
+  assert.equal(mergeReq["op"], "merge_brainstorm");
+  assert.equal(mergeReq["target"], "__new__");
+  assert.equal(mergeReq["text"], "Cache rollout");
+  assert.deepEqual(JSON.parse(mergeReq["value"]!), {
+    features: [{ title: "Add Redis cache", step: 1, optionId: "o1" }],
+    optionIds: ["o1"],
+  });
+
+  const patched = patchBrainstorms(b, setOutcomeRequest("root", { outcome: "mixed", note: "Needs tweak" }))!;
+  assert.equal(patched.asks["root"]!.outcome, "mixed");
+  assert.equal(patched.asks["root"]!.outcomeNote, "Needs tweak");
+  assert.equal(shortQuestionTitle("Short title"), "Short title");
+});
+
+test("brainstormStartJamieTurn builds exact canvas context and prompt directly from newly created question", () => {
+  const turn = brainstormStartJamieTurn({
+    questionId: "q-new-123",
+    questionText: "How would we actually do enforced privacy?",
+    aboutCard: { id: "m-2", title: "Privacy Layer", role: "group" },
+    initiative: { id: "init-1", title: "Personalized Graph Walking" },
+  });
+  assert.ok(turn.about.includes('On the Infinite Canvas: looking at the brainstorm question "How would we actually do enforced privacy?" (ref_id q-new-123)'));
+  assert.ok(turn.about.includes('about the milestone "Privacy Layer" (ref_id m-2)'));
+  assert.ok(turn.about.includes('in the initiative "Personalized Graph Walking" (ref_id init-1)'));
+  assert.ok(turn.about.includes('"This" and "it" mean the question q-new-123.'));
+  assert.ok(turn.about.includes('root: "q-new-123"'));
+  assert.ok(turn.about.includes("stadeum/canvas/canvas"));
+  assert.ok(turn.prompt.includes("How would we actually do enforced privacy?"));
+  assert.ok(turn.prompt.toLowerCase().includes("pros, cons, ratings"));
+  assert.ok(turn.prompt.toLowerCase().includes("downstream features"));
+
+  // Initiative-level brainstorm does not duplicate the initiative clause.
+  const initTurn = brainstormStartJamieTurn({
+    questionId: "q-root",
+    questionText: "How should we stage this?",
+    aboutCard: { id: "init-1", title: "Personalized Graph Walking", role: "goal" },
+    initiative: { id: "init-1", title: "Personalized Graph Walking" },
+  });
+  assert.equal((initTurn.about.match(/ref_id init-1/g) ?? []).length, 1);
+
+  // Follow-up question under a different root names both question ref_id and root ref_id.
+  const followTurn = brainstormStartJamieTurn({
+    questionId: "q-sub",
+    rootId: "q-root",
+    questionText: "How should keys rotate?",
+    aboutCard: { id: "init-1", title: "Personalized Graph Walking", role: "goal" },
+    initiative: { id: "init-1", title: "Personalized Graph Walking" },
+  });
+  assert.ok(followTurn.about.includes("(ref_id q-sub) (root ref_id q-root)"));
+  assert.ok(followTurn.about.includes('root: "q-root"'));
+  assert.ok(followTurn.about.includes('parent: "q-sub"'));
+});
+
+test("empty brainstorm spatial layout does NOT auto-open inline option card and opens it cleanly on explicit + Option", () => {
+  const p = buildPlan(
+    { goal: [node("g", { name: "Privacy", status: "active" })], group: [node("m1", { name: "M1", sequence: 1 })], work: [] },
+    [{ source: "g", target: "m1", edge_type: "HAS_MILESTONE" }],
+  );
+  const emptyBs = buildBrainstorms(
+    [node("q1", { text: "How would we actually do enforced privacy?", made_by: "user", by: "tomsmith-fa66b19bc00d9a6ebb8b" })],
+    [],
+    [{ source: "q1", target: "g", edge_type: "ABOUT" }],
+    p,
+  );
+
+  // Resting state (addingOptionFor: null): zero inline-option cards auto-opened!
+  const resting = brainstormSpatialLayout(p, emptyBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: null,
+    addingFollowFor: null,
+  });
+  const inlineResting = resting.order.filter((id) => resting.nodes[id]!.kind === "inline-option");
+  assert.equal(inlineResting.length, 0, "empty question must not auto-open inline option card");
+  assert.ok(resting.nodes["q1"]!.x + resting.nodes["q1"]!.w + 48 <= resting.nodes[SPATIAL_DOWNSTREAM_ID]!.x, "adjacent columns have clean horizontal gap");
+
+  // Explicit + Option click (addingOptionFor: "q1"): opens compact inline card in Col 1 with zero overlap.
+  const adding = brainstormSpatialLayout(p, emptyBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: "q1",
+    addingFollowFor: null,
+  });
+  const inlineAdding = adding.order.filter((id) => adding.nodes[id]!.kind === "inline-option");
+  assert.equal(inlineAdding.length, 1);
+  const askNode = adding.nodes["q1"]!;
+  const optNode = adding.nodes[inlineAdding[0]!]!;
+  const downNode = adding.nodes[SPATIAL_DOWNSTREAM_ID]!;
+  assert.ok(askNode.x + askNode.w + 48 <= optNode.x, "Ask card and inline option card never collide");
+  assert.ok(optNode.x + optNode.w + 48 <= downNode.x, "Inline option card and downstream card never collide");
+});
+
+test("detectCompletedBrainstorms detects new agent brainstorms and agent options on existing brainstorms, ignoring manual edits", () => {
+  const p = buildPlan(
+    { goal: [node("g", { name: "Cloud Access", status: "active" })], group: [], work: [] },
+    [],
+  );
+  const before = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [],
+    [{ source: "q-user", target: "g", edge_type: "ABOUT" }],
+    p,
+  );
+  const snap = snapshotBrainstorms(before);
+
+  // Manual option added by a person -> NOT detected as a completed agent brainstorm session.
+  const manualAfter = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [node("o-person", { text: "Passkey", made_by: "user" })],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-user", target: "o-person", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, manualAfter), []);
+
+  // Agent adds 2 options to the user's brainstorm -> detected!
+  const agentOptsAfter = buildBrainstorms(
+    [node("q-user", { text: "How should admins sign in?", made_by: "user" })],
+    [
+      node("o-a", { text: "WebAuthn passkey", made_by: "model" }),
+      node("o-b", { text: "Hardware YubiKey", made_by: "model" }),
+    ],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-user", target: "o-a", edge_type: "PARENT_OF" },
+      { source: "q-user", target: "o-b", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, agentOptsAfter), [
+    { rootId: "q-user", newOptions: 2, isNewRoot: false },
+  ]);
+
+  // Agent creates a brand new root brainstorm with options -> detected!
+  const agentRootAfter = buildBrainstorms(
+    [
+      node("q-user", { text: "How should admins sign in?", made_by: "user" }),
+      node("q-agent", { text: "How should credentials expire?", made_by: "model", created_at: 200 }),
+    ],
+    [node("o-c", { text: "15-minute TTL", made_by: "model" })],
+    [
+      { source: "q-user", target: "g", edge_type: "ABOUT" },
+      { source: "q-agent", target: "g", edge_type: "ABOUT" },
+      { source: "q-agent", target: "o-c", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.deepEqual(detectCompletedBrainstorms(snap, agentRootAfter), [
+    { rootId: "q-agent", newOptions: 1, isNewRoot: true },
+  ]);
+});
+
+test("minimized options parse graph fields, sort below active options, and build minimize/revive ops", () => {
+  assert.deepEqual(minimizeOptionRequest("o2"), { op: "minimize", ref_id: "o2" });
+  assert.deepEqual(reviveOptionRequest("o2"), { op: "revive", ref_id: "o2" });
+
+  const p = buildPlan({ goal: [node("g", { name: "Payouts", status: "active" })], group: [], work: [] }, []);
+  const bs = buildBrainstorms(
+    [node("q1", { text: "How should payouts be approved?", seq: 1 })],
+    [
+      node("o1", { text: "Manual Mark OK for all payouts", seq: 2, minimized: true, minimized_by: "tomsmith-fa66b19bc00d9a6ebb8b", minimized_at: 1700000000000 }),
+      node("o2", { text: "Auto-approve under threshold", seq: 3 }),
+    ],
+    [
+      { source: "q1", target: "g", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+      { source: "q1", target: "o2", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.equal(bs.choices["o1"]!.minimized, true);
+  assert.equal(bs.choices["o1"]!.minimizedBy, "tomsmith-fa66b19bc00d9a6ebb8b");
+  assert.equal(bs.choices["o1"]!.minimizedAt, 1700000000000);
+  assert.equal(bs.choices["o2"]!.minimized, false);
+  assert.equal(bs.choices["o2"]!.minimizedBy, null);
+
+  const sp = brainstormSpatialLayout(p, bs, "q1", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.ok(sp.nodes["o2"]!.y < sp.nodes["o1"]!.y, "active options sit above minimized options");
+  assert.ok(sp.nodes["o1"]!.h < sp.nodes["o2"]!.h, "minimized options estimate compactly");
+});
+

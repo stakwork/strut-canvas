@@ -1,11 +1,12 @@
-// The brainstorm as a tree on the canvas: the initiative, its milestones in
-// road order, the features a question is about, the questions, and — for a
-// question a person opened — its options as branches, each with the follow-up
-// questions choosing it leads to hanging under it, then its sub-questions. Read left to right, top
-// aligned like an outline, so opening a question never moves what is above it.
-// Computed from the plan and the brainstorms (./brainstorm.ts), never stored;
-// what is folded or opened is the viewer's. Pure.
-import { asksIn, type Brainstorms } from "./brainstorm";
+// Spatial left-to-right layout for Infinite Canvas brainstorms:
+// - `brainstormSpatialLayout`: full-canvas spatial drill-down for ONE single
+//   brainstorm (Root Question -> Options -> chained follow-up Questions ->
+//   their Options -> far-right Downstream Features / On Map + Outcome Review).
+//   Handles direct-option roots, multi-level follow-up chains, topic roots
+//   with sub-questions, empty brand-new brainstorms, and inline add cards.
+// - Also retains `parentsOf`, `asksUnder`, `asksAbove`, `subtreeBox`, and
+//   `thinkTree` helpers for navigation and backward compatibility. Pure.
+import { asksIn, brainstormSummary, type Brainstorms } from "./brainstorm";
 import type { Plan } from "./plan";
 
 export type TKind = "goal" | "group" | "work" | "ask" | "option";
@@ -37,13 +38,9 @@ export interface ThinkLayout {
   order: string[];
   edges: TEdge[];
   box: { x0: number; y0: number; x1: number; y1: number } | null;
-  /** Root questions under each plan card (itself and everything under it), whatever the filter. */
   tally: Record<string, Tally>;
-  /** Every root question in the initiative, whatever the filter. */
   all: Tally;
-  /** The questions drawn, follow-ups included. */
   shownAsks: string[];
-  /** Every question in the trees shown, drawn or not: what "Open all" opens. */
   everyAsk: string[];
 }
 
@@ -109,7 +106,6 @@ export function thinkTree(plan: Plan, b: Brainstorms, goal: string, o: ThinkOpts
   const about: Record<string, string[]> = {};
   for (const id of roots) if (keep(id)) (about[b.asks[id]!.about!] ??= []).push(id);
 
-  // Tally every root question up its plan path, whatever the filter.
   const tally: Record<string, Tally> = {};
   const all: Tally = { open: 0, decided: 0 };
   for (const id of roots) {
@@ -212,4 +208,505 @@ export function subtreeBox(t: ThinkLayout, id: string) {
   };
   n.kids.forEach(walk);
   return { x0, y0, x1, y1 };
+}
+
+/* ============================================================================
+   Single-Brainstorm Full-Canvas Spatial Layout (Left-to-Right Drill-Down)
+   ============================================================================ */
+
+export type SpatialNodeKind = "ask" | "option" | "inline-option" | "inline-follow" | "downstream" | "outcome";
+
+export interface SpatialNode {
+  id: string;
+  /** Underlying graph ref_id when a multi-parent option appears under more than one question. */
+  refId?: string;
+  kind: SpatialNodeKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  col: number;
+  /** Decision number (1, 2, ...) for ask cards. */
+  stepNum?: number;
+  /** Topic root card (holds sub-questions rather than direct options). */
+  isTopic?: boolean;
+  /** Parent ask or option id for inline add nodes. */
+  parentId?: string;
+  /** For options with follow-ups: whether this option's branch is expanded right now. */
+  branchShown?: boolean;
+  /** Whether this node sits along the chosen (or currently previewed) path. */
+  onPath?: boolean;
+}
+
+export interface SpatialEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: "chosen" | "open" | "rejected" | "follow-chosen" | "follow-open" | "downstream-done" | "downstream-open";
+  d: string;
+}
+
+export interface CandidateFeature {
+  title: string;
+  optionId: string;
+  step: number;
+  depsIdx: number[];
+}
+
+export interface PathTrace {
+  decisions: string[];
+  chosenOptions: string[];
+  terminalOptionIds: string[];
+  allChosen: boolean;
+  anyChosen: boolean;
+  openCount: number;
+  candidateFeatures: CandidateFeature[];
+  producedCards: string[];
+}
+
+export interface SpatialOpts {
+  /** For open questions where multiple options lead to follow-ups, which option is previewed. */
+  previewByAsk: Readonly<Record<string, string>>;
+  /** Measured DOM heights by spatial node id. */
+  sizes: Readonly<Record<string, number>>;
+  /** Question id currently showing an inline "+ Option" composer card. */
+  addingOptionFor: string | null;
+  /** Option id currently showing an inline "+ Follow-up" composer card. */
+  addingFollowFor: string | null;
+}
+
+export interface SpatialLayout {
+  rootId: string;
+  nodes: Record<string, SpatialNode>;
+  order: string[];
+  edges: SpatialEdge[];
+  trace: PathTrace;
+  box: { x0: number; y0: number; x1: number; y1: number } | null;
+}
+
+export const SPATIAL_DOWNSTREAM_ID = "__downstream";
+export const SPATIAL_OUTCOME_ID = "__outcome";
+export const SPATIAL_ASK_W = 276;
+export const SPATIAL_OPT_W = 308;
+export const SPATIAL_OUT_W = 316;
+const SPATIAL_COL_GAP = 64;
+const SPATIAL_ROW_GAP = 14;
+const SPATIAL_SUB_GAP = 26;
+
+/** Smooth rounded outline elbow matching ThinkTree's calm geometry. */
+export function elbowPath(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): string {
+  const x1 = a.x + a.w;
+  const y1 = Math.round(a.y + Math.min(a.h / 2, 34));
+  const x2 = b.x;
+  const y2 = Math.round(b.y + Math.min(b.h / 2, 34));
+  const mid = Math.round(x1 + Math.min(30, (x2 - x1) / 2));
+  const r = Math.min(10, Math.abs(y2 - y1) / 2);
+  if (r < 1) return `M${x1},${y1} H${x2}`;
+  const s = y2 > y1 ? 1 : -1;
+  return `M${x1},${y1} H${mid - r} Q${mid},${y1} ${mid},${y1 + s * r} V${y2 - s * r} Q${mid},${y2} ${mid + r},${y2} H${x2}`;
+}
+
+function estSpatialH(kind: SpatialNodeKind, text: string, extra = 0): number {
+  if (kind === "ask") return 112 + lines(text, 28) * 20 + extra;
+  if (kind === "option") return 134 + lines(text, 30) * 19 + extra * 18;
+  if (kind === "inline-option") return 174;
+  if (kind === "inline-follow") return 146;
+  if (kind === "outcome") return 172;
+  return 240 + extra * 34;
+}
+
+/** Order options for a question: chosen option first, then active options, then minimized options at the bottom. */
+function orderedOptions(b: Brainstorms, qId: string): string[] {
+  const q = b.asks[qId];
+  if (!q) return [];
+  const opts = q.options.filter((oid) => !!b.choices[oid]);
+  const chosen: string[] = [];
+  const active: string[] = [];
+  const minimized: string[] = [];
+  for (const oid of opts) {
+    const c = b.choices[oid]!;
+    if (c.state === "chosen") chosen.push(oid);
+    else if (c.minimized) minimized.push(oid);
+    else active.push(oid);
+  }
+  return [...chosen, ...active, ...minimized];
+}
+
+/** Pick which option of a question expands its follow-up branch rightwards. */
+function expandedOptionFor(b: Brainstorms, qId: string, opts: SpatialOpts): string | null {
+  const q = b.asks[qId];
+  if (!q) return null;
+  const all = q.options.filter((oid) => !!b.choices[oid]);
+  if (!all.length) return null;
+  // Prefer active (non-minimized) options unless every option is minimized.
+  const active = all.filter((oid) => !b.choices[oid]!.minimized);
+  const list = active.length ? active : all;
+  // If user clicked "+ Follow-up" on one of these options, expand that option right away.
+  if (opts.addingFollowFor && all.includes(opts.addingFollowFor)) return opts.addingFollowFor;
+  // If one option is chosen, its branch is authoritative.
+  const chosen = all.find((oid) => b.choices[oid]!.state === "chosen");
+  if (chosen) return chosen;
+  // Otherwise use preview selection, or recommended option with follow-ups, or first option with follow-ups.
+  const preview = opts.previewByAsk[qId];
+  if (preview && list.includes(preview) && (b.choices[preview]!.asks.length > 0 || opts.addingFollowFor === preview)) {
+    return preview;
+  }
+  const recWithFollow = list.find((oid) => b.choices[oid]!.recommended && b.choices[oid]!.asks.length > 0);
+  if (recWithFollow) return recWithFollow;
+  const firstWithFollow = list.find((oid) => b.choices[oid]!.asks.length > 0);
+  if (firstWithFollow) return firstWithFollow;
+  // For candidate preview (makes): prefer preview, recommended, or first.
+  if (preview && list.includes(preview)) return preview;
+  return list.find((oid) => b.choices[oid]!.recommended) ?? list[0]!;
+}
+
+/** Compute the full-canvas left-to-right spatial layout for ONE root brainstorm. */
+export function brainstormSpatialLayout(
+  plan: Plan,
+  b: Brainstorms,
+  rootId: string,
+  opts: SpatialOpts,
+): SpatialLayout {
+  const emptyOut: SpatialLayout = {
+    rootId,
+    nodes: {},
+    order: [],
+    edges: [],
+    trace: {
+      decisions: [],
+      chosenOptions: [],
+      terminalOptionIds: [],
+      allChosen: false,
+      anyChosen: false,
+      openCount: 0,
+      candidateFeatures: [],
+      producedCards: [],
+    },
+    box: null,
+  };
+  const root = b.asks[rootId];
+  if (!root) return emptyOut;
+
+  const nodes: Record<string, SpatialNode> = {};
+  const order: string[] = [];
+  const edges: SpatialEdge[] = [];
+  const decisions: string[] = [];
+  const chosenOptions: string[] = [];
+  const terminalOptionIds: string[] = [];
+  const candidateFeatures: CandidateFeature[] = [];
+  const seenMakes = new Set<string>();
+  const visited = new Set<string>();
+  let decisionCounter = 0;
+
+  const addNode = (node: SpatialNode) => {
+    nodes[node.id] = node;
+    order.push(node.id);
+    return node;
+  };
+
+  const pushMakes = (optId: string) => {
+    const ch = b.choices[optId];
+    if (!ch) return;
+    for (const rawTitle of ch.makes) {
+      const title = rawTitle.trim();
+      const key = title.toLowerCase();
+      if (!title || seenMakes.has(key)) continue;
+      seenMakes.add(key);
+      const idx = candidateFeatures.length;
+      candidateFeatures.push({
+        title,
+        optionId: optId,
+        step: idx === 0 ? 1 : 2,
+        depsIdx: idx === 0 ? [] : [0],
+      });
+    }
+  };
+
+  /** Place a question and its options (and follow-ups / sub-questions) recursively left-to-right.
+   *  Returns the bottom y coordinate claimed by the subtree. */
+  const placeQuestion = (qId: string, x: number, y: number, col: number, onPath: boolean): number => {
+    if (visited.has(qId) || !b.asks[qId]) return y;
+    visited.add(qId);
+    const q = b.asks[qId]!;
+    const isTopic = q.options.length === 0 && q.subs.length > 0;
+    const stepNum = isTopic ? undefined : ++decisionCounter;
+    const chosenOptId = q.options.find((oid) => b.choices[oid]?.state === "chosen") ?? null;
+    if (!isTopic && onPath) {
+      decisions.push(qId);
+      if (chosenOptId) chosenOptions.push(chosenOptId);
+    }
+
+    const qH = opts.sizes[qId] ?? estSpatialH("ask", q.text, chosenOptId ? 34 : 0);
+    const qNode = addNode({
+      id: qId,
+      kind: "ask",
+      x,
+      y,
+      w: SPATIAL_ASK_W,
+      h: qH,
+      col,
+      stepNum,
+      isTopic,
+      onPath,
+    });
+
+    let bottom = y + qH;
+    const childX = x + SPATIAL_ASK_W + SPATIAL_COL_GAP;
+
+    if (isTopic) {
+      // Topic root: lay out its sub-questions stacked cleanly in the next column.
+      let subY = y;
+      q.subs.forEach((sqId, idx) => {
+        if (!b.asks[sqId]) return;
+        if (idx > 0) subY += SPATIAL_SUB_GAP;
+        const sqEnd = placeQuestion(sqId, childX, subY, col + 1, onPath);
+        const sqNode = nodes[sqId];
+        if (sqNode) {
+          const sqSummary = brainstormSummary(b, sqId);
+          edges.push({
+            id: `${qId}->${sqId}`,
+            from: qId,
+            to: sqId,
+            kind: sqSummary.open ? "open" : "chosen",
+            d: elbowPath(qNode, sqNode),
+          });
+        }
+        subY = sqEnd;
+        bottom = Math.max(bottom, sqEnd);
+      });
+      if (opts.addingOptionFor === qId) {
+        const inlineId = `__add_opt_${qId}`;
+        const iy = q.subs.length ? subY + SPATIAL_ROW_GAP : y;
+        const ih = opts.sizes[inlineId] ?? estSpatialH("inline-option", "");
+        const inNode = addNode({ id: inlineId, kind: "inline-option", x: childX, y: iy, w: SPATIAL_OPT_W, h: ih, col: col + 1, parentId: qId });
+        edges.push({ id: `${qId}->${inlineId}`, from: qId, to: inlineId, kind: "open", d: elbowPath(qNode, inNode) });
+        bottom = Math.max(bottom, iy + ih);
+      }
+      return bottom;
+    }
+
+    // Standard decision question: options stacked vertically in `childX`.
+    const optList = orderedOptions(b, qId);
+    const expandedOptId = expandedOptionFor(b, qId, opts);
+    let optY = y;
+
+    // Track follow-up subtrees so if a question's option spawns follow-ups taller than the option column,
+    // the returned bottom respects both columns (critical for topic roots with multiple sub-questions!).
+    const followBlocks: Array<{ optId: string; optNode: SpatialNode; followIds: string[]; showInlineFollow: boolean }> = [];
+
+    optList.forEach((oid, idx) => {
+      const ch = b.choices[oid]!;
+      const nodeKey = nodes[oid] ? `${qId}::${oid}` : oid;
+      const extraLines = ch.effects.length + (ch.ratings ? 1 : 0) + (ch.said ? 1 : 0);
+      const estH = ch.minimized ? 56 + lines(ch.text, 30) * 18 : estSpatialH("option", ch.text, extraLines);
+      const oH = opts.sizes[nodeKey] ?? opts.sizes[oid] ?? estH;
+      const isExpanded = !ch.minimized && oid === expandedOptId;
+      const isChosen = ch.state === "chosen";
+      const isRejected = ch.minimized || (!q.open && !isChosen);
+      const hasFollow = ch.asks.filter((fq) => !!b.asks[fq]).length > 0;
+      const showInlineFollow = opts.addingFollowFor === oid;
+      const oNode = addNode({
+        id: nodeKey,
+        refId: oid,
+        kind: "option",
+        x: childX,
+        y: optY,
+        w: SPATIAL_OPT_W,
+        h: oH,
+        col: col + 1,
+        branchShown: isExpanded && (hasFollow || showInlineFollow),
+        onPath: onPath && (isChosen || (!chosenOptId && isExpanded)),
+      });
+      edges.push({
+        id: `${qId}->${nodeKey}`,
+        from: qId,
+        to: nodeKey,
+        kind: isChosen ? "chosen" : isRejected ? "rejected" : "open",
+        d: elbowPath(qNode, oNode),
+      });
+      if (isExpanded && (hasFollow || showInlineFollow)) {
+        followBlocks.push({
+          optId: oid,
+          optNode: oNode,
+          followIds: ch.asks.filter((fq) => !!b.asks[fq]),
+          showInlineFollow,
+        });
+      } else if (onPath && isExpanded && !hasFollow) {
+        terminalOptionIds.push(nodeKey);
+        pushMakes(oid);
+      }
+      optY += oH + (idx < optList.length - 1 ? SPATIAL_ROW_GAP : 0);
+    });
+
+    if (opts.addingOptionFor === qId) {
+      const inlineId = `__add_opt_${qId}`;
+      const iy = optList.length > 0 ? optY + SPATIAL_ROW_GAP : y;
+      const ih = opts.sizes[inlineId] ?? estSpatialH("inline-option", "");
+      const inNode = addNode({ id: inlineId, kind: "inline-option", x: childX, y: iy, w: SPATIAL_OPT_W, h: ih, col: col + 1, parentId: qId });
+      edges.push({ id: `${qId}->${inlineId}`, from: qId, to: inlineId, kind: "open", d: elbowPath(qNode, inNode) });
+      optY = iy + ih;
+    }
+
+    bottom = Math.max(bottom, optY);
+
+    // Place follow-up question(s) for the expanded option rightwards.
+    const followX = childX + SPATIAL_OPT_W + SPATIAL_COL_GAP;
+    for (const fb of followBlocks) {
+      const ch = b.choices[fb.optId]!;
+      const isChosenBranch = ch.state === "chosen";
+      let fy = fb.optNode.y;
+      fb.followIds.forEach((fqId, fIdx) => {
+        if (fIdx > 0) fy += SPATIAL_SUB_GAP;
+        const fEnd = placeQuestion(fqId, followX, fy, col + 2, onPath);
+        const fqNode = nodes[fqId];
+        if (fqNode) {
+          edges.push({
+            id: `${fb.optId}->${fqId}`,
+            from: fb.optId,
+            to: fqId,
+            kind: isChosenBranch ? "follow-chosen" : "follow-open",
+            d: elbowPath(fb.optNode, fqNode),
+          });
+        }
+        fy = fEnd;
+        bottom = Math.max(bottom, fEnd);
+      });
+      if (fb.showInlineFollow) {
+        const inFId = `__add_follow_${fb.optId}`;
+        const iy = fb.followIds.length ? fy + SPATIAL_ROW_GAP : fb.optNode.y;
+        const ih = opts.sizes[inFId] ?? estSpatialH("inline-follow", "");
+        const inFNode = addNode({ id: inFId, kind: "inline-follow", x: followX, y: iy, w: SPATIAL_ASK_W, h: ih, col: col + 2, parentId: fb.optId });
+        edges.push({
+          id: `${fb.optId}->${inFId}`,
+          from: fb.optId,
+          to: inFId,
+          kind: isChosenBranch ? "follow-chosen" : "follow-open",
+          d: elbowPath(fb.optNode, inFNode),
+        });
+        bottom = Math.max(bottom, iy + ih);
+      }
+    }
+
+    // Any sub-questions sitting directly beside options on a mixed question.
+    if (q.subs.length > 0) {
+      let subY = bottom + SPATIAL_SUB_GAP;
+      for (const sqId of q.subs) {
+        if (!b.asks[sqId] || visited.has(sqId)) continue;
+        const sqEnd = placeQuestion(sqId, childX, subY, col + 1, onPath);
+        const sqNode = nodes[sqId];
+        if (sqNode) {
+          edges.push({
+            id: `${qId}->${sqId}`,
+            from: qId,
+            to: sqId,
+            kind: brainstormSummary(b, sqId).open ? "open" : "chosen",
+            d: elbowPath(qNode, sqNode),
+          });
+        }
+        subY = sqEnd + SPATIAL_SUB_GAP;
+        bottom = Math.max(bottom, sqEnd);
+      }
+    }
+
+    return bottom;
+  };
+
+  placeQuestion(rootId, 0, 0, 0, true);
+
+  // Far-right column: Downstream features / On Map card + compact Outcome Review card.
+  const producedCards = root.produced.filter((cid) => !!plan.cards[cid] && !plan.cards[cid]!.pencil);
+  const openCount = decisions.filter((dId) => {
+    const q = b.asks[dId];
+    return !q || q.open || !q.options.some((o) => b.choices[o]?.state === "chosen");
+  }).length;
+  const allChosen = decisions.length > 0 && openCount === 0;
+  const anyChosen = chosenOptions.length > 0;
+
+  const existingNodes = Object.values(nodes);
+  const maxRight = existingNodes.length ? Math.max(...existingNodes.map((n) => n.x + n.w)) : SPATIAL_ASK_W;
+  const outX = maxRight + SPATIAL_COL_GAP;
+  const maxCol = existingNodes.length ? Math.max(...existingNodes.map((n) => n.col)) + 1 : 1;
+
+  // Keep Downstream card top-aligned at y = 0 (like the approved prototype) so it is always immediately visible.
+  const outY = 0;
+  const itemCount = producedCards.length || candidateFeatures.length;
+  const downH = opts.sizes[SPATIAL_DOWNSTREAM_ID] ?? estSpatialH("downstream", "", itemCount);
+  const downNode = addNode({
+    id: SPATIAL_DOWNSTREAM_ID,
+    kind: "downstream",
+    x: outX,
+    y: outY,
+    w: SPATIAL_OUT_W,
+    h: downH,
+    col: maxCol,
+    onPath: allChosen,
+  });
+
+  // Connect terminal options (or root if empty) to Downstream card.
+  const sources = terminalOptionIds.filter((id) => !!nodes[id]);
+  if (sources.length) {
+    for (const sid of sources) {
+      const sNode = nodes[sid]!;
+      const optRef = sNode.refId ?? sid;
+      const isChosen = b.choices[optRef]?.state === "chosen";
+      edges.push({
+        id: `${sid}->${SPATIAL_DOWNSTREAM_ID}`,
+        from: sid,
+        to: SPATIAL_DOWNSTREAM_ID,
+        kind: isChosen && (allChosen || producedCards.length > 0) ? "downstream-done" : "downstream-open",
+        d: elbowPath(sNode, downNode),
+      });
+    }
+  } else if (nodes[rootId]) {
+    edges.push({
+      id: `${rootId}->${SPATIAL_DOWNSTREAM_ID}`,
+      from: rootId,
+      to: SPATIAL_DOWNSTREAM_ID,
+      kind: "downstream-open",
+      d: elbowPath(nodes[rootId]!, downNode),
+    });
+  }
+
+  // Show compact Outcome Review card under Downstream whenever decided, merged, or already carrying an outcome.
+  if (allChosen || !root.open || producedCards.length > 0 || root.outcome || root.outcomeNote) {
+    const outcomeY = outY + downH + 16;
+    const outcomeH = opts.sizes[SPATIAL_OUTCOME_ID] ?? estSpatialH("outcome", "");
+    addNode({
+      id: SPATIAL_OUTCOME_ID,
+      kind: "outcome",
+      x: outX,
+      y: outcomeY,
+      w: SPATIAL_OUT_W,
+      h: outcomeH,
+      col: maxCol,
+    });
+  }
+
+  const allPlaced = Object.values(nodes);
+  const box = allPlaced.length
+    ? {
+        x0: Math.min(...allPlaced.map((n) => n.x)),
+        y0: Math.min(...allPlaced.map((n) => n.y)),
+        x1: Math.max(...allPlaced.map((n) => n.x + n.w)),
+        y1: Math.max(...allPlaced.map((n) => n.y + n.h)),
+      }
+    : null;
+
+  return {
+    rootId,
+    nodes,
+    order,
+    edges,
+    trace: {
+      decisions,
+      chosenOptions,
+      terminalOptionIds,
+      allChosen,
+      anyChosen,
+      openCount,
+      candidateFeatures,
+      producedCards,
+    },
+    box,
+  };
 }

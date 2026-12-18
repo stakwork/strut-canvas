@@ -30,7 +30,7 @@ export function statusTone(status: string, blocked: boolean): StatusTone {
 }
 
 /** Count all linked work items on a card for the Work tab badge. */
-export function countCardWork(work?: CardWork, jobs: CardJob[] = [], links: CardLink[] = []): {
+export function countCardWork(work?: CardWork, jobs: CardJob[] = [], links: CardLink[] = [], artifactCount?: number): {
   chats: number;
   jobs: number;
   prs: number;
@@ -41,7 +41,7 @@ export function countCardWork(work?: CardWork, jobs: CardJob[] = [], links: Card
   const chats = links.filter((l) => l.kind === "chat").length;
   const other = links.filter((l) => l.kind !== "job" && l.kind !== "chat").length;
   const prs = work?.prs.length ?? 0;
-  const artifacts = work?.artifacts.length ?? 0;
+  const artifacts = artifactCount ?? (work?.artifacts.length ?? 0);
   const jobCount = jobs.length;
   return {
     chats,

@@ -1,0 +1,20 @@
+claim: Reloading the canvas restores the exact initiative, selected card, Details tab, and zoomed viewport the user left
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { text: ["New initiative", "+ Milestone"], no_errors: true }
+  - tap: "+ Milestone"
+  - expect: { text: ["New milestone", "+ Feature"], no_errors: true }
+  - tap: "+ Feature"
+  - expect: { text: ["New feature", "Dependencies"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-tab-deps']" }
+  - expect: { text: ["+ Add prerequisite"], no_errors: true }
+  - press: "="
+  - wait: { ms: 600 }
+  - reload
+  - expect: { text: ["New feature", "+ Add prerequisite"], no_errors: true }
+  - expect: { debug: { "board.mode": "map", "board.viewState.restored": true, "board.viewState.detailsTab": "deps" }, no_errors: true }

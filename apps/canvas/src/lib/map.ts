@@ -1,11 +1,15 @@
 // Where the map puts each card. Positions are computed from the plan, never
 // stored: the home map rings the goals round the centre (those in progress
 // nearest), and a goal's own map is a road running left to right through
-// its groups in order (by `sequence`), each with a plot of its work beside it.
+// its groups in order (by `sequence`), each with a plot of its work beside it,
+// and inline collapsed brainstorm pills anchored beside their cards/plots with
+// curved lineage arcs to the features and milestones they produced.
 // Milestones with feature dependencies or explicit feature sequence lay their
 // work out as a left-to-right mini-roadmap DAG inside the plot, spacing
 // milestones dynamically along the road so wider plots never overlap.
 // Pure.
+import { asksIn, brainstormSummary, type AnchorHint, type Brainstorms } from "./brainstorm";
+import type { CardArtifact } from "./artifacts";
 import type { Plan, State } from "./plan";
 
 export interface Spot {
@@ -57,6 +61,55 @@ export interface DepArc {
   /** Visual state derived from the prerequisite feature's state. */
   kind: State;
 }
+export interface BrainstormPillSpot {
+  /** Root Question id. */
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Effective anchor card id on the map (initiative or milestone). */
+  anchorId: string;
+  side: "left-of-plot" | "under-gate" | "above-ms" | "below-ms" | "above-plot" | "below-plot";
+}
+export interface BrainstormOverflowSpot {
+  anchorId: string;
+  /** Root Question ids folded into this "+N more" chip. */
+  ids: string[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface LineageArc {
+  id: string;
+  /** Root Question id. */
+  brainstormId: string;
+  /** Produced Feature/Milestone id, or anchor card id. */
+  targetId: string;
+  kind: "produced" | "anchor";
+  tone: "done" | "open";
+  a: Spot;
+  b: Spot;
+  d: string;
+}
+export interface ArtifactPillSpot {
+  anchorId: string;
+  artifact: CardArtifact;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface ArtifactOverflowSpot {
+  anchorId: string;
+  /** Curated artifacts folded into this "+N more" chip. */
+  artifacts: CardArtifact[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 export interface Ring {
   rx: number;
   ry: number;
@@ -75,6 +128,16 @@ export interface MapLayout {
   stageLabels: StageLabel[];
   /** Directional dependency arrows between features (prerequisite -> dependent). */
   depArcs: DepArc[];
+  /** Collapsed inline brainstorm pills anchored beside their card or plot. */
+  brainstormPills: BrainstormPillSpot[];
+  /** Compact "+N more" overflow chips when one card holds more than MAX_PILLS_PER_ANCHOR brainstorms. */
+  overflowPills: BrainstormOverflowSpot[];
+  /** Curved lineage arcs from brainstorm pills to produced features/milestones (or anchor targets). */
+  lineageArcs: LineageArc[];
+  /** Compact deliverable pills tucked beside their Initiative or Milestone card. */
+  artifactPills: ArtifactPillSpot[];
+  /** Compact "+N more" overflow chips when an Initiative or Milestone holds more than MAX_ARTIFACT_PILLS_PER_ANCHOR deliverables. */
+  artifactOverflowPills: ArtifactOverflowSpot[];
 }
 
 /** A goal or group card's width, a work tile's size, and the minimum road span between two groups. */
@@ -87,13 +150,37 @@ export const MINI_TILE_H = 68;
 export const MINI_COL_GAP = 46;
 export const MINI_ROW_GAP = 10;
 export const SPAN = 430;
+export const PILL_W = 228;
+export const PILL_H = 48;
+export const PILL_GAP = 8;
+export const OVERFLOW_PILL_H = 30;
+export const MAX_PILLS_PER_ANCHOR = 3;
+export const ART_PILL_W = 212;
+export const ART_PILL_H = 30;
+export const ART_PILL_GAP = 6;
+export const ART_OVERFLOW_H = 26;
+export const MAX_ARTIFACT_PILLS_PER_ANCHOR = 2;
 const GAP = 8;
 const PLOT_GAP = 56;
 const MINI_PAD_X = 18;
 const MINI_PAD_TOP = 30;
 const MINI_PAD_BOTTOM = 16;
 
-const empty = (): MapLayout => ({ spots: {}, roads: [], plots: [], rings: [], faded: [], labels: [], stageLabels: [], depArcs: [] });
+const empty = (): MapLayout => ({
+  spots: {},
+  roads: [],
+  plots: [],
+  rings: [],
+  faded: [],
+  labels: [],
+  stageLabels: [],
+  depArcs: [],
+  brainstormPills: [],
+  overflowPills: [],
+  lineageArcs: [],
+  artifactPills: [],
+  artifactOverflowPills: [],
+});
 
 /** Half a goal card's height on the home map, about. */
 const GOAL_HALF_H = 54;
@@ -233,8 +320,6 @@ export function miniRoadColumns(plan: Plan, work: string[]): { miniRoad: boolean
   const columns: string[][] = Array.from({ length: maxCol + 1 }, () => []);
   for (const id of work) columns[colOf[id]!]!.push(id);
 
-  // Order within each column: explicit sequence first, then average row of prerequisites in prior columns
-  // (barycenter, reducing edge crossings), then status, then title.
   const rowIndex = new Map<string, number>();
   for (let col = 0; col < columns.length; col++) {
     const items = columns[col]!;
@@ -275,10 +360,105 @@ interface StopPlan {
   innerH: number;
 }
 
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function overlaps(a: Rect, b: Rect, pad = 10): boolean {
+  return a.x - pad < b.x + b.w && a.x + a.w + pad > b.x && a.y - pad < b.y + b.h && a.y + a.h + pad > b.y;
+}
+
+function buildLineageCurve(pill: BrainstormPillSpot, targetSpot: Spot, targetW: number, targetH: number, fanOffset = 0): { a: Spot; b: Spot; d: string } {
+  const px1 = pill.x + pill.w;
+  const py = Math.round(pill.y + pill.h / 2);
+  const tcx = targetSpot.x + targetW / 2;
+  const tcy = targetSpot.y + targetH / 2;
+
+  if (px1 <= targetSpot.x - 10) {
+    // Pill is to the left of the target card (primary case: ahead of milestone plot).
+    const a = { x: px1, y: py };
+    const b = { x: Math.round(targetSpot.x - 4), y: Math.round(tcy) };
+    const dx = Math.max(26, b.x - a.x);
+    const c1x = Math.round(a.x + dx * 0.44);
+    const c2x = Math.round(b.x - dx * 0.36);
+    const d = `M${a.x},${a.y} C${c1x},${Math.round(a.y + fanOffset)} ${c2x},${Math.round(b.y + fanOffset * 0.6)} ${b.x},${b.y}`;
+    return { a, b, d };
+  }
+  if (pill.x >= targetSpot.x + targetW + 10) {
+    // Pill is to the right of the target card.
+    const a = { x: pill.x, y: py };
+    const b = { x: Math.round(targetSpot.x + targetW + 4), y: Math.round(tcy) };
+    const dx = Math.max(26, a.x - b.x);
+    const d = `M${a.x},${a.y} C${Math.round(a.x - dx * 0.44)},${a.y} ${Math.round(b.x + dx * 0.36)},${b.y} ${b.x},${b.y}`;
+    return { a, b, d };
+  }
+  if (pill.y + pill.h <= targetSpot.y) {
+    // Pill is above target card.
+    const a = { x: Math.round(pill.x + pill.w / 2), y: pill.y + pill.h };
+    const b = { x: Math.round(tcx), y: Math.round(targetSpot.y - 4) };
+    const my = Math.round((a.y + b.y) / 2);
+    const d = `M${a.x},${a.y} C${a.x},${my} ${b.x},${my} ${b.x},${b.y}`;
+    return { a, b, d };
+  }
+  // Pill is below target card.
+  const a = { x: Math.round(pill.x + pill.w / 2), y: pill.y };
+  const b = { x: Math.round(tcx), y: Math.round(targetSpot.y + targetH + 4) };
+  const my = Math.round((a.y + b.y) / 2);
+  const d = `M${a.x},${a.y} C${a.x},${my} ${b.x},${my} ${b.x},${b.y}`;
+  return { a, b, d };
+}
+
+/** Determine the milestone-level (or gate-level) anchor card id for an inline brainstorm root. */
+function effectiveAnchorFor(plan: Plan, b: Brainstorms, goal: string, rootId: string): { anchorId: string; preferredFeatureId: string | null } {
+  const ask = b.asks[rootId];
+  if (!ask) return { anchorId: goal, preferredFeatureId: null };
+
+  // 1. If this brainstorm produced features in a milestone, anchor beside that milestone's plot.
+  for (const tid of ask.produced) {
+    const c = plan.cards[tid];
+    if (!c || c.pencil) continue;
+    if (c.role === "work") {
+      const p = plan.parent[tid];
+      if (p && plan.cards[p]?.role === "group") return { anchorId: p, preferredFeatureId: tid };
+    }
+    if (c.role === "group") return { anchorId: tid, preferredFeatureId: null };
+  }
+
+  // 2. Optional anchor hint stored when started on bare canvas (e.g. before/after a milestone).
+  if (ask.anchorHint?.target && plan.cards[ask.anchorHint.target]) {
+    const hc = plan.cards[ask.anchorHint.target]!;
+    if (hc.role === "group") return { anchorId: hc.id, preferredFeatureId: null };
+    if (hc.role === "work") {
+      const p = plan.parent[hc.id];
+      if (p && plan.cards[p]?.role === "group") return { anchorId: p, preferredFeatureId: hc.id };
+    }
+  }
+
+  // 3. The card this brainstorm is ABOUT.
+  if (ask.about && plan.cards[ask.about]) {
+    const ac = plan.cards[ask.about]!;
+    if (ac.role === "group") return { anchorId: ac.id, preferredFeatureId: null };
+    if (ac.role === "work") {
+      const p = plan.parent[ac.id];
+      if (p && plan.cards[p]?.role === "group") return { anchorId: p, preferredFeatureId: ac.id };
+    }
+  }
+  return { anchorId: goal, preferredFeatureId: null };
+}
+
 /** One goal's map: the goal at the gate, its groups along the road, each group's work in a plot above or below
  *  (as a left-to-right mini-road DAG when features carry dependencies or sequence, else a 2-column grid),
- *  dynamically spaced along the road so wider plots never overlap, and `shelf` — its brainstorms — under the gate. */
-export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayout {
+ *  dynamically spaced along the road so wider plots never overlap, plus inline collapsed brainstorm pills
+ *  anchored beside their cards/plots and curved lineage arcs to produced features/milestones. */
+export function goalMap(
+  plan: Plan,
+  goal: string,
+  brainstorms?: Brainstorms | null,
+  artifactsByCard?: Record<string, CardArtifact[]> | null,
+): MapLayout {
   const out = empty();
   if (!plan.cards[goal]) return out;
   const all = plan.kids[goal] ?? [];
@@ -369,8 +549,10 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
 
   const colByFeature = new Map<string, number>();
   const plotByStop = new Map<string, Plot>();
+  const stopById = new Map<string, StopPlan>();
 
   stopPlans.forEach((sp, i) => {
+    stopById.set(sp.id, sp);
     const cx = centers[i]!;
     const x = Math.round(cx - GROUP_W / 2);
     out.spots[sp.id] = { x, y: -44 };
@@ -465,9 +647,6 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
           const span = Math.max(72, Math.round(Math.abs(b.x - a.x) * 0.42));
           d = `M${a.x},${a.y} C${a.x + span},${a.y} ${b.x - span},${b.y} ${b.x},${b.y}`;
         } else if ((fromSpot.y + fromH / 2 > 0) !== (toSpot.y + toH / 2 > 0)) {
-          // Cross-milestone on opposite sides of the road (stacked vertically / overlapping horizontally):
-          // exit facing the road and sweep cleanly into the dependent's left edge so it never collides
-          // with outgoing intra-milestone arrows on the dependent's right edge.
           const fromBelow = fromSpot.y + fromH / 2 > 0;
           a = { x: Math.round(fromSpot.x + fromW * 0.65), y: Math.round(fromBelow ? fromSpot.y : fromSpot.y + fromH) };
           b = { x: Math.round(toSpot.x - 4), y: Math.round(toSpot.y + toH / 2) };
@@ -501,26 +680,379 @@ export function goalMap(plan: Plan, goal: string, shelf: string[] = []): MapLayo
     out.roads.push({ a: prev, b: { x: addX, y: 0 }, kind: "idle" });
   }
 
-  if (shelf.length) {
-    // One card under the gate opens the brainstorm tree; the questions themselves are drawn there, not as a list here.
-    out.spots[BRAINSTORM_SPOT] = { x: -(CARD_W + 116), y: groups.length ? 110 : -44 };
+  // Shared collision rectangles for floating pills (brainstorms + deliverables).
+  const occupied: Rect[] = [];
+  const initOccupied = () => {
+    if (occupied.length) return;
+    for (const [id, sp] of Object.entries(out.spots)) {
+      const role = plan.cards[id]?.role;
+      const w = sp.w ?? (role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W);
+      const h = sp.h ?? (role === "work" ? TILE_H : role === "group" ? 104 : 118);
+      occupied.push({ x: sp.x, y: sp.y, w, h });
+    }
+    for (const pl of out.plots) {
+      occupied.push({ x: pl.x, y: pl.y, w: pl.w, h: pl.h });
+    }
+    // Keep the road centerline corridor clear so pills never sit on top of horizontal road connectors.
+    if (groups.length && centers.length) {
+      const roadLeft = -(CARD_W + 116);
+      const roadRight = (out.spots[ADD_MILESTONE_SPOT]?.x ?? centers[centers.length - 1]! + GROUP_W / 2) + 156;
+      occupied.push({ x: roadLeft, y: -50, w: roadRight - roadLeft, h: 112 });
+    }
+  };
+  const fits = (r: Rect, pad = 10) => !occupied.some((o) => overlaps(r, o, pad));
+
+  // Pass 5: Place inline collapsed brainstorm pills cleanly beside/ahead of their anchor card/plot,
+  // with collision avoidance and bounded stacking, plus curved lineage arcs.
+  if (brainstorms) {
+    const roots = asksIn(plan, brainstorms, goal);
+    if (roots.length) {
+      initOccupied();
+
+      // Group root brainstorms by effective anchor card (milestone or initiative).
+      const grouped = new Map<string, Array<{ id: string; preferredFeatureId: string | null }>>();
+      for (const rid of roots) {
+        const { anchorId, preferredFeatureId } = effectiveAnchorFor(plan, brainstorms, goal, rid);
+        const list = grouped.get(anchorId) ?? [];
+        list.push({ id: rid, preferredFeatureId });
+        grouped.set(anchorId, list);
+      }
+
+      // Order anchors left-to-right (milestones in road order, then gate) so milestone pills get prime spots first.
+      const anchorOrder = [...stops.filter((id) => grouped.has(id)), ...(grouped.has(goal) && !stops.includes(goal) ? [goal] : [])];
+
+      for (const anchorId of anchorOrder) {
+        const items = grouped.get(anchorId)!;
+        const visible = items.slice(0, MAX_PILLS_PER_ANCHOR);
+        const hiddenIds = items.slice(MAX_PILLS_PER_ANCHOR).map((x) => x.id);
+        const stackH =
+          visible.length * PILL_H +
+          Math.max(0, visible.length - 1) * PILL_GAP +
+          (hiddenIds.length ? PILL_GAP + OVERFLOW_PILL_H : 0);
+
+        const isGate = anchorId === goal && groups.length > 0;
+        const plot = plotByStop.get(anchorId);
+        const msSpot = out.spots[anchorId];
+        const sp = stopById.get(anchorId);
+
+        let chosenRect: Rect | null = null;
+        let chosenSide: BrainstormPillSpot["side"] = "under-gate";
+
+        if (isGate) {
+          const gateSpot = out.spots[goal]!;
+          const cands: Array<{ rect: Rect; side: BrainstormPillSpot["side"] }> = [
+            { rect: { x: gateSpot.x, y: 90, w: PILL_W, h: stackH }, side: "under-gate" },
+            { rect: { x: gateSpot.x, y: -56 - stackH - 22, w: PILL_W, h: stackH }, side: "above-ms" },
+          ];
+          for (const c of cands) {
+            if (fits(c.rect)) {
+              chosenRect = c.rect;
+              chosenSide = c.side;
+              break;
+            }
+          }
+          if (!chosenRect) {
+            let y = 90;
+            while (!fits({ x: gateSpot.x, y, w: PILL_W, h: stackH }) && y < 1200) y += PILL_H + 14;
+            chosenRect = { x: gateSpot.x, y, w: PILL_W, h: stackH };
+            chosenSide = "under-gate";
+          }
+        } else if (msSpot) {
+          const cands: Array<{ rect: Rect; side: BrainstormPillSpot["side"] }> = [];
+          if (plot) {
+            // Preferred: just to the left of the milestone's feature plot (matches approved prototype!).
+            const firstFeat = visible[0]?.preferredFeatureId ? out.spots[visible[0].preferredFeatureId] : null;
+            const idealY = firstFeat
+              ? Math.round(firstFeat.y + (firstFeat.h ?? TILE_H) / 2 - stackH / 2)
+              : Math.round(plot.y + plot.h / 2 - stackH / 2);
+            const clampedY = Math.max(plot.y, Math.min(idealY, Math.max(plot.y, plot.y + plot.h - stackH)));
+            cands.push({
+              rect: { x: plot.x - PILL_W - 28, y: clampedY, w: PILL_W, h: stackH },
+              side: "left-of-plot",
+            });
+            // Alternative: opposite side of the milestone card from its plot (keeps map compact horizontally!).
+            const msCenterX = Math.round(msSpot.x + (GROUP_W - PILL_W) / 2);
+            if (plot.y > 0) {
+              cands.push({ rect: { x: msCenterX, y: -44 - stackH - 22, w: PILL_W, h: stackH }, side: "above-ms" });
+              cands.push({ rect: { x: Math.round(plot.x + (plot.w - PILL_W) / 2), y: plot.y + plot.h + 16, w: PILL_W, h: stackH }, side: "below-plot" });
+            } else {
+              cands.push({ rect: { x: msCenterX, y: 74, w: PILL_W, h: stackH }, side: "below-ms" });
+              cands.push({ rect: { x: Math.round(plot.x + (plot.w - PILL_W) / 2), y: plot.y - stackH - 16, w: PILL_W, h: stackH }, side: "above-plot" });
+            }
+          } else {
+            // Milestone with no features yet: sit neatly on its plot side (or opposite if busy).
+            const msCenterX = Math.round(msSpot.x + (GROUP_W - PILL_W) / 2);
+            const up = sp?.up ?? false;
+            if (up) {
+              cands.push({ rect: { x: msCenterX, y: -90 - stackH, w: PILL_W, h: stackH }, side: "above-ms" });
+              cands.push({ rect: { x: msCenterX, y: 92, w: PILL_W, h: stackH }, side: "below-ms" });
+            } else {
+              cands.push({ rect: { x: msCenterX, y: 92, w: PILL_W, h: stackH }, side: "below-ms" });
+              cands.push({ rect: { x: msCenterX, y: -90 - stackH, w: PILL_W, h: stackH }, side: "above-ms" });
+            }
+          }
+
+          for (const c of cands) {
+            if (fits(c.rect)) {
+              chosenRect = c.rect;
+              chosenSide = c.side;
+              break;
+            }
+          }
+          if (!chosenRect) {
+            const base = cands[cands.length - 1] ?? { rect: { x: msSpot.x, y: 96, w: PILL_W, h: stackH }, side: "below-ms" as const };
+            const dir = base.rect.y < 0 ? -1 : 1;
+            let y = base.rect.y;
+            for (let step = 0; step < 12 && !fits({ ...base.rect, y }); step++) y += dir * (PILL_H + 14);
+            chosenRect = { ...base.rect, y };
+            chosenSide = base.side;
+          }
+        }
+
+        if (!chosenRect) continue;
+        occupied.push(chosenRect);
+
+        visible.forEach((item, idx) => {
+          const pill: BrainstormPillSpot = {
+            id: item.id,
+            x: chosenRect!.x,
+            y: chosenRect!.y + idx * (PILL_H + PILL_GAP),
+            w: PILL_W,
+            h: PILL_H,
+            anchorId,
+            side: chosenSide,
+          };
+          out.brainstormPills.push(pill);
+
+          const ask = brainstorms.asks[item.id];
+          if (!ask) return;
+          const summary = brainstormSummary(brainstorms, item.id);
+          const producedTargets = ask.produced.filter((tid) => !!out.spots[tid]);
+
+          if (producedTargets.length > 0) {
+            producedTargets.forEach((tid, tIdx) => {
+              const ts = out.spots[tid]!;
+              const role = plan.cards[tid]?.role;
+              const tw = ts.w ?? (role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W);
+              const th = ts.h ?? (role === "work" ? TILE_H : 96);
+              const fan = producedTargets.length > 1 ? (tIdx - (producedTargets.length - 1) / 2) * 14 : 0;
+              const curve = buildLineageCurve(pill, ts, tw, th, fan);
+              out.lineageArcs.push({
+                id: `prod:${pill.id}->${tid}`,
+                brainstormId: pill.id,
+                targetId: tid,
+                kind: "produced",
+                tone: "done",
+                ...curve,
+              });
+            });
+          } else {
+            // Subtle anchor connector when placed beside a feature or milestone (skip cluttering gate stack).
+            const directTarget =
+              (item.preferredFeatureId && out.spots[item.preferredFeatureId] ? item.preferredFeatureId : null) ??
+              (ask.about && ask.about !== goal && out.spots[ask.about] ? ask.about : null) ??
+              (anchorId !== goal && out.spots[anchorId] ? anchorId : null);
+            if (directTarget) {
+              const ts = out.spots[directTarget]!;
+              const role = plan.cards[directTarget]?.role;
+              const tw = ts.w ?? (role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W);
+              const th = ts.h ?? (role === "work" ? TILE_H : 92);
+              const curve = buildLineageCurve(pill, ts, tw, th, 0);
+              out.lineageArcs.push({
+                id: `anc:${pill.id}->${directTarget}`,
+                brainstormId: pill.id,
+                targetId: directTarget,
+                kind: "anchor",
+                tone: summary.open ? "open" : "done",
+                ...curve,
+              });
+            }
+          }
+        });
+
+        if (hiddenIds.length > 0) {
+          out.overflowPills.push({
+            anchorId,
+            ids: hiddenIds,
+            x: chosenRect.x,
+            y: chosenRect.y + visible.length * (PILL_H + PILL_GAP),
+            w: PILL_W,
+            h: OVERFLOW_PILL_H,
+          });
+        }
+      }
+    }
   }
+
+  // Pass 6: Place compact deliverable pills cleanly beside Initiatives and Milestones
+  // (features render their own compact deliverable chip right on the tile inside their plot).
+  if (artifactsByCard) {
+    const anchors = [...(groups.length ? [goal] : []), ...stops].filter(
+      (id) => (artifactsByCard[id]?.length ?? 0) > 0 && !!out.spots[id],
+    );
+    if (anchors.length) {
+      initOccupied();
+      for (const anchorId of anchors) {
+        const items = artifactsByCard[anchorId] ?? [];
+        if (!items.length) continue;
+        const visible = items.slice(0, MAX_ARTIFACT_PILLS_PER_ANCHOR);
+        const hidden = items.slice(MAX_ARTIFACT_PILLS_PER_ANCHOR);
+        const stackH =
+          visible.length * ART_PILL_H +
+          Math.max(0, visible.length - 1) * ART_PILL_GAP +
+          (hidden.length ? ART_PILL_GAP + ART_OVERFLOW_H : 0);
+
+        const isGate = anchorId === goal && groups.length > 0;
+        const plot = plotByStop.get(anchorId);
+        const msSpot = out.spots[anchorId]!;
+        const sp = stopById.get(anchorId);
+
+        let chosenRect: Rect | null = null;
+        if (isGate) {
+          const gateSpot = out.spots[goal]!;
+          const cands: Rect[] = [
+            { x: gateSpot.x, y: 106, w: ART_PILL_W, h: stackH },
+            { x: gateSpot.x, y: -56 - stackH - 18, w: ART_PILL_W, h: stackH },
+          ];
+          for (const r of cands) {
+            if (fits(r, 8)) {
+              chosenRect = r;
+              break;
+            }
+          }
+          if (!chosenRect) {
+            // Stack neatly below any existing pills under the gate.
+            let y = 106;
+            while (!fits({ x: gateSpot.x, y, w: ART_PILL_W, h: stackH }, 8) && y < 1200) y += ART_PILL_H + 10;
+            chosenRect = { x: gateSpot.x, y, w: ART_PILL_W, h: stackH };
+          }
+        } else {
+          const msCenterX = Math.round(msSpot.x + (GROUP_W - ART_PILL_W) / 2);
+          const cands: Rect[] = [];
+          if (plot) {
+            // Prefer the clean opposite side of the milestone card from its plot, then beside/outside the plot.
+            if (plot.y > 0) {
+              cands.push({ x: msCenterX, y: -44 - stackH - 18, w: ART_PILL_W, h: stackH });
+              cands.push({ x: Math.round(plot.x + (plot.w - ART_PILL_W) / 2), y: plot.y + plot.h + 14, w: ART_PILL_W, h: stackH });
+            } else {
+              cands.push({ x: msCenterX, y: 82, w: ART_PILL_W, h: stackH });
+              cands.push({ x: Math.round(plot.x + (plot.w - ART_PILL_W) / 2), y: plot.y - stackH - 14, w: ART_PILL_W, h: stackH });
+            }
+          } else {
+            const up = sp?.up ?? false;
+            if (up) {
+              cands.push({ x: msCenterX, y: -64 - stackH, w: ART_PILL_W, h: stackH });
+              cands.push({ x: msCenterX, y: 118, w: ART_PILL_W, h: stackH });
+            } else {
+              cands.push({ x: msCenterX, y: 118, w: ART_PILL_W, h: stackH });
+              cands.push({ x: msCenterX, y: -64 - stackH, w: ART_PILL_W, h: stackH });
+            }
+          }
+          for (const r of cands) {
+            if (fits(r, 8)) {
+              chosenRect = r;
+              break;
+            }
+          }
+          if (!chosenRect) {
+            const base = cands[0] ?? { x: msCenterX, y: 90, w: ART_PILL_W, h: stackH };
+            const dir = base.y < 0 ? -1 : 1;
+            let y = base.y;
+            for (let step = 0; step < 12 && !fits({ ...base, y }, 8); step++) y += dir * (ART_PILL_H + 10);
+            chosenRect = { ...base, y };
+          }
+        }
+
+        if (!chosenRect) continue;
+        occupied.push(chosenRect);
+
+        visible.forEach((artifact, idx) => {
+          out.artifactPills.push({
+            anchorId,
+            artifact,
+            x: chosenRect!.x,
+            y: chosenRect!.y + idx * (ART_PILL_H + ART_PILL_GAP),
+            w: ART_PILL_W,
+            h: ART_PILL_H,
+          });
+        });
+
+        if (hidden.length > 0) {
+          out.artifactOverflowPills.push({
+            anchorId,
+            artifacts: hidden,
+            x: chosenRect.x,
+            y: chosenRect.y + visible.length * (ART_PILL_H + ART_PILL_GAP),
+            w: ART_PILL_W,
+            h: ART_OVERFLOW_H,
+          });
+        }
+      }
+    }
+  }
+
   return out;
 }
 
-/** The map's one brainstorm card, under the gate: what the brainstorm holds, and the way into its tree. */
-export const BRAINSTORM_SPOT = "__brainstorm";
+/** Compute an optional anchor placement hint when starting a brainstorm on bare canvas inside an initiative. */
+export function anchorHintForPoint(plan: Plan, layout: MapLayout, goal: string, worldX: number): AnchorHint | null {
+  const milestones = (plan.kids[goal] ?? [])
+    .filter((id) => plan.cards[id]?.role === "group" && !plan.cards[id]!.pencil && layout.spots[id])
+    .map((id, idx) => ({ id, seq: Number.isFinite(plan.cards[id]!.seq) && plan.cards[id]!.seq < Number.MAX_SAFE_INTEGER ? plan.cards[id]!.seq : idx + 1, x: layout.spots[id]!.x }));
+  if (!milestones.length) return null;
+  if (worldX < milestones[0]!.x) {
+    return { target: milestones[0]!.id, placement: "before", label: `Before M${milestones[0]!.seq}` };
+  }
+  for (let i = 0; i < milestones.length - 1; i++) {
+    const a = milestones[i]!;
+    const b = milestones[i + 1]!;
+    if (worldX >= a.x && worldX < b.x) {
+      return { target: b.id, placement: "before", label: `Between M${a.seq} & M${b.seq}` };
+    }
+  }
+  const last = milestones[milestones.length - 1]!;
+  return { target: last.id, placement: "after", label: `After M${last.seq}` };
+}
+
 /** Contextual "+ Milestone" card at the end of an initiative's roadmap track. */
 export const ADD_MILESTONE_SPOT = "__add_milestone";
 
 /** The box a layout fills, for fitting it to a window. Null when it shows nothing. */
 export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: number; y1: number } | null {
   const spots = Object.values(layout.spots);
-  if (!spots.length && !layout.plots.length) return null;
-  const x0s = [...spots.map((s) => s.x), ...layout.plots.map((p) => p.x)];
-  const y0s = [...spots.map((s) => s.y), ...layout.plots.map((p) => p.y)];
-  const x1s = [...spots.map((s) => s.x + (s.w ?? CARD_W)), ...layout.plots.map((p) => p.x + p.w)];
-  const y1s = [...spots.map((s) => s.y + (s.h ?? 130)), ...layout.plots.map((p) => p.y + p.h)];
+  if (!spots.length && !layout.plots.length && !layout.brainstormPills.length && !layout.artifactPills.length) return null;
+  const x0s = [
+    ...spots.map((s) => s.x),
+    ...layout.plots.map((p) => p.x),
+    ...layout.brainstormPills.map((p) => p.x),
+    ...layout.overflowPills.map((p) => p.x),
+    ...layout.artifactPills.map((p) => p.x),
+    ...layout.artifactOverflowPills.map((p) => p.x),
+  ];
+  const y0s = [
+    ...spots.map((s) => s.y),
+    ...layout.plots.map((p) => p.y),
+    ...layout.brainstormPills.map((p) => p.y),
+    ...layout.overflowPills.map((p) => p.y),
+    ...layout.artifactPills.map((p) => p.y),
+    ...layout.artifactOverflowPills.map((p) => p.y),
+  ];
+  const x1s = [
+    ...spots.map((s) => s.x + (s.w ?? CARD_W)),
+    ...layout.plots.map((p) => p.x + p.w),
+    ...layout.brainstormPills.map((p) => p.x + p.w),
+    ...layout.overflowPills.map((p) => p.x + p.w),
+    ...layout.artifactPills.map((p) => p.x + p.w),
+    ...layout.artifactOverflowPills.map((p) => p.x + p.w),
+  ];
+  const y1s = [
+    ...spots.map((s) => s.y + (s.h ?? 130)),
+    ...layout.plots.map((p) => p.y + p.h),
+    ...layout.brainstormPills.map((p) => p.y + p.h),
+    ...layout.overflowPills.map((p) => p.y + p.h),
+    ...layout.artifactPills.map((p) => p.y + p.h),
+    ...layout.artifactOverflowPills.map((p) => p.y + p.h),
+  ];
   return {
     x0: Math.min(...x0s),
     y0: Math.min(...y0s),

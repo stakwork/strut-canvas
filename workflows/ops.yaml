@@ -2,11 +2,11 @@ description: >-
   A person's act on the canvas, with no model: the Infinite Canvas app runs one per change, as the viewer.
   See the `op` step for each act.
 input:
-  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | add_dep | remove_dep | edit | remove | restore | add | add_question | add_option | choose | unchoose" }
+  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | add_dep | remove_dep | move_feature | edit | remove | restore | add | add_question | add_option | choose | unchoose | minimize | revive | set_outcome | merge_brainstorm" }
   ref_id: { type: string, required: false }
-  target: { type: string, required: false, description: "add_dep/remove_dep: the prerequisite feature's ref_id" }
+  target: { type: string, required: false, description: "add_dep/remove_dep: prerequisite feature ref_id. move_feature: destination milestone ref_id. merge_brainstorm: destination milestone ref_id or __new__. add (milestone): optional milestone ref_id to insert right after" }
   field: { type: string, required: false }
-  value: { type: string, required: false, description: "edit: the new value. set_status: planned, active, done, dropped or blocked" }
+  value: { type: string, required: false, description: "edit: the new value. set_status: planned, active, done, dropped or blocked. set_outcome: worked_well | mixed | revisit | empty. merge_brainstorm: JSON { features, optionIds }. add_question: optional anchor_hint JSON. add_option: optional makes JSON" }
   kind: { type: string, required: false, description: "add: initiative | brief | story | requirement | milestone | feature | architecture" }
   parent: { type: string, required: false, description: "add, add_option, add_question (a follow-up or sub-question): the parent card's ref_id" }
   about: { type: string, required: false, description: "add_question (a new brainstorm): the card it is about" }
@@ -43,4 +43,10 @@ steps:
       value: "{{ act.value }}"
       already: "{{ act.already }}"
       dismissed: "{{ act.dismissed }}"
+      feature_refs: "{{ act.feature_refs }}"
+      created_milestone: "{{ act.created_milestone }}"
+      outcome: "{{ act.outcome }}"
+      outcome_note: "{{ act.outcome_note }}"
+      minimized: "{{ act.minimized }}"
+      minimized_by: "{{ act.minimized_by }}"
       text: "{{ act.text }}"

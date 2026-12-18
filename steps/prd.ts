@@ -273,6 +273,7 @@ interface TreeOption {
   made_by: string | null;
   state: string | null;
   recommended: boolean;
+  minimized?: boolean;
   effects: Array<{ name: string | null; description: string | null; score: number | null; requirement: string | null }>;
 }
 /** A ref on the card, and what it is on the canvas now. */
@@ -330,7 +331,7 @@ async function buildCard(ctx: any, initRef: string): Promise<Built> {
     const all = ((tree?.nodes ?? []) as TreeOption[]).filter((n) => n.kind === "option" && n.parent === q.ref_id);
     kinds.set(q.ref_id, { kind: "root", options: all.map((o) => o.ref_id) });
     for (const o of all) kinds.set(o.ref_id, { kind: "option", question: q.ref_id, text: String(o.text ?? "").trim(), state: o.state });
-    const opts = all.filter((o) => o.state !== "rejected" && String(o.text ?? "").trim());
+    const opts = all.filter((o) => o.state !== "rejected" && !o.minimized && String(o.text ?? "").trim());
     if (!opts.length) {
       notes.push(`Left out "${clip(textOf(q), 60)}": it has no options yet.`);
       continue;

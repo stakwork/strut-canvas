@@ -12,10 +12,10 @@
 // jobs and proposals, and reading job updates/proposals for any jobs it started.
 import { Component, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Bot, ExternalLink, Info, Loader2, Square } from "lucide-react";
+import { Bot, ExternalLink, Loader2, Square } from "lucide-react";
 import { assistantJobs, filesData, isInFlight, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
-import { Markdown } from "strut/jamie/components/Markdown";
+import { CanvasMarkdown as Markdown, LinkedText } from "./CanvasRef";
 import { JobCard, useJob } from "strut/jamie/components/JobCard";
 import { ArtifactCard } from "strut/jamie/components/ArtifactCard";
 import { Deliverables } from "strut/jamie/components/Deliverables";
@@ -27,7 +27,7 @@ import { SignInCard } from "strut/jamie/components/SignInCard";
 import { ErrorCard } from "strut/jamie/components/ErrorCard";
 import { TurnAttachments } from "strut/jamie/components/Attachments";
 import { Plan } from "strut/jamie/components/Concepts";
-import { CopyButton, IconButton, Notice, Pill, errorText } from "strut/jamie/components/bits";
+import { CopyButton, Notice, Pill, errorText } from "strut/jamie/components/bits";
 import { useModelPick, useStop } from "strut/jamie/hooks";
 import { DEFAULT_EFFORT, NEW_CHAT, modelParams, pickedAgent, pickedAgentModel, sendRefusal, signInOf, silentReply, turnContext, withoutAsk, type SendRefusal } from "strut/jamie/lib/chat";
 import { carded, threadCardKey, type Shown } from "strut/jamie/lib/artifacts";
@@ -35,7 +35,25 @@ import { askMarkdown, cardTurn, jobLook, jobRunWorkflow, liveStrip, settledCheck
 import { prOf } from "strut/jamie/lib/pr";
 import { planConcepts } from "strut/jamie/lib/trace";
 import type { ArtifactRef, ProposalBrief, TurnJob } from "strut/jamie/lib/types";
-import { attachmentsFromRun, extractAsk, implementRunsOf, jobSummaryParts, mergeProposals, proposalsFromEvents, proposalsFromJobUpdates, threadCardsForRuns, turnRunsFor, type JobRunEntry } from "../lib/jamie";
+import {
+  attachmentsFromRun,
+  computeChatHeaderStatus,
+  extractAsk,
+  implementRunsOf,
+  isNearBottom,
+  jobSummaryParts,
+  mergeProposals,
+  newestSettledAt,
+  proposalsFromEvents,
+  proposalsFromJobUpdates,
+  pruneSeenThreads,
+  threadCardsForRuns,
+  turnRunsFor,
+  type ChangedThread,
+  type JobRunEntry,
+  type SeenThreadsState,
+  type ThreadStatusKind,
+} from "../lib/jamie";
 
 const say = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ASSISTANT = "orchestrator";
@@ -54,6 +72,7 @@ export interface Thread {
   turns: number;
   runIds: string[];
   running: boolean;
+  waiting?: boolean;
   source?: "canvas" | "jamie";
 }
 
@@ -86,12 +105,21 @@ function useJamie(about: string, open: boolean) {
   const host = useHost();
   const client = useStrutClient();
   const [thread, setThread] = useState<string>(newSession);
+  const [sent, setSent] = useState<Sent[]>([]);
+  const hasLocalInFlightRef = useRef(false);
+  hasLocalInFlightRef.current = sent.some((s) => !s.error);
   // The list: the turns where they live (this app's orchestrator runs, the viewer's own), grouped by session on the server.
+  // Polls in the background while the panel is open so status changes on other chats surface without opening Chats.
   const threads = useQuery({
     queryKey: ["ic", "jamie-threads"],
     enabled: open,
     queryFn: () => client.run<{ threads: Thread[]; cut: boolean }>("stadeum/canvas/threads", { hide: HIDDEN }),
-    staleTime: 30_000,
+    staleTime: 10_000,
+    refetchInterval: (q) => {
+      if (!open) return false;
+      const anyRunning = q.state.data?.threads?.some((t) => t.running) || hasLocalInFlightRef.current;
+      return anyRunning ? 8_000 : 25_000;
+    },
   });
   const current = threads.data?.threads.find((t) => t.session === thread);
   // The open conversation's turns, each read once — a settled run never changes.
@@ -103,7 +131,6 @@ function useJamie(about: string, open: boolean) {
     })),
   });
   const history = useMemo(() => reads.map((q) => q.data).filter((r): r is RunSummary => !!r), [reads.map((q) => `${q.data?.runId}:${q.data?.status}`).join(",")]);
-  const [sent, setSent] = useState<Sent[]>([]);
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const aboutRef = useRef(about);
   aboutRef.current = about;
@@ -113,11 +140,13 @@ function useJamie(about: string, open: boolean) {
   return {
     thread,
     threads: threads.data?.threads ?? [],
+    threadsLoaded: threads.isSuccess,
     threadsCut: !!threads.data?.cut,
     threadsLoading: threads.isLoading,
     threadsError: threads.error ? say(threads.error) : null,
     history,
     sent: live,
+    allSent: sent,
     refusal,
     clearRefusal: () => setRefusal(null),
     sending: live.some((s) => !s.runId && !s.error),
@@ -252,13 +281,20 @@ interface DockProps {
   onOpen: () => void;
   onClose: () => void;
   shift: number;
-  /** A turn the canvas itself sends (its right-click menu); a new `n` is a new turn. With `session`, that
-   *  conversation opens first and the turn goes there (Ask Jamie on a call's action item); with no `text`, it only opens. */
-  ask?: { text?: string; session?: string; n: number } | null;
+  /** A turn the canvas itself sends (its right-click menu or Start brainstorm); a new `n` is a new turn. With
+   *  `session`, that conversation opens first and the turn goes there; explicit `about` overrides the live canvas
+   *  context (e.g. a brand-new brainstorm before the graph refresh lands). */
+  ask?: { text?: string; session?: string; about?: string; n: number } | null;
   /** A job to show (a press on it under Working now); a new `n` is a new press. */
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
   status?: string | null;
+  /** Restored conversation session id from saved canvas view state, applied once when loaded. */
+  restoredThread?: string | null;
+  /** Notified whenever the active Jamie conversation session changes. */
+  onThreadChange?: (session: string) => void;
+  zIndex?: number;
+  onFocusOverlay?: () => void;
 }
 
 export function JamieDock(props: DockProps) {
@@ -279,16 +315,36 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status }: DockProps) {
+function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, restoredThread, onThreadChange, zIndex, onFocusOverlay }: DockProps) {
   const jamie = useJamie(about, open);
   const client = useStrutClient();
+  const appliedRestoredThreadRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!restoredThread || appliedRestoredThreadRef.current === restoredThread) return;
+    appliedRestoredThreadRef.current = restoredThread;
+    if (!ask && !focusJob && jamie.thread !== restoredThread) {
+      jamie.open(restoredThread);
+    }
+  }, [restoredThread, ask, focusJob]);
+  const onThreadChangeRef = useRef(onThreadChange);
+  onThreadChangeRef.current = onThreadChange;
+  useEffect(() => {
+    onThreadChangeRef.current?.(jamie.thread);
+  }, [jamie.thread]);
   const asked = useRef(0);
   useEffect(() => {
     if (!ask || asked.current === ask.n) return;
     asked.current = ask.n;
     if (ask.session) jamie.open(ask.session);
-    // A turn from elsewhere than the canvas (the Calls page) carries its own context, not what is picked here.
-    if (ask.text) void jamie.say(ask.text, ask.session ? { session: ask.session, about: "" } : {});
+    // Explicit `ask.about` wins (e.g. a newly created brainstorm before graph re-read finishes);
+    // a handoff from elsewhere (the Calls page: `ask.session` without `ask.about`) sends its own context alone.
+    if (ask.text) {
+      const opts: SayOpts = {};
+      if (ask.session) opts.session = ask.session;
+      if (ask.about !== undefined) opts.about = ask.about;
+      else if (ask.session) opts.about = "";
+      void jamie.say(ask.text, opts);
+    }
   }, [ask, jamie]);
   // As the Jamie app opens a job: the conversation that started it, scrolled to its card. A job no conversation
   // of this app's started (one begun elsewhere) shows as its own card at the top of the chat.
@@ -314,7 +370,7 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, sta
       gone = true;
     };
   }, [focusJob?.n]);
-  return open ? <JamiePanel jamie={jamie} focus={focus} onClose={onClose} /> : <JamieBar jamie={jamie} subject={subject} status={status ?? null} onOpen={onOpen} shift={shift} />;
+  return open ? <JamiePanel jamie={jamie} focus={focus} onClose={onClose} zIndex={zIndex} onFocusOverlay={onFocusOverlay} /> : <JamieBar jamie={jamie} subject={subject} status={status ?? null} onOpen={onOpen} shift={shift} />;
 }
 
 /** Jamie's working card, as the Jamie app draws it. */
@@ -334,7 +390,7 @@ function You({ text, details, run }: { text: string; details?: boolean; run?: Ru
     <div className="flex flex-col items-end gap-1.5">
       {text && (
         <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm" data-testid="ic-jamie-you">
-          {text}
+          <LinkedText text={text} />
         </div>
       )}
       {details && text && <CopyButton text={text} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
@@ -795,9 +851,24 @@ const when = (iso: string) => {
   return Number.isNaN(+d) ? "" : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
+const STATUS_META: Record<ThreadStatusKind, { label: string; cls: string }> = {
+  "needs-reply": { label: "Needs reply", cls: "is-reply" },
+  finished: { label: "Finished", cls: "is-done" },
+  running: { label: "Running", cls: "is-running" },
+};
+
 /** The viewer's conversations here and in Jamie, newest first: canvas chats open inline, Jamie chats open in Jamie. */
-function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string) => void }) {
-  const host = useHost();
+function Chats({
+  jamie,
+  statusBySession,
+  onPick,
+  onOpenExternal,
+}: {
+  jamie: JamieState;
+  statusBySession: ReadonlyMap<string, ThreadStatusKind>;
+  onPick: (session: string, lastAt?: string) => void;
+  onOpenExternal: (session: string, lastAt?: string) => void;
+}) {
   const [query, setQuery] = useState("");
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = useMemo(() => {
@@ -832,9 +903,10 @@ function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string)
         )}
         {filtered.map((t) => {
           const isExternal = t.source === "jamie";
+          const status = statusBySession.get(t.session);
           const onClick = () => {
-            if (isExternal) void host.openLink(`?app=strut/jamie&input=session%3D${encodeURIComponent(t.session)}`);
-            else onPick(t.session);
+            if (isExternal) onOpenExternal(t.session, t.lastAt);
+            else onPick(t.session, t.lastAt);
           };
           return (
             <button
@@ -845,13 +917,16 @@ function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string)
               onClick={onClick}
               className="block w-full border-b px-3 py-2.5 text-left transition-colors hover:bg-muted"
             >
-              <span className="line-clamp-2 block text-sm font-medium">{t.title}</span>
+              <span className="flex items-start justify-between gap-2">
+                <span className="line-clamp-2 min-w-0 flex-1 text-sm font-medium">{t.title}</span>
+                {status && <span className={`sb-chats-popover-status ${STATUS_META[status].cls}`}>{STATUS_META[status].label}</span>}
+              </span>
               <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
                 <span className="min-w-0 truncate">
                   {[
                     when(t.lastAt),
                     t.turns > 0 ? `${t.turns} ${t.turns === 1 ? "message" : "messages"}` : "",
-                    t.running ? "working" : "",
+                    t.running && !status ? "working" : "",
                     t.session === jamie.thread ? "open" : "",
                     hasBoth && !isExternal ? "Canvas" : "",
                   ]
@@ -874,9 +949,16 @@ function Chats({ jamie, onPick }: { jamie: JamieState; onPick: (session: string)
   );
 }
 
-function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus | null; onClose: () => void }) {
+const EMPTY_SEEN_STATE: SeenThreadsState = { baselineAt: "", seen: {} };
+
+function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: JamieState; focus: Focus | null; onClose: () => void; zIndex?: number; onFocusOverlay?: () => void }) {
+  const host = useHost();
   const [listing, setListing] = useState(false);
-  const [details, setDetails] = useAppState<boolean>("jamieTurnDetails", false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const closePreviewTimer = useRef<number | null>(null);
+  const [seenState, setSeenState, { loaded: seenLoaded }] = useAppState<SeenThreadsState>("jamieSeenThreads", EMPTY_SEEN_STATE);
+  const [recentlyFinished, setRecentlyFinished] = useState<Set<string>>(() => new Set());
+  const prevRunningRef = useRef<Set<string>>(new Set());
   const [effort, setEffort] = useState<string>(DEFAULT_EFFORT);
   const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -884,14 +966,175 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
   const stop = useStop();
   const { pick: remembered } = useModelPick();
   const scroller = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const focusingJobRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
   const count = jamie.history.length + jamie.sent.length;
-  const title = jamie.threads.find((t) => t.session === jamie.thread)?.title;
+  const currentThread = jamie.threads.find((t) => t.session === jamie.thread);
+  const title = currentThread?.title;
+
+  const markSeen = useMemo(
+    () => (session: string, lastAt?: string) => {
+      setRecentlyFinished((prev) => {
+        if (!prev.has(session)) return prev;
+        const next = new Set(prev);
+        next.delete(session);
+        return next;
+      });
+      const stamp = lastAt || new Date().toISOString();
+      setSeenState((prev) => {
+        const base = prev?.baselineAt || stamp;
+        const cur = prev?.seen?.[session];
+        if (cur && cur >= stamp && prev?.baselineAt) return prev;
+        return {
+          baselineAt: base,
+          seen: pruneSeenThreads({ ...(prev?.seen ?? {}), [session]: stamp }),
+        };
+      });
+    },
+    [setSeenState],
+  );
+
+  // Seed quiet baseline on first load so historical settled chats do not trigger false badges.
+  useEffect(() => {
+    if (!seenLoaded || !jamie.threadsLoaded || seenState.baselineAt) return;
+    const watermark = newestSettledAt(jamie.threads) || new Date().toISOString();
+    setSeenState((prev) => (prev?.baselineAt ? prev : { baselineAt: watermark, seen: prev?.seen ?? {} }));
+  }, [seenLoaded, jamie.threadsLoaded, seenState.baselineAt, jamie.threads, setSeenState]);
+
+  // Mark the currently open thread as seen whenever opened or updated in place.
+  useEffect(() => {
+    if (!seenLoaded || listing || !currentThread || currentThread.running || !currentThread.lastAt) return;
+    if (seenState.seen[currentThread.session] === currentThread.lastAt && !recentlyFinished.has(currentThread.session)) return;
+    markSeen(currentThread.session, currentThread.lastAt);
+  }, [seenLoaded, listing, currentThread?.session, currentThread?.lastAt, currentThread?.running, seenState.seen, recentlyFinished, markSeen]);
+
+  // Detect background chats transitioning from running -> settled so they surface as finished/needs-reply.
+  const { localRunning, localTitles } = useMemo(() => {
+    const bySession = new Map(jamie.threads.map((t) => [t.session, t]));
+    const runningSet = new Set<string>();
+    const titlesMap = new Map<string, string>();
+    for (const s of jamie.allSent) {
+      if (s.error) continue;
+      const existing = bySession.get(s.session);
+      const settledInThreads = !!existing && !existing.running && !!s.runId && existing.runIds.includes(s.runId);
+      if (!settledInThreads) {
+        runningSet.add(s.session);
+        if (!titlesMap.has(s.session)) {
+          const clean = s.prompt.replace(/\s+/g, " ").trim();
+          titlesMap.set(s.session, clean ? (clean.length > 80 ? `${clean.slice(0, 78)}…` : clean) : "Chat");
+        }
+      }
+    }
+    return { localRunning: runningSet, localTitles: titlesMap };
+  }, [jamie.allSent, jamie.threads]);
+
+  useEffect(() => {
+    const nowRunning = new Set<string>(localRunning);
+    for (const t of jamie.threads) {
+      if (t.running) nowRunning.add(t.session);
+    }
+    const newlyFinished: string[] = [];
+    for (const session of prevRunningRef.current) {
+      if (!nowRunning.has(session) && session !== jamie.thread) newlyFinished.push(session);
+    }
+    prevRunningRef.current = nowRunning;
+    if (newlyFinished.length > 0) {
+      setRecentlyFinished((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const s of newlyFinished) {
+          if (!next.has(s)) {
+            next.add(s);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [jamie.threads, localRunning, jamie.thread]);
+
+  const chatStatus = useMemo(
+    () =>
+      computeChatHeaderStatus({
+        threads: jamie.threads,
+        activeSession: jamie.thread,
+        seenState: seenState.baselineAt ? seenState : EMPTY_SEEN_STATE,
+        localRunning,
+        localTitles,
+        recentlyFinished,
+      }),
+    [jamie.threads, jamie.thread, seenState, localRunning, localTitles, recentlyFinished],
+  );
+
+  const statusBySession = useMemo(() => new Map(chatStatus.changed.map((c) => [c.session, c.status])), [chatStatus.changed]);
+  const hasChanges = chatStatus.changed.length > 0;
+
+  const cancelClosePreview = () => {
+    if (closePreviewTimer.current !== null) {
+      window.clearTimeout(closePreviewTimer.current);
+      closePreviewTimer.current = null;
+    }
+  };
+  const openPreview = () => {
+    cancelClosePreview();
+    if (!listing && hasChanges) setPreviewOpen(true);
+  };
+  const scheduleClosePreview = () => {
+    cancelClosePreview();
+    closePreviewTimer.current = window.setTimeout(() => {
+      closePreviewTimer.current = null;
+      setPreviewOpen(false);
+    }, 160);
+  };
+
+  useEffect(() => () => cancelClosePreview(), []);
+  useEffect(() => {
+    if (listing || !hasChanges) {
+      cancelClosePreview();
+      setPreviewOpen(false);
+    }
+  }, [listing, hasChanges]);
+  useEffect(() => {
+    if (!previewOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        cancelClosePreview();
+        setPreviewOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewOpen]);
+
+  const openCanvasThread = (session: string, lastAt?: string) => {
+    cancelClosePreview();
+    setPreviewOpen(false);
+    focusingJobRef.current = false;
+    pinnedToBottomRef.current = true;
+    markSeen(session, lastAt);
+    jamie.open(session);
+    setListing(false);
+  };
+  const openJamieThread = (session: string, lastAt?: string) => {
+    cancelClosePreview();
+    setPreviewOpen(false);
+    markSeen(session, lastAt);
+    void host.openLink(`?app=strut/jamie&input=session%3D${encodeURIComponent(session)}`);
+  };
+  const openChangedItem = (item: ChangedThread) => {
+    if (item.source === "jamie") openJamieThread(item.session, item.lastAt);
+    else openCanvasThread(item.session, item.lastAt);
+  };
 
   // Track live statuses of turns in this thread (for Stop button, prompt restore, and ThreadCards).
   const [liveRuns, setLiveRuns] = useState<Record<string, RunSummary>>({});
   const [jobsByTurn, setJobsByTurn] = useState<Record<string, TurnJob[]>>({});
   useEffect(() => {
     setListing(false);
+    focusingJobRef.current = false;
+    pinnedToBottomRef.current = true;
     setLiveRuns({});
     setJobsByTurn({});
     setStoppingRunId(null);
@@ -976,16 +1219,54 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
     );
   };
 
-  useEffect(() => {
+  const sentRunIds = jamie.sent.map((s) => s.runId ?? "").join(",");
+
+  // Keep the chat scrolled to the bottom on thread open, new messages, and async content hydration
+  // (replies settling, job cards/summaries/deliverables expanding), unless the user scrolled up or
+  // is jumping to a specific job card from "Working now".
+  useLayoutEffect(() => {
+    if (listing) return;
     const el = scroller.current;
-    if (el && !focus?.inThread) el.scrollTop = el.scrollHeight;
-  }, [count, jamie.sent.map((s) => s.runId ?? "").join(",")]);
+    if (el && pinnedToBottomRef.current && !focusingJobRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+  }, [jamie.thread, listing, count, sentRunIds]);
+
+  useEffect(() => {
+    if (listing) return;
+    const el = scroller.current;
+    const inner = contentRef.current;
+    if (!el || !inner) return;
+
+    const snap = () => {
+      if (pinnedToBottomRef.current && !focusingJobRef.current) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+    };
+
+    snap();
+    const raf = window.requestAnimationFrame(snap);
+    const ro = new ResizeObserver(snap);
+    ro.observe(inner);
+    ro.observe(el);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [jamie.thread, listing]);
 
   // A job opened from Working now: show the chat (not the list), and once its card is drawn, bring it into view.
   useEffect(() => {
     if (!focus) return;
     setListing(false);
-    if (!focus.inThread) return;
+    if (!focus.inThread) {
+      focusingJobRef.current = false;
+      return;
+    }
+    focusingJobRef.current = true;
+    pinnedToBottomRef.current = false;
     let tries = 0;
     const t = window.setInterval(() => {
       const card = scroller.current?.querySelector<HTMLElement>(`[data-testid="job-card"][data-job="${CSS.escape(focus.job)}"]`);
@@ -998,6 +1279,8 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
   }, [focus?.n, focus?.inThread]);
 
   const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
+    focusingJobRef.current = false;
+    pinnedToBottomRef.current = true;
     setListing(false);
     stop.reset();
     return jamie.say(text, { files, pick, ...(count === 0 ? { effort } : {}) });
@@ -1012,24 +1295,63 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
   const begun = count > 0;
 
   return (
-    <aside className="sb-jamie bg-background text-foreground" data-testid="ic-jamie">
-      <header className="sb-jamie-head">
+    <aside
+      className="sb-jamie bg-background text-foreground"
+      data-testid="ic-jamie"
+      style={zIndex !== undefined ? { zIndex } : undefined}
+      onPointerDownCapture={onFocusOverlay}
+    >
+      <header className="sb-jamie-head" data-testid="ic-jamie-head">
         <strong className="truncate" title={title ?? "Jamie"}>
           {listing ? "Conversations" : (title ?? "Jamie")}
         </strong>
-        {!listing && count > 0 && (
-          <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
-            <Info />
-          </IconButton>
-        )}
-        <button type="button" className="sb-btn" aria-pressed={listing} onClick={() => setListing((v) => !v)}>
-          Chats
-        </button>
+        <div className="sb-jamie-chats-wrap" onMouseEnter={openPreview} onMouseLeave={scheduleClosePreview}>
+          <button
+            type="button"
+            className={`sb-btn sb-jamie-chats-btn${previewOpen ? " is-hovered" : ""}`}
+            aria-pressed={listing}
+            aria-haspopup={hasChanges && !listing ? "true" : undefined}
+            aria-expanded={previewOpen ? true : undefined}
+            data-testid="ic-jamie-chats-btn"
+            onClick={() => {
+              cancelClosePreview();
+              setPreviewOpen(false);
+              setListing((v) => !v);
+            }}
+          >
+            <span>Chats</span>
+            {chatStatus.attentionCount > 0 ? (
+              <span
+                className="sb-chats-badge-count"
+                data-testid="ic-chats-badge-count"
+                aria-label={`${chatStatus.attentionCount} ${chatStatus.attentionCount === 1 ? "chat updated" : "chats updated"}`}
+              >
+                {chatStatus.attentionCount}
+              </span>
+            ) : chatStatus.runningCount > 0 ? (
+              <span
+                className="sb-chats-badge-spinner"
+                data-testid="ic-chats-badge-spinner"
+                title={`${chatStatus.runningCount} ${chatStatus.runningCount === 1 ? "chat running" : "chats running"}`}
+                aria-label={`${chatStatus.runningCount} ${chatStatus.runningCount === 1 ? "chat running" : "chats running"}`}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" stroke="#d8ceb7" strokeWidth="2" />
+                  <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="#4a4134" strokeWidth="2.1" strokeLinecap="round" />
+                </svg>
+              </span>
+            ) : null}
+          </button>
+        </div>
         <button
           type="button"
           className="sb-btn"
           disabled={!count && !listing}
           onClick={() => {
+            cancelClosePreview();
+            setPreviewOpen(false);
+            focusingJobRef.current = false;
+            pinnedToBottomRef.current = true;
             setListing(false);
             jamie.newChat();
           }}
@@ -1039,18 +1361,92 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
         <button type="button" className="sb-btn" aria-label="Close the chat" onClick={onClose}>
           ✕
         </button>
+        {previewOpen && !listing && hasChanges && (
+          <div
+            className="sb-chats-popover"
+            role="region"
+            aria-label="Chats with status changes"
+            data-testid="ic-chats-preview"
+            onMouseEnter={cancelClosePreview}
+            onMouseLeave={scheduleClosePreview}
+          >
+            <div className="sb-chats-popover-inner">
+              <div className="sb-chats-popover-head">
+                <span>Status changed</span>
+                <span>
+                  {chatStatus.changed.length} {chatStatus.changed.length === 1 ? "chat" : "chats"}
+                </span>
+              </div>
+              <div className="sb-chats-popover-list">
+                {chatStatus.changed.map((item) => {
+                  const meta = STATUS_META[item.status];
+                  return (
+                    <button
+                      key={item.session}
+                      type="button"
+                      className="sb-chats-popover-item"
+                      data-testid="ic-chats-preview-item"
+                      data-session={item.session}
+                      data-status={item.status}
+                      onClick={() => openChangedItem(item)}
+                    >
+                      <span className="sb-chats-popover-title" title={item.title}>
+                        {item.title}
+                      </span>
+                      <span className={`sb-chats-popover-status ${meta.cls}`}>{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="sb-chats-popover-foot">
+                <span>Click a chat to jump straight in</span>
+                <button
+                  type="button"
+                  className="sb-chats-popover-all"
+                  data-testid="ic-chats-preview-all"
+                  onClick={() => {
+                    cancelClosePreview();
+                    setPreviewOpen(false);
+                    setListing(true);
+                  }}
+                >
+                  All chats &rarr;
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
       <div className="sb-jamie-body">
         {listing ? (
           <Chats
             jamie={jamie}
-            onPick={(s) => {
-              jamie.open(s);
-              setListing(false);
-            }}
+            statusBySession={statusBySession}
+            onPick={openCanvasThread}
+            onOpenExternal={openJamieThread}
           />
         ) : (
-          <div ref={scroller} className="flex-1 space-y-3 overflow-y-auto p-3" data-testid="ic-jamie-thread">
+          <div
+            ref={scroller}
+            className="flex-1 overflow-y-auto p-3"
+            data-testid="ic-jamie-thread"
+            onScroll={() => {
+              const el = scroller.current;
+              if (!el) return;
+              const prevTop = lastScrollTopRef.current;
+              const curTop = el.scrollTop;
+              lastScrollTopRef.current = curTop;
+              if (isNearBottom(el)) {
+                pinnedToBottomRef.current = true;
+                focusingJobRef.current = false;
+              } else if (curTop < prevTop - 2) {
+                // Only unpin when the user actually scrolled up; async content growth below
+                // the viewport must not break auto-scroll-to-bottom.
+                pinnedToBottomRef.current = false;
+              }
+            }}
+          >
+            <div ref={contentRef} className="space-y-3">
             {focus && !focus.inThread && focus.runId && (
               <div className="space-y-1" data-testid="ic-jamie-focus">
                 <span className="sb-meta">Working now</span>
@@ -1058,7 +1454,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
                   job={focus.job}
                   runId={focus.runId}
                   {...(focus.workflow ? { workflow: focus.workflow } : {})}
-                  details={details}
+                  details={false}
                   follows
                   excludeProposals={EMPTY_IDS}
                 />
@@ -1072,7 +1468,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
                   run={r}
                   actions={{
                     newest: i === lastHistoryIdx,
-                    details,
+                    details: false,
                     stopping: stopping && r.runId === runningRunId,
                     onSecretStored,
                     onEditPrompt: runningRunId ? undefined : (prompt) => setRestore({ id: `${r.runId}:${Date.now()}`, text: prompt, force: true }),
@@ -1090,7 +1486,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
                   onSettled={jamie.settled}
                   actions={{
                     newest: i === lastSentIdx,
-                    details,
+                    details: false,
                     stopping: stopping && !!s.runId && s.runId === runningRunId,
                     onSecretStored,
                     onEditPrompt: runningRunId ? undefined : (prompt) => setRestore({ id: `${s.key}:${Date.now()}`, text: prompt, force: true }),
@@ -1102,6 +1498,7 @@ function JamiePanel({ jamie, focus, onClose }: { jamie: JamieState; focus: Focus
                 />
               ))}
             </ThreadCards.Provider>
+            </div>
           </div>
         )}
         <div className="shrink-0 space-y-1.5 border-t p-2" onKeyDown={(e) => e.stopPropagation()}>

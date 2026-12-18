@@ -47,8 +47,26 @@ export function sourceOf(p: Record<string, unknown> | undefined): Source | undef
 
 const PEOPLE = new Set(["human", "person", "user"]);
 const AGENTS: Record<string, string> = { jamie: "Jamie", model: "Jamie", agent: "Jamie", strut: "Strut" };
+const ACTOR_HASH_RE = /-[0-9a-f]{12,}$/i;
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/** Strip trailing opaque actor hash suffixes (e.g. `tomsmith-fa66b19bc00d9a6ebb8b` → `tomsmith`). */
+export function stripActorHash(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(ACTOR_HASH_RE, "").trim();
+  return stripped || trimmed;
+}
+
+/** Resolve a raw actor id or name against `people/names`, falling back to a clean hash-free label. */
+export function displayActor(raw: string | undefined, dir: Record<string, string> = {}): string | null {
+  const s = str(raw);
+  if (!s) return null;
+  const resolved = str(dir[s]);
+  if (resolved) return resolved;
+  return stripActorHash(s) || null;
+}
 
 /** A person from a stamp: nothing when it only says "a person". */
 export function parseActor(raw: unknown): { login?: string } {
@@ -77,15 +95,44 @@ function writerOf(p: Record<string, unknown> | undefined): Author {
   return { kind: "unknown" };
 }
 
-/** Names the canvas has read, by the stamp that carries them (kept for callers; stamps carry the name itself). */
-export function directoryOf(_authors: Iterable<Author>): Record<string, string> {
-  return {};
+/** Unique actor ids across authors (person logins and `asked_by` stamps), sorted and capped for `people/names`. */
+export function actorIdsOf(authors: Iterable<Author>, limit = 200): string[] {
+  const hashed: string[] = [];
+  const plain: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | undefined) => {
+    const s = str(raw);
+    if (!s || s === "You" || PEOPLE.has(s.toLowerCase()) || seen.has(s)) return;
+    seen.add(s);
+    if (ACTOR_HASH_RE.test(s)) hashed.push(s);
+    else plain.push(s);
+  };
+  for (const a of authors) {
+    if (a.kind === "person") push(a.login);
+    push(a.source?.asked);
+  }
+  hashed.sort();
+  plain.sort();
+  return [...hashed, ...plain].slice(0, Math.max(0, limit));
 }
 
-/** The name to show: a person's name, an agent's name. */
-export function authorName(a: Author, _dir: Record<string, string> = {}): string | null {
+/** Map of actor id → resolved human display name (from `useNames` / `people/names`). */
+export function directoryOf(_authors: Iterable<Author>, resolved?: Record<string, string>): Record<string, string> {
+  if (!resolved) return {};
+  const out: Record<string, string> = {};
+  for (const [actor, name] of Object.entries(resolved)) {
+    const clean = str(name);
+    if (actor && clean) out[actor] = clean;
+  }
+  return out;
+}
+
+/** The name to show: resolved display name, clean fallback without raw actor hashes, or agent name. */
+export function authorName(a: Author, dir: Record<string, string> = {}): string | null {
   if (a.kind === "agent") return a.name ?? "Jamie";
-  if (a.kind === "person") return a.login ?? "a person";
+  if (a.kind === "person") {
+    return displayActor(a.login, dir) ?? displayActor(a.name, dir) ?? "a person";
+  }
   return null;
 }
 

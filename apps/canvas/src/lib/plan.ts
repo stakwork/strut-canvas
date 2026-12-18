@@ -411,3 +411,7 @@ export function addDepRequest(fromId: string, toId: string): OpsInput {
 export function removeDepRequest(fromId: string, toId: string): OpsInput {
   return { op: "remove_dep", ref_id: fromId, target: toId };
 }
+
+export function moveFeatureRequest(featureId: string, milestoneId: string): OpsInput {
+  return { op: "move_feature", ref_id: featureId, target: milestoneId };
+}
