@@ -177,12 +177,19 @@ test("initiative right-click shows Open its map only on the home map, plus Start
   ]);
 });
 
-test("question right-click includes Open brainstorm, Add option, Work through it with Jamie, and Delete", () => {
+test("question right-click includes Open brainstorm, Add option, Work through it with Jamie, and Dismiss (and omits Open brainstorm inside brainstorm view)", () => {
   const plan = samplePlan();
   const target = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId: "q1", goalId: "i1" });
   assert.equal(target?.kind, "question");
   const spec = buildContextMenuSpec(target!, { plan, goalId: "i1" });
   assert.deepEqual(idsOf(spec), ["open-brainstorm-pill", "add-option", "work-through-jamie", "delete"]);
+  const dismissItem = spec.sections.flat().find((i) => i.id === "delete")!;
+  assert.equal(dismissItem.label, "Dismiss");
+  assert.equal(dismissItem.disabled, undefined);
+
+  const inBsSpec = buildContextMenuSpec(target!, { plan, goalId: "i1", inBrainstorm: true });
+  assert.deepEqual(idsOf(inBsSpec), ["add-option", "work-through-jamie", "delete"]);
+  assert.equal(inBsSpec.sections.flat().find((i) => i.id === "delete")?.label, "Dismiss");
 });
 
 test("pencil (proposed) cards return null from resolveContextTarget", () => {

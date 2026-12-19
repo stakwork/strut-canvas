@@ -27,6 +27,9 @@ export default defineStep({
       minimized: !!n["minimized"],
       minimized_by: n["minimized_by"] ?? null,
       minimized_at: n["minimized_at"] ?? null,
+      dismissed: !!n["dismissed"],
+      dismissed_by: n["dismissed_by"] ?? null,
+      dismissed_at: n["dismissed_at"] ?? null,
       ratings: n["ratings"] ?? null,
       effects: (n["effects"] ?? []).map((e: Record<string, unknown>) => ({ name: e["name"], description: e["description"], score: e["score"], direction: e["direction"] })),
     }));

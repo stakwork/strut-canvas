@@ -262,6 +262,18 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
     };
     walk(id);
     const asks = Object.fromEntries(Object.entries(b.asks).filter(([k]) => !gone.has(k)).map(([k, a]) => [k, { ...a, options: without(a.options, gone), subs: without(a.subs, gone) }]));
+    // Recompute topic openness in case the last open sub-decision under a topic was dismissed.
+    const openMemo = new Map<string, boolean>();
+    const openOf = (k: string, depth = 0): boolean => {
+      const a = asks[k];
+      if (!a) return false;
+      if (a.options.length || !a.subs.length || depth > 30) return a.open;
+      if (!openMemo.has(k)) openMemo.set(k, a.subs.some((s) => openOf(s, depth + 1)));
+      return openMemo.get(k)!;
+    };
+    for (const a of Object.values(asks)) {
+      if (!a.options.length && a.subs.length) a.open = openOf(a.id);
+    }
     const choices = Object.fromEntries(Object.entries(b.choices).filter(([k]) => !gone.has(k)).map(([k, c]) => [k, { ...c, asks: without(c.asks, gone) }]));
     const byCard = Object.fromEntries(Object.entries(b.byCard).map(([k, list]) => [k, without(list, gone)]));
     const producedBy = Object.fromEntries(
@@ -269,7 +281,8 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
         .map(([k, list]) => [k, without(list, gone)])
         .filter(([, list]) => list.length > 0),
     );
-    return { asks, choices, byCard, producedBy };
+    const calls = b.calls ? b.calls.filter((r) => !gone.has(r.id)) : undefined;
+    return { asks, choices, byCard, producedBy, ...(calls ? { calls } : {}) };
   }
   return null;
 }

@@ -1,0 +1,35 @@
+claim: A person can dismiss any decision in the Canvas app — open with options, decided, or via Undo restore — without losing produced features on the map
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { text: ["New initiative", "+ Milestone"], no_errors: true }
+  - tap: "+ Milestone"
+  - expect: { text: ["New milestone"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-detail-more']" }
+  - tap: "Start brainstorm"
+  - expect: { selector: ["[data-testid='ic-start-brainstorm-composer']"], text: ["Start brainstorm"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-start-brainstorm-input']", value: "Should we enable offline mode" }
+  - tap: { selector: "[data-testid='ic-start-brainstorm-submit']" }
+  - expect: { selector: ["[data-testid='ic-brainstorm-spatial']"], text: ["Should we enable offline mode?", "Dismiss"], no_errors: true }
+  - tap: { selector: "[aria-label='Close the chat']" }
+  - tap: "+ Option"
+  - fill: { selector: "[data-testid='ic-bs-inline-option-title']", value: "Cache reads locally" }
+  - fill: { selector: "[data-testid='ic-bs-inline-option-feature']", value: "Local read cache" }
+  - tap: { selector: "[data-testid='ic-bs-inline-option-save']" }
+  - expect: { text: ["Cache reads locally", "Choose", "Dismiss"], no_errors: true }
+  - tap: { selector: "[data-testid^='ic-bs-dismiss-']" }
+  - expect: { text: ["Undo"], no_text: ["Should we enable offline mode?"], no_errors: true }
+  - tap: "Undo"
+  - expect: { text: ["Should we enable offline mode"], no_errors: true }
+  - tap: { selector: "[data-testid^='ic-bs-pill-']" }
+  - expect: { selector: ["[data-testid='ic-brainstorm-spatial']"], text: ["Cache reads locally", "Choose", "Dismiss"], no_errors: true }
+  - tap: "Choose"
+  - expect: { text: ["Chosen", "Add 1 feature to M1", "Dismiss"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-bs-merge-submit']" }
+  - expect: { selector: ["[data-testid='ic-bs-on-map']"], text: ["Local read cache", "Dismiss"], no_errors: true }
+  - tap: { selector: "[data-testid^='ic-bs-dismiss-']" }
+  - expect: { text: ["Local read cache", "Undo"], no_text: ["Should we enable offline mode"], no_errors: true }

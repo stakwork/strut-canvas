@@ -6,6 +6,7 @@ export interface HeroTriadProps {
   inset: number;
   onOpenInitiative: (goalId: string) => void;
   onOpenQuestion: (questionId: string) => void;
+  onDismissQuestion?: (questionId: string) => void;
   onAskJamie: (goalId: string, prompt: string) => void;
   onCreateInitiative: () => void;
   onFocusChange?: (goalId: string | null) => void;
@@ -16,6 +17,7 @@ export function HeroTriad({
   inset,
   onOpenInitiative,
   onOpenQuestion,
+  onDismissQuestion,
   onAskJamie,
   onCreateInitiative,
   onFocusChange,
@@ -104,6 +106,17 @@ export function HeroTriad({
               >
                 {activeHero.secondaryActionLabel}
               </button>
+              {activeHero.primaryActionKind === "question" && activeHero.topOpenQuestion && onDismissQuestion && (
+                <button
+                  type="button"
+                  className="ht-btn-secondary ht-btn-dismiss"
+                  data-testid="ic-hero-dismiss-question"
+                  title="Dismiss decision — remove from the canvas (undoable)"
+                  onClick={() => onDismissQuestion(activeHero.topOpenQuestion!.id)}
+                >
+                  Dismiss
+                </button>
+              )}
             </div>
           </div>
 

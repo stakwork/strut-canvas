@@ -28,7 +28,7 @@ import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreview
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
+import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
@@ -1065,12 +1065,32 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (inBrainstorm) return;
     if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+    const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
+    if (inBrainstorm) {
+      if (!id || !b?.asks[id]) return;
+      e.preventDefault();
+      takeControl();
+      const r = e.currentTarget.getBoundingClientRect();
+      setMenu(null);
+      setComposer(null);
+      setOpenOverflow(null);
+      setCtxSub(null);
+      setCtxOptionDraft("");
+      setPicked(id);
+      const worldPt = clientToWorld(e.clientX, e.clientY) ?? { x: 0, y: 0 };
+      setCtx({
+        x: Math.max(12, Math.min(e.clientX - r.left, r.width - 272)),
+        y: Math.max(12, Math.min(e.clientY - r.top, r.height - 320)),
+        worldX: worldPt.x,
+        worldY: worldPt.y,
+        id,
+      });
+      return;
+    }
     e.preventDefault();
     takeControl();
     const r = e.currentTarget.getBoundingClientRect();
-    const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
     const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: id, goalId: goal });
     setMenu(null);
     setComposer(null);
@@ -1330,12 +1350,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setPicked(null);
     void act({ op: "remove", ref_id: c.id }, `Removing ${ROLE_WORD[c.role].toLowerCase()} "${c.title}"`);
   };
-  const deleteQuestion = (qId: string) => {
+  const dismissQuestion = async (qId: string) => {
     takeControl();
     setCtx(null);
-    setPicked(null);
-    if (activeBrainstorm === qId) setActiveBrainstorm(null);
-    void act({ op: "remove", ref_id: qId, reason: "removed from the canvas" }, "Removing the brainstorm");
+    if (picked === qId) setPicked(null);
+    if (bsAddingOptionFor === qId) setBsAddingOptionFor(null);
+    if (activeBrainstorm === qId) {
+      backToMap();
+    } else if (inBrainstorm) {
+      setBsSizes({});
+    }
+    await act(dismissQuestionRequest(qId), "Dismissing decision");
   };
 
   // Manual feature creation popover (top bar + milestone quick-add + context menu).
@@ -2524,6 +2549,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             setMenu(null);
             openBrainstorm(qid);
           }}
+          onDismissQuestion={(qid) => void dismissQuestion(qid)}
           onAskJamie={(goalId, prompt) => {
             askJamie(prompt, { about: goalId });
           }}
@@ -2578,6 +2604,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 : null;
               askJamie(turn?.prompt ?? prompt, turn ? { about: turn.about } : undefined);
             }}
+            onDismissQuestion={dismissQuestion}
             onJumpToMapCard={(cardId) => backToMap(cardId)}
             onMerged={({ label }) => {
               setBsSizes({});
@@ -3538,6 +3565,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           fromCall={<FromCall id={pickedCard.id} />}
           onAddChild={(role, parent) => void addCard(role, parent)}
           onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
+          onDismissQuestion={(qid) => void dismissQuestion(qid)}
           onDelete={deleteCard}
           stateWord={STATE_WORD}
           tab={detailsTab}
@@ -3590,6 +3618,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             why: why ?? null,
             whyLoading: whyQuery.isLoading && !why,
             jamieAvailable,
+            inBrainstorm,
           });
           const cardForAction =
             target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
@@ -3694,7 +3723,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 }
                 return;
               case "delete":
-                if (target.kind === "question") deleteQuestion(target.ask.id);
+                if (target.kind === "question") void dismissQuestion(target.ask.id);
                 else if (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative") deleteCard(target.card);
                 return;
             }

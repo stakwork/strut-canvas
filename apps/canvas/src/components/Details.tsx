@@ -585,6 +585,7 @@ export function CardDetailsPanel({
   fromCall,
   onAddChild,
   onStartBrainstorm,
+  onDismissQuestion,
   onDelete,
   stateWord,
   zIndex,
@@ -627,6 +628,7 @@ export function CardDetailsPanel({
   fromCall?: ReactNode;
   onAddChild?: (role: "group" | "work", parent: Card) => void;
   onStartBrainstorm: (card: Card) => void;
+  onDismissQuestion?: (questionId: string) => void;
   onDelete: (card: Card) => void;
   stateWord: Record<Card["state"], string>;
   zIndex?: number;
@@ -1168,11 +1170,28 @@ export function CardDetailsPanel({
                 <div className="sb-da-sec">
                   <span className="sb-meta">Brainstorms here</span>
                   {questions.map((q) => (
-                    <button key={q.id} type="button" className="bs-detail-pill-link" onClick={() => onNav(q.id)}>
-                      <i className={`sb-dot ${q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
-                      <span>{q.text}</span>
-                      <span className="bs-detail-open-hint">{q.open ? "Open ›" : "Decided ›"}</span>
-                    </button>
+                    <div key={q.id} className="bs-detail-pill-row">
+                      <button type="button" className="bs-detail-pill-link" onClick={() => onNav(q.id)}>
+                        <i className={`sb-dot ${q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                        <span>{q.text}</span>
+                        <span className="bs-detail-open-hint">{q.open ? "Open ›" : "Decided ›"}</span>
+                      </button>
+                      {onDismissQuestion && (
+                        <button
+                          type="button"
+                          className="bs-micro-btn bs-detail-dismiss"
+                          data-testid={`ic-detail-dismiss-q-${q.id}`}
+                          title="Dismiss decision"
+                          aria-label={`Dismiss decision: ${q.text}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDismissQuestion(q.id);
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}

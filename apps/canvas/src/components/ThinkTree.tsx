@@ -5,7 +5,7 @@
 // change is one `ops` run, as in the rest of the canvas.
 import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 type Sty = { n: TNode; style: CSSProperties };
-import { minimizeOptionRequest, reviveOptionRequest, type Brainstorms } from "../lib/brainstorm";
+import { dismissQuestionRequest, minimizeOptionRequest, reviveOptionRequest, type Brainstorms } from "../lib/brainstorm";
 import { displayActor } from "../lib/author";
 import { goalOf, type Plan } from "../lib/plan";
 import type { ThinkLayout, TNode } from "../lib/thinktree";
@@ -212,8 +212,8 @@ function AskNode({ n, style, b, plan, picked, expanded, act, onToggleAsk, onAsk,
               <button type="button" className="sb-btn sb-small" onClick={() => setEditing(true)}>
                 Rewrite
               </button>
-              <button type="button" className="sb-btn sb-small" onClick={() => void act({ op: "remove", ref_id: q.id, reason: "removed from the canvas" }, "Removing the brainstorm")}>
-                Remove
+              <button type="button" className="sb-btn sb-small bs-dismiss-btn" onClick={() => void act(dismissQuestionRequest(q.id), "Dismissing decision")}>
+                Dismiss
               </button>
             </span>
           )}

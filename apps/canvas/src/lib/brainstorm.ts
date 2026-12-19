@@ -530,6 +530,11 @@ export function reviveOptionRequest(optionId: string): OpsInput {
   return { op: "revive", ref_id: optionId };
 }
 
+/** Build `ops` input to dismiss a decision (soft-deletes the question and its subtree; undoable via restore). */
+export function dismissQuestionRequest(questionId: string): OpsInput {
+  return { op: "remove", ref_id: questionId, reason: "dismissed from the canvas" };
+}
+
 /** Build `ops` input to persist an Outcome review (verdict and/or note) on a root Question. */
 export function setOutcomeRequest(
   questionId: string,

@@ -122,6 +122,9 @@ async function editQuestionExt(ctx: any, ref: string, nodeData: Record<string, u
           outcome_at: "?string",
           outcome_by: "?string",
           anchor_hint: "?string",
+          dismissed: "?boolean",
+          dismissed_by: "?string",
+          dismissed_at: "?string",
         },
       },
       WHO,
@@ -237,11 +240,11 @@ export default defineStep({
     "edit { ref_id, field, value } | remove { ref_id, reason? } (the card and everything under it, kept so " +
     "it can be restored; refused once work has started on it) | restore { ref_id } | add { kind, parent?, text } (kind initiative, " +
     "brief, story, requirement, milestone, feature or architecture) | add_question { parent? | about, text, value? } | add_option { parent, text, value? } | " +
-    "choose { ref_id, reason? } | unchoose { ref_id, reason? } | minimize { ref_id } | revive { ref_id } | set_outcome { ref_id, value?, text? } | " +
+    "choose { ref_id, reason? } | unchoose { ref_id, reason? } | minimize { ref_id } | revive { ref_id } | dismiss { ref_id } | undismiss { ref_id } | set_outcome { ref_id, value?, text? } | " +
     "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "set_outcome", "merge_brainstorm"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -504,6 +507,37 @@ export default defineStep({
           node_type: OPTION,
           minimized: false,
           text: `Revived "${label(n.properties)}".`,
+        };
+      }
+      case "dismiss": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== QUESTION) throw new Error(`${WHO}: dismiss is for a Question, not a ${n.node_type}`);
+        const who = by ?? "person";
+        await editQuestionExt(ctx, ref, { dismissed: true, dismissed_by: who, dismissed_at: new Date().toISOString() }, []);
+        return {
+          op: "dismiss",
+          ref_id: ref,
+          node_type: QUESTION,
+          dismissed: true,
+          dismissed_by: who,
+          text: `Dismissed "${label(n.properties)}".`,
+        };
+      }
+      case "undismiss": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== QUESTION) throw new Error(`${WHO}: undismiss is for a Question, not a ${n.node_type}`);
+        const toDel = presentKeys(n.properties, ["dismissed_by", "dismissed_at"]);
+        if (isTrue(n.properties["dismissed"]) || toDel.length) {
+          await editQuestionExt(ctx, ref, { dismissed: false }, toDel);
+        }
+        return {
+          op: "undismiss",
+          ref_id: ref,
+          node_type: QUESTION,
+          dismissed: false,
+          text: `Restored "${label(n.properties)}".`,
         };
       }
       case "remove": {

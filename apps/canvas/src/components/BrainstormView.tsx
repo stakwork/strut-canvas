@@ -52,6 +52,7 @@ interface Props {
   onAddedOption: (parentAskId: string, newId: string, text: string, makes: string[]) => void;
   onAddedFollow: (parentOptionId: string, newId: string, text: string) => void;
   onAskJamie: (nodeId: string, prompt: string) => void;
+  onDismissQuestion: (questionId: string) => Promise<void> | void;
   onJumpToMapCard: (cardId?: string) => void;
   onMerged: (info: { milestoneId: string; featureIds: string[]; label: string }) => void;
   onSizes: (sizes: Record<string, number>) => void;
@@ -104,15 +105,26 @@ export function BrainstormView(p: Props) {
   );
 }
 
-function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, onAskJamie }: Props & { node: SpatialNode; style: CSSProperties }) {
+function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, onAskJamie, onDismissQuestion }: Props & { node: SpatialNode; style: CSSProperties }) {
   const q = b.asks[node.id];
   if (!q) return null;
   const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const chosen = q.options.map((oid) => b.choices[oid]).find((c) => c?.state === "chosen");
   const isDecided = !q.open && (!!chosen || node.isTopic);
   const metaText = node.isTopic
     ? `Topic · ${q.subs.length} decision${q.subs.length === 1 ? "" : "s"}`
     : `Decision ${node.stepNum ?? 1} · ${isDecided ? "Decided" : "Open"}`;
+
+  const handleDismiss = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onDismissQuestion(q.id);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div
@@ -221,6 +233,19 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
               Ask Jamie
             </button>
           )}
+          <button
+            type="button"
+            className="sb-btn sb-small bs-dismiss-btn"
+            data-testid={`ic-bs-dismiss-${q.id}`}
+            title="Dismiss decision — remove from the canvas (undoable)"
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleDismiss();
+            }}
+          >
+            Dismiss
+          </button>
         </span>
       </div>
     </div>

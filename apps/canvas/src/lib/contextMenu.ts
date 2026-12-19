@@ -196,6 +196,7 @@ export function buildContextMenuSpec(
     why?: Why | null;
     whyLoading?: boolean;
     jamieAvailable?: boolean;
+    inBrainstorm?: boolean;
   },
 ): ContextMenuSpec {
   const { plan, goalId } = opts;
@@ -289,11 +290,11 @@ export function buildContextMenuSpec(
         otherMilestones: [],
         sections: [
           [
-            { id: "open-brainstorm-pill", label: "Open brainstorm", highlight: true },
+            ...(!opts.inBrainstorm ? [{ id: "open-brainstorm-pill" as const, label: "Open brainstorm", highlight: true }] : []),
             { id: "add-option", label: "Add option", submenu: "add-option" },
             jamieBrainstormItem("work-through-jamie", "Work through it with Jamie"),
           ],
-          [{ id: "delete", label: "Delete", danger: true }],
+          [{ id: "delete", label: "Dismiss", danger: true }],
         ],
       };
 

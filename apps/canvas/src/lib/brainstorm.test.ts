@@ -115,6 +115,7 @@ import {
   brainstormStartJamieTurn,
   brainstormSummary,
   detectCompletedBrainstorms,
+  dismissQuestionRequest,
   mergeBrainstormRequest,
   outcomeLabel,
   rootOfAsk,
@@ -463,5 +464,77 @@ test("minimized options parse graph fields, sort below active options, and build
   const sp = brainstormSpatialLayout(p, bs, "q1", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
   assert.ok(sp.nodes["o2"]!.y < sp.nodes["o1"]!.y, "active options sit above minimized options");
   assert.ok(sp.nodes["o1"]!.h < sp.nodes["o2"]!.h, "minimized options estimate compactly");
+});
+
+test("dismissQuestionRequest builds a remove op and patchBrainstorms cleanly dismisses open, decided, call-sourced, and sub-decisions", () => {
+  assert.deepEqual(dismissQuestionRequest("q1"), {
+    op: "remove",
+    ref_id: "q1",
+    reason: "dismissed from the canvas",
+  });
+
+  const p = buildPlan(
+    {
+      goal: [node("g", { name: "Platform", status: "active" })],
+      group: [node("m1", { name: "M1", status: "active", sequence: 1 })],
+      work: [node("f1", { name: "Feature 1", status: "active", sequence: 1 })],
+    },
+    [
+      { source: "g", target: "m1", edge_type: "HAS_MILESTONE" },
+      { source: "m1", target: "f1", edge_type: "HAS_FEATURE" },
+    ],
+  );
+  const bs = buildBrainstorms(
+    [
+      node("q-call", { text: "How should context be scoped?", state: "open", call_job: "call-1", call_lines: "[1,2]", source: "call" }),
+      node("q-decided", { text: "Which auth method?", state: "decided", outcome: "worked_well" }),
+      node("t-root", { text: "Rollout topic", state: "open" }),
+      node("t-open", { text: "Open sub-decision", state: "open" }),
+      node("t-done", { text: "Decided sub-decision", state: "decided" }),
+    ],
+    [
+      node("o-call-1", { text: "Extra-high effort", state: "open" }),
+      node("o-dec-1", { text: "Passkeys", state: "chosen" }),
+      node("o-top-1", { text: "Canary", state: "open" }),
+      node("o-top-2", { text: "Blue/green", state: "chosen" }),
+    ],
+    [
+      { source: "q-call", target: "g", edge_type: "ABOUT" },
+      { source: "q-call", target: "o-call-1", edge_type: "PARENT_OF" },
+      { source: "q-decided", target: "g", edge_type: "ABOUT" },
+      { source: "q-decided", target: "o-dec-1", edge_type: "PARENT_OF" },
+      { source: "q-decided", target: "f1", edge_type: "PRODUCED" },
+      { source: "t-root", target: "g", edge_type: "ABOUT" },
+      { source: "t-root", target: "t-open", edge_type: "PARENT_OF" },
+      { source: "t-root", target: "t-done", edge_type: "PARENT_OF" },
+      { source: "t-open", target: "o-top-1", edge_type: "PARENT_OF" },
+      { source: "t-done", target: "o-top-2", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  bs.calls = [
+    { id: "q-call", kind: "question", job: "call-1", lines: [1, 2], title: "How should context be scoped?" },
+    { id: "q-decided", kind: "question", job: "call-1", lines: [5], title: "Which auth method?" },
+  ];
+
+  // Dismissing an open call-sourced decision removes it, its options, and its call citation while keeping other decisions intact.
+  const afterCall = patchBrainstorms(bs, dismissQuestionRequest("q-call"))!;
+  assert.equal(afterCall.asks["q-call"], undefined);
+  assert.equal(afterCall.choices["o-call-1"], undefined);
+  assert.ok(!afterCall.byCard["g"]!.includes("q-call"));
+  assert.deepEqual(afterCall.calls?.map((c) => c.id), ["q-decided"]);
+
+  // Dismissing a decided decision with produced lineage removes it from asks, byCard, and producedBy.
+  const afterDecided = patchBrainstorms(afterCall, dismissQuestionRequest("q-decided"))!;
+  assert.equal(afterDecided.asks["q-decided"], undefined);
+  assert.equal(afterDecided.choices["o-dec-1"], undefined);
+  assert.equal(afterDecided.producedBy["f1"], undefined);
+
+  // Dismissing the only open sub-decision under a topic flips the topic from open -> decided.
+  assert.equal(afterDecided.asks["t-root"]!.open, true);
+  const afterSub = patchBrainstorms(afterDecided, dismissQuestionRequest("t-open"))!;
+  assert.equal(afterSub.asks["t-open"], undefined);
+  assert.deepEqual(afterSub.asks["t-root"]!.subs, ["t-done"]);
+  assert.equal(afterSub.asks["t-root"]!.open, false);
 });
 

@@ -50,6 +50,9 @@ export interface TreeNode {
   minimized: boolean;
   minimized_by: string | null;
   minimized_at: number | null;
+  dismissed: boolean;
+  dismissed_by: string | null;
+  dismissed_at: string | null;
   makes: string[];
   ratings: { fast: number | null; good: number | null; cheap: number | null } | null;
   job: string | null;
@@ -244,6 +247,9 @@ export default defineStep({
         minimized: !isQ && (p["minimized"] === true || p["minimized"] === "true"),
         minimized_by: !isQ && (p["minimized"] === true || p["minimized"] === "true") ? ((p["minimized_by"] as string) ?? null) : null,
         minimized_at: !isQ && (p["minimized"] === true || p["minimized"] === "true") ? num(p["minimized_at"]) : null,
+        dismissed: isQ && (p["dismissed"] === true || p["dismissed"] === "true"),
+        dismissed_by: isQ && (p["dismissed"] === true || p["dismissed"] === "true") ? ((p["dismissed_by"] as string) ?? null) : null,
+        dismissed_at: isQ && (p["dismissed"] === true || p["dismissed"] === "true") ? ((p["dismissed_at"] as string) ?? null) : null,
         makes: isQ ? [] : makesOf(p["makes"]),
         ratings: isQ || (fast === null && good === null && cheap === null) ? null : { fast, good, cheap },
         job: (p["job"] as string) ?? null,
@@ -293,6 +299,7 @@ export default defineStep({
     let next_open: { ref_id: string; label: string; text: string | null } | null = null;
     const findOpen = (n: TreeNode) => {
       if (next_open) return;
+      if (n.kind === "question" && n.dismissed) return;
       if (n.kind === "question" && n.state !== "decided") {
         const list = kids.get(n.ref_id) ?? [];
         const opts = list.filter((k) => k.kind === "option");
@@ -313,7 +320,9 @@ export default defineStep({
       ordered.push(n);
       const minWho = n.minimized_by ? n.minimized_by.replace(/-[0-9a-f]{12,}$/i, "") : "person";
       const minTag = n.minimized ? `, minimized by ${minWho} — de-prioritized out of active consideration` : "";
-      const tag = `[${n.made_by}, ${n.state}${n.speaker ? `, ${n.speaker}` : ""}${n.recommended ? ", recommended" : ""}${minTag}]`;
+      const disWho = n.dismissed_by ? n.dismissed_by.replace(/-[0-9a-f]{12,}$/i, "") : "person";
+      const disTag = n.dismissed ? `, dismissed by ${disWho}` : "";
+      const tag = `[${n.made_by}, ${n.state}${n.speaker ? `, ${n.speaker}` : ""}${n.recommended ? ", recommended" : ""}${minTag}${disTag}]`;
       const q = n.quote ? ` — "${n.quote}"` : "";
       const chose = n.state_quote ? ` (chosen by ${n.state_speaker ?? "?"}: "${n.state_quote}")` : "";
       const crit = n.kind === "question" && (n.criteria || n.reversibility) ? ` {criteria: ${n.criteria ?? "-"}; ${n.reversibility ?? "-"}}` : "";
