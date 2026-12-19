@@ -41,6 +41,8 @@ import { StartBrainstormComposer } from "./components/StartBrainstormComposer";
 import { BrainstormDonePopup, type BrainstormDoneNotice } from "./components/BrainstormDonePopup";
 import { asksAbove, brainstormSpatialLayout } from "./lib/thinktree";
 import { Palette } from "./components/Palette";
+import { HeroTriad } from "./components/HeroTriad";
+import { topPriorityGoals } from "./lib/priority";
 import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
 import { shouldFollow, shownAs, whyPlace } from "./lib/follow";
@@ -707,6 +709,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     return out;
   }, [work, b, live]);
 
+  const [heroFocusId, setHeroFocusId] = useState<string | null>(null);
+  const topThree = useMemo(
+    () => (plan ? topPriorityGoals(plan, b, new Set(working.keys()), why, 3) : []),
+    [plan, b, working, why],
+  );
+
   const desk = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const topbarRef = useRef<HTMLDivElement>(null);
@@ -992,7 +1000,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
       e.preventDefault();
       takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
@@ -1004,7 +1012,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Double-clicking bare canvas background refits the current view cleanly.
   const onDeskDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ic-palette")) return;
+    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ic-palette, .ht-stage")) return;
     takeControl();
     fit(true);
   };
@@ -1012,7 +1020,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
     const d = e.currentTarget;
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
@@ -1058,7 +1066,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
     if (inBrainstorm) return;
-    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop")) return;
+    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
     e.preventDefault();
     takeControl();
     const r = e.currentTarget.getBoundingClientRect();
@@ -2170,6 +2178,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
       recentInitiatives: recentGoals,
+      heroTriad: !goal && plan ? { heroId: heroFocusId ?? topThree[0]?.id ?? null, ids: topThree.map((t) => t.id) } : null,
       overlays: { order: overlayOrder, menuZ: zOf("menu"), jamieZ: zOf("jamie") },
       viewState: {
         restored: restoredViewRef.current,
@@ -2488,7 +2497,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   return (
     <CanvasRefsContext.Provider value={canvasRefsApi}>
     <div
-      className={`sb${present ? " sb-present" : ""}`}
+      className={`sb${present ? " sb-present" : ""}${!goal && plan ? " sb-home" : ""}`}
       ref={desk}
       onPointerDown={onDown}
       onDoubleClick={onDeskDoubleClick}
@@ -2501,6 +2510,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       }}
     >
       {present && chat && <div className="sb-present-line" style={{ left: `calc(50% + ${inset / 2}px)` }}>{presenter.line ?? "Taking notes"}</div>}
+      {!goal && plan ? (
+        <HeroTriad
+          items={topThree}
+          inset={inset}
+          onOpenInitiative={(id) => {
+            takeControl();
+            setMenu(null);
+            open(id);
+          }}
+          onOpenQuestion={(qid) => {
+            takeControl();
+            setMenu(null);
+            openBrainstorm(qid);
+          }}
+          onAskJamie={(goalId, prompt) => {
+            askJamie(prompt, { about: goalId });
+          }}
+          onCreateInitiative={() => void addCard("goal")}
+          onFocusChange={setHeroFocusId}
+        />
+      ) : (
       <div className={`sb-world${dimmed ? " sb-trace" : ""}${bsFilterActive ? " sb-bs-filter" : ""}`} ref={world} onTransitionEnd={drawThreads}>
         {inBrainstorm && spatial && plan && b && goal ? (
           <BrainstormView
@@ -2700,21 +2730,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   );
                 })}
               </svg>
-            )}
-            {!goal && (
-              <>
-                <div className="sb-centre">
-                  Initiatives
-                  <small>{everything || shown.length === all.length ? `${all.length} in all` : `${shown.length} most recent of ${all.length}`}</small>
-                </div>
-                {all.length > opening.length && (
-                  <div className="sb-more-row">
-                    <button type="button" className="sb-btn sb-more" onClick={() => (takeControl(), setEverything((v) => !v))}>
-                      {everything ? "Collapse" : `Show all ${all.length}`}
-                    </button>
-                  </div>
-                )}
-              </>
             )}
             {Object.entries(layout.spots).map(([id, s]) => {
               const on = (picked === id ? " sb-on" : "") + (presenter.fresh.has(id) ? " sb-fresh" : "");
@@ -3188,6 +3203,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           </>
         )}
       </div>
+      )}
 
       <div
         ref={topbarRef}
@@ -3239,11 +3255,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 <button type="button" className="sb-btn" aria-haspopup="true" aria-expanded={menu === "needs"} onClick={() => setMenu((m) => (m === "needs" ? null : "needs"))}>
                   Needs you{needs > 0 && <b className="sb-count">{needs}</b>}
                 </button>
-                {openTotal > 0 && (
-                  <button type="button" className="sb-btn" title="Go to the next open brainstorm" onClick={goNext}>
-                    Next ›
-                  </button>
-                )}
               </>
             )}
             {(live.length > 0 || working.size > 0) && (
@@ -3252,9 +3263,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 Working now · {Math.max(live.length, working.size)}
               </button>
             )}
-            <button type="button" className="sb-btn sb-quietbtn" title="Find a card (⌘K)" onClick={() => (takeControl(), setPalette(true))}>
-              Find ⌘K
-            </button>
             {plan && !goal && (
               <>
                 <i className="sb-sep" />
