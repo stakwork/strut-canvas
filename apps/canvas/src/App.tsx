@@ -28,7 +28,7 @@ import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreview
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
+import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
@@ -553,6 +553,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     () => [
       ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
       ...Object.values(b?.asks ?? {}).map((a) => a.author),
+      ...Object.values(b?.asks ?? {}).flatMap((a) => (a.dismissedBy ? [{ kind: "person" as const, login: a.dismissedBy }] : [])),
       ...Object.values(b?.choices ?? {}).map((o) => o.author),
       ...Object.values(b?.choices ?? {}).flatMap((o) => (o.minimizedBy ? [{ kind: "person" as const, login: o.minimizedBy }] : [])),
       ...Object.values(why?.stories ?? {}).map((s) => s.author),
@@ -1230,6 +1231,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         outcomeAt: null,
         anchorHint,
         produced: [],
+        dismissed: false,
+        dismissedBy: null,
+        dismissedAt: null,
       };
       return {
         ...old,
@@ -1332,6 +1336,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             outcomeAt: null,
             anchorHint: null,
             produced: [],
+            dismissed: false,
+            dismissedBy: null,
+            dismissedAt: null,
           },
         },
       };
@@ -1353,14 +1360,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const dismissQuestion = async (qId: string) => {
     takeControl();
     setCtx(null);
-    if (picked === qId) setPicked(null);
     if (bsAddingOptionFor === qId) setBsAddingOptionFor(null);
-    if (activeBrainstorm === qId) {
-      backToMap();
-    } else if (inBrainstorm) {
-      setBsSizes({});
-    }
+    if (inBrainstorm) setBsSizes({});
     await act(dismissQuestionRequest(qId), "Dismissing decision");
+  };
+  const undismissQuestion = async (qId: string) => {
+    takeControl();
+    setCtx(null);
+    if (inBrainstorm) setBsSizes({});
+    await act(undismissQuestionRequest(qId), "Restoring decision");
   };
 
   // Manual feature creation popover (top bar + milestone quick-add + context menu).
@@ -2384,13 +2392,19 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }
   if (hasBsStatus) {
     rightItems.push(
-      <span key="bs-status" className={`bs-status-pill${spatial!.trace.openCount > 0 ? " is-open" : " is-done"}`} data-testid="ic-bs-status-pill">
-        <i className={`sb-dot ${spatial!.trace.openCount > 0 ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
-        {spatial!.trace.openCount > 0
-          ? `${spatial!.trace.openCount} open decision${spatial!.trace.openCount === 1 ? "" : "s"}`
-          : spatial!.trace.producedCards.length > 0
-            ? `Decided · ${spatial!.trace.producedCards.length} on map`
-            : "Decided"}
+      <span
+        key="bs-status"
+        className={`bs-status-pill${spatial!.trace.dismissed ? " is-dismissed" : spatial!.trace.openCount > 0 ? " is-open" : " is-done"}`}
+        data-testid="ic-bs-status-pill"
+      >
+        <i className={`sb-dot ${spatial!.trace.dismissed ? "sb-s-idle" : spatial!.trace.openCount > 0 ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+        {spatial!.trace.dismissed
+          ? "Dismissed"
+          : spatial!.trace.openCount > 0
+            ? `${spatial!.trace.openCount} open decision${spatial!.trace.openCount === 1 ? "" : "s"}`
+            : spatial!.trace.producedCards.length > 0
+              ? `Decided · ${spatial!.trace.producedCards.length} on map`
+              : "Decided"}
       </span>,
     );
   } else {
@@ -2605,6 +2619,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               askJamie(turn?.prompt ?? prompt, turn ? { about: turn.about } : undefined);
             }}
             onDismissQuestion={dismissQuestion}
+            onUndismissQuestion={undismissQuestion}
             onJumpToMapCard={(cardId) => backToMap(cardId)}
             onMerged={({ label }) => {
               setBsSizes({});
@@ -2979,7 +2994,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               }
               const draft = c.role === "goal" && c.state === "idle" ? " sb-draft" : "";
               const faded = layout.faded.includes(id) ? " sb-faded" : "";
-              const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => b!.asks[q]!.open).length;
+              const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => brainstormSummary(b!, q).open).length;
               const cardBtn = (
                 <button
                   key={c.role === "group" && goal && !c.pencil ? undefined : id}
@@ -3052,6 +3067,49 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               if (!ask) return null;
               const sum = brainstormSummary(b, pill.id);
               const isLit = bsFilterActive || hoveredBsIds.has(pill.id);
+              if (sum.dismissed) {
+                return (
+                  <div
+                    key={`bs-pill-${pill.id}`}
+                    data-id={pill.id}
+                    data-dismissed="true"
+                    data-testid={`ic-bs-pill-${pill.id}`}
+                    className={`bs-pill bs-pill-dismissed${isLit ? " bs-pill-lit" : ""}`}
+                    style={{ left: pill.x, top: pill.y, width: pill.w, height: pill.h }}
+                    onMouseEnter={() => setHoveredBs(pill.id)}
+                    onMouseLeave={() => setHoveredBs((cur) => (cur === pill.id ? null : cur))}
+                  >
+                    <button
+                      type="button"
+                      className="bs-pill-main"
+                      title={`${ask.text} (dismissed) — click to inspect`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        takeControl();
+                        openBrainstorm(pill.id);
+                      }}
+                    >
+                      <span className="bs-pill-icon bs-pill-icon-dismissed" aria-hidden="true">−</span>
+                      <span className="bs-pill-body">
+                        <span className={`bs-pill-title${ask.hand ? " ic-hand" : ""}`}>{shortQuestionTitle(ask.text, 26)}</span>
+                        <span className="bs-pill-meta">Dismissed</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-btn sb-small bs-pill-undo"
+                      data-testid={`ic-bs-pill-undo-${pill.id}`}
+                      title="Undo dismiss — restore decision to its previous state"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void undismissQuestion(pill.id);
+                      }}
+                    >
+                      Undo
+                    </button>
+                  </div>
+                );
+              }
               const metaParts: string[] = [];
               if (sum.open) {
                 metaParts.push("Open");
@@ -3134,15 +3192,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                             key={qid}
                             type="button"
                             role="menuitem"
-                            className="bs-overflow-item"
+                            className={`bs-overflow-item${sum.dismissed ? " is-dismissed" : ""}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               setOpenOverflow(null);
                               openBrainstorm(qid);
                             }}
                           >
-                            <i className={`sb-dot ${sum.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
-                            <span>{ask.text}</span>
+                            <i className={`sb-dot ${sum.dismissed ? "sb-s-idle" : sum.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                            <span>{sum.dismissed ? `${ask.text} (dismissed)` : ask.text}</span>
                           </button>
                         );
                       })}
@@ -3537,14 +3595,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           architecture={why?.architecture[pickedCard.id]}
           questions={
             b && (b.byCard[pickedCard.id]?.length ?? 0) > 0
-              ? b.byCard[pickedCard.id]!.map((q) => ({ id: q, text: b.asks[q]!.text, open: brainstormSummary(b, q).open }))
+              ? b.byCard[pickedCard.id]!.map((q) => {
+                  const sum = brainstormSummary(b, q);
+                  return { id: q, text: b.asks[q]!.text, open: sum.open, dismissed: sum.dismissed };
+                })
               : undefined
           }
           producedByBrainstorms={
             b && (b.producedBy?.[pickedCard.id]?.length ?? 0) > 0
               ? b.producedBy[pickedCard.id]!
                   .filter((q) => !!b.asks[q])
-                  .map((q) => ({ id: q, text: b.asks[q]!.text, open: brainstormSummary(b, q).open }))
+                  .map((q) => {
+                    const sum = brainstormSummary(b, q);
+                    return { id: q, text: b.asks[q]!.text, open: sum.open, dismissed: sum.dismissed };
+                  })
               : undefined
           }
           workingJob={working.get(pickedCard.id) ?? null}
@@ -3566,6 +3630,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onAddChild={(role, parent) => void addCard(role, parent)}
           onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
           onDismissQuestion={(qid) => void dismissQuestion(qid)}
+          onUndismissQuestion={(qid) => void undismissQuestion(qid)}
           onDelete={deleteCard}
           stateWord={STATE_WORD}
           tab={detailsTab}
@@ -3721,6 +3786,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   setPicked(target.ask.id);
                   askJamie("Help me decide this question: lay out the options and what each leads to.");
                 }
+                return;
+              case "undismiss":
+                if (target.kind === "question") void undismissQuestion(target.ask.id);
                 return;
               case "delete":
                 if (target.kind === "question") void dismissQuestion(target.ask.id);

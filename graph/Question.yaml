@@ -32,6 +32,9 @@ attributes:
   outcome: ?string
   outcome_by: ?string
   anchor_hint: ?string
+  dismissed_at: ?string
+  dismissed: ?boolean
+  dismissed_by: ?string
 key_spec: ref_id
 index: [text, quote]
 title_key: text

@@ -73,6 +73,12 @@ export interface Ask {
   anchorHint: AnchorHint | null;
   /** Live Feature / Milestone ref_ids produced by this question (or any descendant under it). */
   produced: string[];
+  /** Dismissed (minimized and greyed out on the canvas without deleting; restorable via Undo). */
+  dismissed: boolean;
+  /** Actor id of who dismissed this decision, when dismissed. */
+  dismissedBy: string | null;
+  /** ISO timestamp when this decision was dismissed, when dismissed. */
+  dismissedAt: string | null;
 }
 
 export interface Effect {
@@ -215,6 +221,9 @@ export function buildBrainstorms(
   for (const n of questions) {
     const p = n.properties ?? {};
     if (!isLive(p) || asks[n.ref_id]) continue;
+    const isDismissed = p["dismissed"] === true || p["dismissed"] === "true";
+    const disByRaw = typeof p["dismissed_by"] === "string" ? p["dismissed_by"].trim() : "";
+    const disAtRaw = typeof p["dismissed_at"] === "string" ? p["dismissed_at"].trim() : "";
     asks[n.ref_id] = {
       id: n.ref_id,
       text: textOf(n),
@@ -235,6 +244,9 @@ export function buildBrainstorms(
       outcomeAt: typeof p["outcome_at"] === "string" && p["outcome_at"] ? p["outcome_at"] : null,
       anchorHint: parseAnchorHint(p["anchor_hint"]),
       produced: [],
+      dismissed: isDismissed,
+      dismissedBy: isDismissed && disByRaw ? disByRaw : null,
+      dismissedAt: isDismissed && disAtRaw ? disAtRaw : null,
     };
     order.set(n.ref_id, stampOf(n));
   }
@@ -363,6 +375,7 @@ export function buildBrainstorms(
   const openMemo = new Map<string, boolean>();
   const openOf = (id: string, depth = 0): boolean => {
     const q = asks[id]!;
+    if (q.dismissed) return false;
     if (q.options.length || !q.subs.length || depth > 30) return q.open;
     if (!openMemo.has(id)) openMemo.set(id, q.subs.some((k) => openOf(k, depth + 1)));
     return openMemo.get(id)!;
@@ -376,7 +389,11 @@ export function buildBrainstorms(
 
   const byCard: Record<string, string[]> = {};
   for (const q of Object.values(asks)) if (q.root && q.about) (byCard[q.about] ??= []).push(q.id);
-  const ord = (a: string, b: string) => Number(asks[b]!.open) - Number(asks[a]!.open) || asks[b]!.at - asks[a]!.at || asks[a]!.text.localeCompare(asks[b]!.text);
+  const ord = (a: string, b: string) =>
+    Number(asks[a]!.dismissed) - Number(asks[b]!.dismissed) ||
+    Number(asks[b]!.open) - Number(asks[a]!.open) ||
+    asks[b]!.at - asks[a]!.at ||
+    asks[a]!.text.localeCompare(asks[b]!.text);
   for (const id of Object.keys(byCard)) byCard[id]!.sort(ord);
   return { asks, choices, byCard, producedBy };
 }
@@ -402,13 +419,24 @@ export function rootOfAsk(b: Brainstorms, id: string): string {
   return lastAsk || id;
 }
 
-/** Count open and total decisions along the active path of a root brainstorm (including chosen follow-ups and sub-questions). */
+/** Count open and total decisions along the active path of a root brainstorm (including chosen follow-ups and sub-questions; dismissed decisions are excluded from open counts). */
 export function brainstormSummary(
   b: Brainstorms,
   rootId: string,
-): { open: boolean; openDecisions: number; totalDecisions: number; optionCount: number; producedCount: number; outcome: OutcomeVerdict | null } {
+): { open: boolean; dismissed: boolean; openDecisions: number; totalDecisions: number; optionCount: number; producedCount: number; outcome: OutcomeVerdict | null } {
   const root = b.asks[rootId];
-  if (!root) return { open: false, openDecisions: 0, totalDecisions: 0, optionCount: 0, producedCount: 0, outcome: null };
+  if (!root) return { open: false, dismissed: false, openDecisions: 0, totalDecisions: 0, optionCount: 0, producedCount: 0, outcome: null };
+  if (root.dismissed) {
+    return {
+      open: false,
+      dismissed: true,
+      openDecisions: 0,
+      totalDecisions: 0,
+      optionCount: root.options.length,
+      producedCount: root.produced.length,
+      outcome: root.outcome,
+    };
+  }
   let openDecisions = 0;
   let totalDecisions = 0;
   let optionCount = 0;
@@ -417,7 +445,7 @@ export function brainstormSummary(
     if (seen.has(qId)) return;
     seen.add(qId);
     const q = b.asks[qId];
-    if (!q) return;
+    if (!q || q.dismissed) return;
     const isTopic = q.options.length === 0 && q.subs.length > 0;
     if (!isTopic) {
       totalDecisions++;
@@ -434,6 +462,7 @@ export function brainstormSummary(
   walk(rootId);
   return {
     open: openDecisions > 0,
+    dismissed: false,
     openDecisions,
     totalDecisions,
     optionCount,
@@ -461,12 +490,13 @@ export function shortQuestionTitle(text: string, max = 44): string {
   return `${(sp > max * 0.55 ? cut.slice(0, sp) : cut).trimEnd()}…`;
 }
 
-/** Every root question about a goal or anything under it, the open ones first. */
+/** Every root question about a goal or anything under it: open first, then decided, then dismissed. */
 export function asksIn(plan: Plan, b: Brainstorms, goal: string): string[] {
   const out: string[] = [];
   for (const [card, ids] of Object.entries(b.byCard)) if (goalOf(plan, card) === goal) out.push(...ids);
   return out.sort(
     (x, y) =>
+      Number(b.asks[x]!.dismissed) - Number(b.asks[y]!.dismissed) ||
       Number(brainstormSummary(b, y).open) - Number(brainstormSummary(b, x).open) ||
       b.asks[y]!.at - b.asks[x]!.at ||
       b.asks[x]!.text.localeCompare(b.asks[y]!.text),
@@ -530,9 +560,14 @@ export function reviveOptionRequest(optionId: string): OpsInput {
   return { op: "revive", ref_id: optionId };
 }
 
-/** Build `ops` input to dismiss a decision (soft-deletes the question and its subtree; undoable via restore). */
+/** Build `ops` input to dismiss a decision (minimizes and greys it out on the canvas; restorable via undismiss). */
 export function dismissQuestionRequest(questionId: string): OpsInput {
-  return { op: "remove", ref_id: questionId, reason: "dismissed from the canvas" };
+  return { op: "dismiss", ref_id: questionId };
+}
+
+/** Build `ops` input to restore a dismissed decision back to its exact previous state. */
+export function undismissQuestionRequest(questionId: string): OpsInput {
+  return { op: "undismiss", ref_id: questionId };
 }
 
 /** Build `ops` input to persist an Outcome review (verdict and/or note) on a root Question. */

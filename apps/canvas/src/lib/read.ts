@@ -11,7 +11,7 @@ import { useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstac
 import { useGraphChanges, useStrutClient, type StrutClient } from "@strut/kit";
 import { toast } from "sonner";
 import { buildPlan, PLAN, withPencils, type OpsInput, type Plan, type RawEdge, type RawNode, type Role, type Roles } from "./plan";
-import { buildBrainstorms, BRAINSTORM, EFFECT, type BrainstormRoles, type Brainstorms } from "./brainstorm";
+import { buildBrainstorms, BRAINSTORM, EFFECT, undismissQuestionRequest, type BrainstormRoles, type Brainstorms } from "./brainstorm";
 import { buildWhy, WHY, type Why, type WhyRoles } from "./why";
 import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
@@ -428,6 +428,8 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
     case "unchoose":
     case "minimize":
     case "revive":
+    case "dismiss":
+    case "undismiss":
     case "set_outcome":
       return TREE_READS;
     case "merge_brainstorm":
@@ -493,6 +495,12 @@ export function useOps() {
       if (input.op === "remove") {
         const ref = String(out["ref_id"] ?? input.ref_id);
         toast(String(out["text"] ?? "Removed."), { duration: 12_000, action: { label: "Undo", onClick: () => void act({ op: "restore", ref_id: ref }, "Restoring") } });
+      } else if (input.op === "dismiss") {
+        const ref = String(out["ref_id"] ?? input.ref_id);
+        toast(String(out["text"] ?? "Dismissed decision."), {
+          duration: 12_000,
+          action: { label: "Undo", onClick: () => void act(undismissQuestionRequest(ref), "Restoring decision") },
+        });
       }
       return out;
     } catch (err) {

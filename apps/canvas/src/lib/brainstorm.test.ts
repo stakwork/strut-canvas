@@ -117,6 +117,7 @@ import {
   detectCompletedBrainstorms,
   dismissQuestionRequest,
   mergeBrainstormRequest,
+  openByGoal,
   outcomeLabel,
   rootOfAsk,
   setOutcomeRequest,
@@ -125,6 +126,7 @@ import {
   minimizeOptionRequest,
   reviveOptionRequest,
   startBrainstormRequest,
+  undismissQuestionRequest,
 } from "./brainstorm.ts";
 import { brainstormSpatialLayout, SPATIAL_DOWNSTREAM_ID, SPATIAL_OUTCOME_ID } from "./thinktree.ts";
 import { anchorHintForPoint, boundsOf, goalMap, MAX_PILLS_PER_ANCHOR } from "./map.ts";
@@ -466,12 +468,9 @@ test("minimized options parse graph fields, sort below active options, and build
   assert.ok(sp.nodes["o1"]!.h < sp.nodes["o2"]!.h, "minimized options estimate compactly");
 });
 
-test("dismissQuestionRequest builds a remove op and patchBrainstorms cleanly dismisses open, decided, call-sourced, and sub-decisions", () => {
-  assert.deepEqual(dismissQuestionRequest("q1"), {
-    op: "remove",
-    ref_id: "q1",
-    reason: "dismissed from the canvas",
-  });
+test("dismissQuestionRequest / undismissQuestionRequest minimize & grey out decisions non-destructively and restore previous state", () => {
+  assert.deepEqual(dismissQuestionRequest("q1"), { op: "dismiss", ref_id: "q1" });
+  assert.deepEqual(undismissQuestionRequest("q1"), { op: "undismiss", ref_id: "q1" });
 
   const p = buildPlan(
     {
@@ -512,29 +511,58 @@ test("dismissQuestionRequest builds a remove op and patchBrainstorms cleanly dis
     ],
     p,
   );
-  bs.calls = [
-    { id: "q-call", kind: "question", job: "call-1", lines: [1, 2], title: "How should context be scoped?" },
-    { id: "q-decided", kind: "question", job: "call-1", lines: [5], title: "Which auth method?" },
-  ];
 
-  // Dismissing an open call-sourced decision removes it, its options, and its call citation while keeping other decisions intact.
+  // Dismissing an open call-sourced decision keeps it and its options on the canvas, marks it dismissed,
+  // removes it from open counts, collapses its options in spatial layout, and preserves its open state for Undo.
+  assert.equal(openByGoal(p, bs)["g"], 2);
   const afterCall = patchBrainstorms(bs, dismissQuestionRequest("q-call"))!;
-  assert.equal(afterCall.asks["q-call"], undefined);
-  assert.equal(afterCall.choices["o-call-1"], undefined);
-  assert.ok(!afterCall.byCard["g"]!.includes("q-call"));
-  assert.deepEqual(afterCall.calls?.map((c) => c.id), ["q-decided"]);
+  assert.equal(afterCall.asks["q-call"]!.dismissed, true);
+  assert.equal(afterCall.asks["q-call"]!.open, true, "underlying open state is preserved for Undo");
+  assert.ok(afterCall.choices["o-call-1"], "options are preserved in graph/state for Undo");
+  assert.ok(afterCall.byCard["g"]!.includes("q-call"), "dismissed decision remains on the canvas");
+  assert.equal(brainstormSummary(afterCall, "q-call").open, false);
+  assert.equal(brainstormSummary(afterCall, "q-call").dismissed, true);
+  assert.equal(openByGoal(p, afterCall)["g"], 1);
+  const spDismissedOpen = brainstormSpatialLayout(p, afterCall, "q-call", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.equal(spDismissedOpen.trace.dismissed, true);
+  assert.equal(spDismissedOpen.trace.openCount, 0);
+  assert.deepEqual(spDismissedOpen.order, ["q-call"], "dismissed root with no produced features collapses to minimized card");
 
-  // Dismissing a decided decision with produced lineage removes it from asks, byCard, and producedBy.
+  // Undo restores the open decision and re-expands its options.
+  const restoredCall = patchBrainstorms(afterCall, undismissQuestionRequest("q-call"))!;
+  assert.equal(restoredCall.asks["q-call"]!.dismissed, false);
+  assert.equal(restoredCall.asks["q-call"]!.open, true);
+  assert.equal(brainstormSummary(restoredCall, "q-call").open, true);
+  assert.equal(openByGoal(p, restoredCall)["g"], 2);
+  const spRestoredOpen = brainstormSpatialLayout(p, restoredCall, "q-call", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.equal(spRestoredOpen.trace.dismissed, false);
+  assert.ok(spRestoredOpen.order.includes("o-call-1"), "options re-expand on Undo");
+
+  // Dismissing a decided decision preserves its decided state, chosen option, outcome, and PRODUCED lineage.
   const afterDecided = patchBrainstorms(afterCall, dismissQuestionRequest("q-decided"))!;
-  assert.equal(afterDecided.asks["q-decided"], undefined);
-  assert.equal(afterDecided.choices["o-dec-1"], undefined);
-  assert.equal(afterDecided.producedBy["f1"], undefined);
+  assert.equal(afterDecided.asks["q-decided"]!.dismissed, true);
+  assert.equal(afterDecided.asks["q-decided"]!.open, false, "underlying decided state is preserved for Undo");
+  assert.equal(afterDecided.choices["o-dec-1"]!.state, "chosen");
+  assert.deepEqual(afterDecided.producedBy["f1"], ["q-decided"]);
+  const spDismissedDecided = brainstormSpatialLayout(p, afterDecided, "q-decided", { previewByAsk: {}, sizes: {}, addingOptionFor: null, addingFollowFor: null });
+  assert.equal(spDismissedDecided.trace.dismissed, true);
+  assert.ok(spDismissedDecided.order.includes(SPATIAL_DOWNSTREAM_ID), "produced map features stay visible alongside dismissed decided card");
 
-  // Dismissing the only open sub-decision under a topic flips the topic from open -> decided.
+  // Undo restores the decided decision with its chosen option intact.
+  const restoredDecided = patchBrainstorms(afterDecided, undismissQuestionRequest("q-decided"))!;
+  assert.equal(restoredDecided.asks["q-decided"]!.dismissed, false);
+  assert.equal(restoredDecided.asks["q-decided"]!.open, false);
+  assert.equal(restoredDecided.choices["o-dec-1"]!.state, "chosen");
+
+  // Dismissing the only open sub-decision under a topic flips the topic from open -> decided, and Undo flips it back.
   assert.equal(afterDecided.asks["t-root"]!.open, true);
   const afterSub = patchBrainstorms(afterDecided, dismissQuestionRequest("t-open"))!;
-  assert.equal(afterSub.asks["t-open"], undefined);
-  assert.deepEqual(afterSub.asks["t-root"]!.subs, ["t-done"]);
+  assert.equal(afterSub.asks["t-open"]!.dismissed, true);
   assert.equal(afterSub.asks["t-root"]!.open, false);
+  assert.equal(brainstormSummary(afterSub, "t-root").open, false);
+  const restoredSub = patchBrainstorms(afterSub, undismissQuestionRequest("t-open"))!;
+  assert.equal(restoredSub.asks["t-open"]!.dismissed, false);
+  assert.equal(restoredSub.asks["t-root"]!.open, true);
+  assert.equal(brainstormSummary(restoredSub, "t-root").open, true);
 });
 

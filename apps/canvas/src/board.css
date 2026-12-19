@@ -2010,6 +2010,41 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   border: 1.5px solid color-mix(in srgb, var(--sb-done) 42%, var(--sb-line));
   background: var(--sb-paper);
 }
+.bs-pill-dismissed {
+  border: 1.5px dashed var(--sb-grain);
+  background: color-mix(in srgb, var(--sb-paper) 74%, var(--sb-desk));
+  box-shadow: none;
+  opacity: 0.74;
+  padding: 4px 8px 4px 10px;
+  cursor: default;
+}
+.bs-pill-dismissed:hover {
+  opacity: 0.96;
+}
+.bs-pill-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bs-pill-dismissed .bs-pill-title {
+  color: var(--sb-muted);
+  font-weight: 500;
+}
+.bs-pill-undo {
+  flex: none;
+  background: var(--sb-paper);
+  color: var(--sb-ink);
+  padding: 2px 9px;
+  font-size: 11px;
+}
 .bs-pill:hover,
 .bs-pill:focus-visible {
   transform: translateY(-1px);
@@ -2038,6 +2073,11 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 }
 .bs-pill-icon-done {
   background: var(--sb-done);
+}
+.bs-pill-icon-dismissed {
+  background: var(--sb-grain);
+  color: var(--sb-paper);
+  font: 700 14px/1 ui-sans-serif, system-ui, sans-serif;
 }
 .bs-pill-body {
   display: grid;
@@ -2146,6 +2186,10 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 .bs-overflow-item:hover {
   background: var(--sb-edge);
 }
+.bs-overflow-item.is-dismissed {
+  color: var(--sb-muted);
+  opacity: 0.78;
+}
 
 /* Curved lineage arcs on the unified Map view */
 .bs-lineage-svg {
@@ -2237,8 +2281,22 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   flex: 1 1 auto;
   min-width: 0;
 }
-.bs-detail-dismiss {
+.bs-detail-dismiss,
+.bs-detail-undo {
   flex: none;
+}
+.bs-detail-pill-dismissed .bs-detail-pill-link {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--sb-paper) 74%, var(--sb-desk));
+  color: var(--sb-muted);
+  opacity: 0.76;
+}
+.bs-detail-pill-dismissed .bs-detail-pill-link:hover {
+  opacity: 0.96;
+}
+.bs-detail-undo {
+  color: var(--sb-ink);
+  font-weight: 600;
 }
 .bs-detail-pill-link {
   display: grid;
@@ -2448,6 +2506,9 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 .bs-status-pill.is-done {
   color: #1f5c38;
 }
+.bs-status-pill.is-dismissed {
+  color: var(--sb-muted);
+}
 
 /* Spatial decision connectors */
 .bs-links path {
@@ -2496,6 +2557,52 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   background: color-mix(in srgb, #fdf2c4 48%, var(--sb-paper));
   border-color: color-mix(in srgb, var(--sb-done) 30%, var(--sb-line));
   border-left-color: var(--sb-done);
+  color: var(--sb-ink);
+}
+.bs-ask-card.bs-ask-dismissed {
+  gap: 6px;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--sb-paper) 74%, var(--sb-desk));
+  border: 1.5px dashed var(--sb-grain);
+  border-left: 4px dashed var(--sb-grain);
+  box-shadow: none;
+  color: var(--sb-muted);
+  opacity: 0.72;
+  transition: opacity 0.16s ease, border-color 0.14s ease;
+}
+.bs-ask-card.bs-ask-dismissed:hover {
+  opacity: 0.96;
+}
+.bs-ask-dismissed .bs-ask-meta {
+  color: var(--sb-muted);
+}
+.bt-flag-dismissed {
+  background: var(--sb-grain);
+}
+.bs-ask-dismissed-title {
+  margin: 0;
+  min-width: 0;
+  font: 500 13.5px/1.3 var(--sb-serif);
+  color: var(--sb-muted);
+  overflow-wrap: anywhere;
+}
+.bs-ask-dismissed-title.ic-hand {
+  font-size: 16px;
+}
+.bs-ask-dismissed-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.bs-ask-dismissed-by {
+  font-size: 11px;
+  color: var(--sb-muted);
+  font-style: italic;
+}
+.bs-undo-btn {
+  background: var(--sb-paper);
   color: var(--sb-ink);
 }
 .bs-ask-card.sb-on {

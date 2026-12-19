@@ -586,6 +586,7 @@ export function CardDetailsPanel({
   onAddChild,
   onStartBrainstorm,
   onDismissQuestion,
+  onUndismissQuestion,
   onDelete,
   stateWord,
   zIndex,
@@ -612,8 +613,8 @@ export function CardDetailsPanel({
   brief?: string;
   requirements?: { id: string; text: string }[];
   architecture?: Architecture;
-  questions?: { id: string; text: string; open: boolean }[];
-  producedByBrainstorms?: { id: string; text: string; open: boolean }[];
+  questions?: { id: string; text: string; open: boolean; dismissed?: boolean }[];
+  producedByBrainstorms?: { id: string; text: string; open: boolean; dismissed?: boolean }[];
   workingJob?: { job: string; title: string } | null;
   onOpenJob: (job: string) => void;
   suggested?: SuggestedStatus | null;
@@ -629,6 +630,7 @@ export function CardDetailsPanel({
   onAddChild?: (role: "group" | "work", parent: Card) => void;
   onStartBrainstorm: (card: Card) => void;
   onDismissQuestion?: (questionId: string) => void;
+  onUndismissQuestion?: (questionId: string) => void;
   onDelete: (card: Card) => void;
   stateWord: Record<Card["state"], string>;
   zIndex?: number;
@@ -1170,27 +1172,43 @@ export function CardDetailsPanel({
                 <div className="sb-da-sec">
                   <span className="sb-meta">Brainstorms here</span>
                   {questions.map((q) => (
-                    <div key={q.id} className="bs-detail-pill-row">
+                    <div key={q.id} className={`bs-detail-pill-row${q.dismissed ? " bs-detail-pill-dismissed" : ""}`}>
                       <button type="button" className="bs-detail-pill-link" onClick={() => onNav(q.id)}>
-                        <i className={`sb-dot ${q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
+                        <i className={`sb-dot ${q.dismissed ? "sb-s-idle" : q.open ? "sb-s-block" : "sb-s-done"}`} aria-hidden="true" />
                         <span>{q.text}</span>
-                        <span className="bs-detail-open-hint">{q.open ? "Open ›" : "Decided ›"}</span>
+                        <span className="bs-detail-open-hint">{q.dismissed ? "Dismissed ›" : q.open ? "Open ›" : "Decided ›"}</span>
                       </button>
-                      {onDismissQuestion && (
-                        <button
-                          type="button"
-                          className="bs-micro-btn bs-detail-dismiss"
-                          data-testid={`ic-detail-dismiss-q-${q.id}`}
-                          title="Dismiss decision"
-                          aria-label={`Dismiss decision: ${q.text}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDismissQuestion(q.id);
-                          }}
-                        >
-                          Dismiss
-                        </button>
-                      )}
+                      {q.dismissed
+                        ? onUndismissQuestion && (
+                            <button
+                              type="button"
+                              className="bs-micro-btn bs-detail-undo"
+                              data-testid={`ic-detail-undo-q-${q.id}`}
+                              title="Undo dismiss — restore decision"
+                              aria-label={`Undo dismiss decision: ${q.text}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUndismissQuestion(q.id);
+                              }}
+                            >
+                              Undo
+                            </button>
+                          )
+                        : onDismissQuestion && (
+                            <button
+                              type="button"
+                              className="bs-micro-btn bs-detail-dismiss"
+                              data-testid={`ic-detail-dismiss-q-${q.id}`}
+                              title="Dismiss decision"
+                              aria-label={`Dismiss decision: ${q.text}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDismissQuestion(q.id);
+                              }}
+                            >
+                              Dismiss
+                            </button>
+                          )}
                     </div>
                   ))}
                 </div>

@@ -229,6 +229,32 @@ export function patchBrainstorms(b: Brainstorms, input: OpsInput): Brainstorms |
       },
     };
   }
+  if (q && (input.op === "dismiss" || input.op === "undismiss")) {
+    const nextDismissed = input.op === "dismiss";
+    const asks = {
+      ...b.asks,
+      [id]: {
+        ...q,
+        dismissed: nextDismissed,
+        dismissedBy: nextDismissed ? "You" : null,
+        dismissedAt: nextDismissed ? new Date().toISOString() : null,
+      },
+    };
+    const openMemo = new Map<string, boolean>();
+    const openOf = (k: string, depth = 0): boolean => {
+      const a = asks[k];
+      if (!a || a.dismissed) return false;
+      if (a.options.length || !a.subs.length || depth > 30) return a.open;
+      if (!openMemo.has(k)) openMemo.set(k, a.subs.some((s) => openOf(s, depth + 1)));
+      return openMemo.get(k)!;
+    };
+    for (const a of Object.values(asks)) {
+      if (!a.options.length && a.subs.length) {
+        asks[a.id] = { ...a, open: openOf(a.id) };
+      }
+    }
+    return { ...b, asks };
+  }
   if (input.op === "set_outcome" && q) {
     const nextOutcome: OutcomeVerdict | null =
       input.value !== undefined

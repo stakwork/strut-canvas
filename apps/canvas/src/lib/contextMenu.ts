@@ -59,6 +59,7 @@ export type ContextMenuActionId =
   | "ask-jamie"
   | "add-option"
   | "work-through-jamie"
+  | "undismiss"
   | "delete";
 
 export interface ContextMenuItem {
@@ -284,6 +285,19 @@ export function buildContextMenuSpec(
     }
 
     case "question":
+      if (target.ask.dismissed) {
+        return {
+          header: target.ask.text,
+          headerRole: "Dismissed decision",
+          otherMilestones: [],
+          sections: [
+            [
+              ...(!opts.inBrainstorm ? [{ id: "open-brainstorm-pill" as const, label: "Open brainstorm" }] : []),
+              { id: "undismiss", label: "Undo dismiss", highlight: true },
+            ],
+          ],
+        };
+      }
       return {
         header: target.ask.text,
         headerRole: "Brainstorm",

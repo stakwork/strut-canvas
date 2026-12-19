@@ -5,7 +5,7 @@
 // change is one `ops` run, as in the rest of the canvas.
 import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 type Sty = { n: TNode; style: CSSProperties };
-import { dismissQuestionRequest, minimizeOptionRequest, reviveOptionRequest, type Brainstorms } from "../lib/brainstorm";
+import { dismissQuestionRequest, minimizeOptionRequest, reviveOptionRequest, undismissQuestionRequest, type Brainstorms } from "../lib/brainstorm";
 import { displayActor } from "../lib/author";
 import { goalOf, type Plan } from "../lib/plan";
 import type { ThinkLayout, TNode } from "../lib/thinktree";
@@ -140,12 +140,30 @@ const under = (options: number, subs: number) =>
 
 function AskNode({ n, style, b, plan, picked, expanded, act, onToggleAsk, onAsk, onGo }: Props & Sty) {
   const q = b.asks[n.id]!;
+  const dir = useContext(AuthorDirectory);
   const open = expanded.has(n.id);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const chosen = q.options.map((c) => b.choices[c]).find((c) => c?.state === "chosen");
   const follow = q.follows;
   const note = q.hand && !q.options.length;
+  if (q.dismissed) {
+    const dismissedByName = q.dismissedBy === "You" ? "You" : displayActor(q.dismissedBy ?? undefined, dir);
+    return (
+      <div data-tnode={n.id} data-id={n.id} data-dismissed="true" className="bt-node bt-ask bs-ask-dismissed" style={style}>
+        <strong className={q.hand ? "ic-hand" : ""}>
+          {q.label ? <b className="ic-letter">{q.label}</b> : null}
+          {q.text}
+        </strong>
+        <span className="bt-row">
+          <small className="bt-state">{dismissedByName ? `Dismissed by ${dismissedByName}` : "Dismissed"}</small>
+          <button type="button" className="sb-btn sb-small bs-undo-btn" onClick={() => void act(undismissQuestionRequest(q.id), "Restoring decision")}>
+            Undo
+          </button>
+        </span>
+      </div>
+    );
+  }
   return (
     <div data-tnode={n.id} data-id={n.id} className={`bt-node bt-ask ${q.open ? "bt-open" : "bt-decided"}${follow ? " bt-follow" : ""}${q.hand ? " ic-person" : ""}${picked === n.id ? " sb-on" : ""}`} style={style}>
       <button type="button" className="bt-head" aria-expanded={open} onClick={() => onToggleAsk(n.id)}>

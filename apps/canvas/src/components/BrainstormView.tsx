@@ -53,6 +53,7 @@ interface Props {
   onAddedFollow: (parentOptionId: string, newId: string, text: string) => void;
   onAskJamie: (nodeId: string, prompt: string) => void;
   onDismissQuestion: (questionId: string) => Promise<void> | void;
+  onUndismissQuestion: (questionId: string) => Promise<void> | void;
   onJumpToMapCard: (cardId?: string) => void;
   onMerged: (info: { milestoneId: string; featureIds: string[]; label: string }) => void;
   onSizes: (sizes: Record<string, number>) => void;
@@ -105,9 +106,10 @@ export function BrainstormView(p: Props) {
   );
 }
 
-function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, onAskJamie, onDismissQuestion }: Props & { node: SpatialNode; style: CSSProperties }) {
+function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, onAskJamie, onDismissQuestion, onUndismissQuestion }: Props & { node: SpatialNode; style: CSSProperties }) {
   const q = b.asks[node.id];
   if (!q) return null;
+  const dir = useContext(AuthorDirectory);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const chosen = q.options.map((oid) => b.choices[oid]).find((c) => c?.state === "chosen");
@@ -125,6 +127,65 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
       setBusy(false);
     }
   };
+
+  const handleUndismiss = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onUndismissQuestion(q.id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (q.dismissed) {
+    const dismissedByName = q.dismissedBy === "You" ? "You" : displayActor(q.dismissedBy ?? undefined, dir);
+    const prevStateLabel = isDecided ? "was decided" : "was open";
+    return (
+      <div
+        data-snode={node.id}
+        data-id={node.id}
+        data-testid={`ic-bs-ask-${node.id}`}
+        data-dismissed="true"
+        className={`bt-node bs-ask-card bs-ask-dismissed${picked === node.id ? " sb-on" : ""}`}
+        style={style}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button, a, [role='link']")) return;
+          onSelectNode(node.id);
+        }}
+      >
+        <div className="bs-ask-top">
+          <span className="bs-ask-meta">
+            <i className="bt-flag bt-flag-dismissed" aria-hidden="true" />
+            {node.isTopic ? "Topic · Dismissed" : `Decision ${node.stepNum ?? 1} · Dismissed`}
+          </span>
+        </div>
+        <strong className={`bs-ask-dismissed-title${q.hand ? " ic-hand" : ""}`}>
+          {q.label ? <b className="ic-letter">{q.label}</b> : null}
+          <LinkedText text={q.text} />
+        </strong>
+        <div className="bs-ask-dismissed-foot">
+          <span className="bs-ask-dismissed-by">
+            {dismissedByName ? `Dismissed by ${dismissedByName}` : "Dismissed"}
+            {!node.isTopic ? ` · ${prevStateLabel}` : ""}
+          </span>
+          <button
+            type="button"
+            className="sb-btn sb-small bs-undo-btn"
+            data-testid={`ic-bs-undo-dismiss-${q.id}`}
+            title="Undo dismiss — restore decision to its previous state"
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleUndismiss();
+            }}
+          >
+            Undo
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -237,7 +298,7 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
             type="button"
             className="sb-btn sb-small bs-dismiss-btn"
             data-testid={`ic-bs-dismiss-${q.id}`}
-            title="Dismiss decision — remove from the canvas (undoable)"
+            title="Dismiss decision — minimize and grey out without deleting (undoable)"
             disabled={busy}
             onClick={(e) => {
               e.stopPropagation();

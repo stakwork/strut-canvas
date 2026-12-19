@@ -260,6 +260,7 @@ export interface PathTrace {
   allChosen: boolean;
   anyChosen: boolean;
   openCount: number;
+  dismissed: boolean;
   candidateFeatures: CandidateFeature[];
   producedCards: string[];
 }
@@ -379,6 +380,7 @@ export function brainstormSpatialLayout(
       allChosen: false,
       anyChosen: false,
       openCount: 0,
+      dismissed: false,
       candidateFeatures: [],
       producedCards: [],
     },
@@ -430,6 +432,22 @@ export function brainstormSpatialLayout(
     const q = b.asks[qId]!;
     const isTopic = q.options.length === 0 && q.subs.length > 0;
     const stepNum = isTopic ? undefined : ++decisionCounter;
+    if (q.dismissed) {
+      const qH = opts.sizes[qId] ?? (64 + lines(q.text, 30) * 18);
+      addNode({
+        id: qId,
+        kind: "ask",
+        x,
+        y,
+        w: SPATIAL_ASK_W,
+        h: qH,
+        col,
+        stepNum,
+        isTopic,
+        onPath: false,
+      });
+      return y + qH;
+    }
     const chosenOptId = q.options.find((oid) => b.choices[oid]?.state === "chosen") ?? null;
     if (!isTopic && onPath) {
       decisions.push(qId);
@@ -454,20 +472,24 @@ export function brainstormSpatialLayout(
     const childX = x + SPATIAL_ASK_W + SPATIAL_COL_GAP;
 
     if (isTopic) {
-      // Topic root: lay out its sub-questions stacked cleanly in the next column.
+      // Topic root: lay out its sub-questions stacked cleanly in the next column (active before dismissed).
+      const orderedSubs = [
+        ...q.subs.filter((sqId) => b.asks[sqId] && !b.asks[sqId]!.dismissed),
+        ...q.subs.filter((sqId) => b.asks[sqId] && b.asks[sqId]!.dismissed),
+      ];
       let subY = y;
-      q.subs.forEach((sqId, idx) => {
-        if (!b.asks[sqId]) return;
+      orderedSubs.forEach((sqId, idx) => {
         if (idx > 0) subY += SPATIAL_SUB_GAP;
         const sqEnd = placeQuestion(sqId, childX, subY, col + 1, onPath);
         const sqNode = nodes[sqId];
         if (sqNode) {
+          const sq = b.asks[sqId]!;
           const sqSummary = brainstormSummary(b, sqId);
           edges.push({
             id: `${qId}->${sqId}`,
             from: qId,
             to: sqId,
-            kind: sqSummary.open ? "open" : "chosen",
+            kind: sq.dismissed ? "rejected" : sqSummary.open ? "open" : "chosen",
             d: elbowPath(qNode, sqNode),
           });
         }
@@ -525,12 +547,18 @@ export function brainstormSpatialLayout(
         d: elbowPath(qNode, oNode),
       });
       if (isExpanded && (hasFollow || showInlineFollow)) {
+        const followIds = ch.asks.filter((fq) => !!b.asks[fq]);
+        const activeFollowIds = followIds.filter((fq) => !b.asks[fq]!.dismissed);
         followBlocks.push({
           optId: oid,
           optNode: oNode,
-          followIds: ch.asks.filter((fq) => !!b.asks[fq]),
+          followIds: [...activeFollowIds, ...followIds.filter((fq) => b.asks[fq]!.dismissed)],
           showInlineFollow,
         });
+        if (onPath && activeFollowIds.length === 0 && !showInlineFollow) {
+          terminalOptionIds.push(nodeKey);
+          pushMakes(oid);
+        }
       } else if (onPath && isExpanded && !hasFollow) {
         terminalOptionIds.push(nodeKey);
         pushMakes(oid);
@@ -560,11 +588,12 @@ export function brainstormSpatialLayout(
         const fEnd = placeQuestion(fqId, followX, fy, col + 2, onPath);
         const fqNode = nodes[fqId];
         if (fqNode) {
+          const fq = b.asks[fqId];
           edges.push({
             id: `${fb.optId}->${fqId}`,
             from: fb.optId,
             to: fqId,
-            kind: isChosenBranch ? "follow-chosen" : "follow-open",
+            kind: fq?.dismissed ? "rejected" : isChosenBranch ? "follow-chosen" : "follow-open",
             d: elbowPath(fb.optNode, fqNode),
           });
         }
@@ -615,71 +644,76 @@ export function brainstormSpatialLayout(
 
   // Far-right column: Downstream features / On Map card + compact Outcome Review card.
   const producedCards = root.produced.filter((cid) => !!plan.cards[cid] && !plan.cards[cid]!.pencil);
-  const openCount = decisions.filter((dId) => {
-    const q = b.asks[dId];
-    return !q || q.open || !q.options.some((o) => b.choices[o]?.state === "chosen");
-  }).length;
-  const allChosen = decisions.length > 0 && openCount === 0;
-  const anyChosen = chosenOptions.length > 0;
+  const openCount = root.dismissed
+    ? 0
+    : decisions.filter((dId) => {
+        const q = b.asks[dId];
+        return !q || q.open || !q.options.some((o) => b.choices[o]?.state === "chosen");
+      }).length;
+  const allChosen = !root.dismissed && decisions.length > 0 && openCount === 0;
+  const anyChosen = !root.dismissed && chosenOptions.length > 0;
+  const showDownstream = !root.dismissed || producedCards.length > 0 || !!root.outcome || !!root.outcomeNote;
 
-  const existingNodes = Object.values(nodes);
-  const maxRight = existingNodes.length ? Math.max(...existingNodes.map((n) => n.x + n.w)) : SPATIAL_ASK_W;
-  const outX = maxRight + SPATIAL_COL_GAP;
-  const maxCol = existingNodes.length ? Math.max(...existingNodes.map((n) => n.col)) + 1 : 1;
+  if (showDownstream) {
+    const existingNodes = Object.values(nodes);
+    const maxRight = existingNodes.length ? Math.max(...existingNodes.map((n) => n.x + n.w)) : SPATIAL_ASK_W;
+    const outX = maxRight + SPATIAL_COL_GAP;
+    const maxCol = existingNodes.length ? Math.max(...existingNodes.map((n) => n.col)) + 1 : 1;
 
-  // Keep Downstream card top-aligned at y = 0 (like the approved prototype) so it is always immediately visible.
-  const outY = 0;
-  const itemCount = producedCards.length || candidateFeatures.length;
-  const downH = opts.sizes[SPATIAL_DOWNSTREAM_ID] ?? estSpatialH("downstream", "", itemCount);
-  const downNode = addNode({
-    id: SPATIAL_DOWNSTREAM_ID,
-    kind: "downstream",
-    x: outX,
-    y: outY,
-    w: SPATIAL_OUT_W,
-    h: downH,
-    col: maxCol,
-    onPath: allChosen,
-  });
+    // Keep Downstream card top-aligned at y = 0 (like the approved prototype) so it is always immediately visible.
+    const outY = 0;
+    const itemCount = producedCards.length || candidateFeatures.length;
+    const downH = opts.sizes[SPATIAL_DOWNSTREAM_ID] ?? estSpatialH("downstream", "", itemCount);
+    const downNode = addNode({
+      id: SPATIAL_DOWNSTREAM_ID,
+      kind: "downstream",
+      x: outX,
+      y: outY,
+      w: SPATIAL_OUT_W,
+      h: downH,
+      col: maxCol,
+      onPath: allChosen,
+    });
 
-  // Connect terminal options (or root if empty) to Downstream card.
-  const sources = terminalOptionIds.filter((id) => !!nodes[id]);
-  if (sources.length) {
-    for (const sid of sources) {
-      const sNode = nodes[sid]!;
-      const optRef = sNode.refId ?? sid;
-      const isChosen = b.choices[optRef]?.state === "chosen";
+    // Connect terminal options (or root if empty) to Downstream card.
+    const sources = terminalOptionIds.filter((id) => !!nodes[id]);
+    if (sources.length) {
+      for (const sid of sources) {
+        const sNode = nodes[sid]!;
+        const optRef = sNode.refId ?? sid;
+        const isChosen = b.choices[optRef]?.state === "chosen";
+        edges.push({
+          id: `${sid}->${SPATIAL_DOWNSTREAM_ID}`,
+          from: sid,
+          to: SPATIAL_DOWNSTREAM_ID,
+          kind: isChosen && (allChosen || producedCards.length > 0) ? "downstream-done" : "downstream-open",
+          d: elbowPath(sNode, downNode),
+        });
+      }
+    } else if (nodes[rootId]) {
       edges.push({
-        id: `${sid}->${SPATIAL_DOWNSTREAM_ID}`,
-        from: sid,
+        id: `${rootId}->${SPATIAL_DOWNSTREAM_ID}`,
+        from: rootId,
         to: SPATIAL_DOWNSTREAM_ID,
-        kind: isChosen && (allChosen || producedCards.length > 0) ? "downstream-done" : "downstream-open",
-        d: elbowPath(sNode, downNode),
+        kind: root.dismissed ? "rejected" : "downstream-open",
+        d: elbowPath(nodes[rootId]!, downNode),
       });
     }
-  } else if (nodes[rootId]) {
-    edges.push({
-      id: `${rootId}->${SPATIAL_DOWNSTREAM_ID}`,
-      from: rootId,
-      to: SPATIAL_DOWNSTREAM_ID,
-      kind: "downstream-open",
-      d: elbowPath(nodes[rootId]!, downNode),
-    });
-  }
 
-  // Show compact Outcome Review card under Downstream whenever decided, merged, or already carrying an outcome.
-  if (allChosen || !root.open || producedCards.length > 0 || root.outcome || root.outcomeNote) {
-    const outcomeY = outY + downH + 16;
-    const outcomeH = opts.sizes[SPATIAL_OUTCOME_ID] ?? estSpatialH("outcome", "");
-    addNode({
-      id: SPATIAL_OUTCOME_ID,
-      kind: "outcome",
-      x: outX,
-      y: outcomeY,
-      w: SPATIAL_OUT_W,
-      h: outcomeH,
-      col: maxCol,
-    });
+    // Show compact Outcome Review card under Downstream whenever decided, merged, or already carrying an outcome.
+    if (allChosen || !root.open || producedCards.length > 0 || root.outcome || root.outcomeNote) {
+      const outcomeY = outY + downH + 16;
+      const outcomeH = opts.sizes[SPATIAL_OUTCOME_ID] ?? estSpatialH("outcome", "");
+      addNode({
+        id: SPATIAL_OUTCOME_ID,
+        kind: "outcome",
+        x: outX,
+        y: outcomeY,
+        w: SPATIAL_OUT_W,
+        h: outcomeH,
+        col: maxCol,
+      });
+    }
   }
 
   const allPlaced = Object.values(nodes);
@@ -704,6 +738,7 @@ export function brainstormSpatialLayout(
       allChosen,
       anyChosen,
       openCount,
+      dismissed: root.dismissed,
       candidateFeatures,
       producedCards,
     },

@@ -61,6 +61,9 @@ function sampleBrainstorms(): Brainstorms {
         outcomeAt: null,
         anchorHint: null,
         produced: [],
+        dismissed: false,
+        dismissedBy: null,
+        dismissedAt: null,
       },
     },
     choices: {},
@@ -190,6 +193,16 @@ test("question right-click includes Open brainstorm, Add option, Work through it
   const inBsSpec = buildContextMenuSpec(target!, { plan, goalId: "i1", inBrainstorm: true });
   assert.deepEqual(idsOf(inBsSpec), ["add-option", "work-through-jamie", "delete"]);
   assert.equal(inBsSpec.sections.flat().find((i) => i.id === "delete")?.label, "Dismiss");
+
+  // Dismissed decision offers Undo dismiss instead of Dismiss
+  const dismissedBs = sampleBrainstorms();
+  dismissedBs.asks["q1"]!.dismissed = true;
+  const disTarget = resolveContextTarget({ plan, brainstorms: dismissedBs, clickedId: "q1", goalId: "i1" })!;
+  const disMapSpec = buildContextMenuSpec(disTarget, { plan, goalId: "i1" });
+  assert.deepEqual(idsOf(disMapSpec), ["open-brainstorm-pill", "undismiss"]);
+  assert.equal(disMapSpec.sections.flat().find((i) => i.id === "undismiss")?.label, "Undo dismiss");
+  const disInBsSpec = buildContextMenuSpec(disTarget, { plan, goalId: "i1", inBrainstorm: true });
+  assert.deepEqual(idsOf(disInBsSpec), ["undismiss"]);
 });
 
 test("pencil (proposed) cards return null from resolveContextTarget", () => {
