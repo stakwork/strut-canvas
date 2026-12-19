@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  INITIAL_VISIBLE_TURNS,
+  OLDER_TURNS_PAGE_SIZE,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
   implementedJobFromRun,
   isNearBottom,
+  isNearTop,
   jobSummaryParts,
   mergeProposals,
   newestSettledAt,
   newestTurnOf,
+  nextVisibleTurnCount,
+  preservedScrollTop,
   proposalsFromEvents,
   proposalsFromJobUpdates,
   pruneSeenThreads,
   turnRunsFor,
+  visibleRunIdsWindow,
 } from "./jamie";
 
 test("extractAsk handles string, object with message, and valid/invalid secret names", () => {
@@ -197,6 +203,47 @@ test("isNearBottom returns true at or within threshold of bottom and false when 
   assert.equal(isNearBottom({ scrollTop: 5570, scrollHeight: 6190, clientHeight: 576 }), true);
   assert.equal(isNearBottom({ scrollTop: 5500, scrollHeight: 6190, clientHeight: 576 }), false);
   assert.equal(isNearBottom({ scrollTop: 0, scrollHeight: 400, clientHeight: 576 }), true);
+});
+
+test("visibleRunIdsWindow returns only the newest visibleCount turns and reports hiddenCount", () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `r${i + 1}`);
+  const first = visibleRunIdsWindow(ids, INITIAL_VISIBLE_TURNS);
+  assert.equal(INITIAL_VISIBLE_TURNS >= 5 && INITIAL_VISIBLE_TURNS <= 10, true);
+  assert.equal(first.runIds.length, INITIAL_VISIBLE_TURNS);
+  assert.equal(first.runIds[0], `r${20 - INITIAL_VISIBLE_TURNS + 1}`);
+  assert.equal(first.runIds[first.runIds.length - 1], "r20");
+  assert.equal(first.hiddenCount, 20 - INITIAL_VISIBLE_TURNS);
+  assert.equal(first.hasOlder, true);
+
+  const all = visibleRunIdsWindow(ids, 25);
+  assert.deepEqual(all.runIds, ids);
+  assert.equal(all.hiddenCount, 0);
+  assert.equal(all.hasOlder, false);
+
+  const empty = visibleRunIdsWindow([], INITIAL_VISIBLE_TURNS);
+  assert.deepEqual(empty.runIds, []);
+  assert.equal(empty.hiddenCount, 0);
+  assert.equal(empty.hasOlder, false);
+});
+
+test("nextVisibleTurnCount increments by pageSize and clamps to totalCount", () => {
+  assert.equal(nextVisibleTurnCount(8, 20, 8), 16);
+  assert.equal(nextVisibleTurnCount(16, 20, 8), 20);
+  assert.equal(nextVisibleTurnCount(20, 20, 8), 20);
+  assert.equal(nextVisibleTurnCount(8, 25), Math.min(25, 8 + OLDER_TURNS_PAGE_SIZE));
+});
+
+test("isNearTop returns true when scrollTop is within threshold of top", () => {
+  assert.equal(isNearTop({ scrollTop: 0 }), true);
+  assert.equal(isNearTop({ scrollTop: 80 }), true);
+  assert.equal(isNearTop({ scrollTop: 81 }), false);
+  assert.equal(isNearTop({ scrollTop: 50 }, 40), false);
+});
+
+test("preservedScrollTop offsets scrollTop by prepended height delta", () => {
+  assert.equal(preservedScrollTop({ scrollTop: 30, scrollHeight: 1200 }, { scrollHeight: 2400 }), 1230);
+  assert.equal(preservedScrollTop({ scrollTop: 0, scrollHeight: 800 }, { scrollHeight: 800 }), 0);
+  assert.equal(preservedScrollTop({ scrollTop: 10, scrollHeight: 1000 }, { scrollHeight: 900 }), 0);
 });
 
 

@@ -36,19 +36,25 @@ import { prOf } from "strut/jamie/lib/pr";
 import { planConcepts } from "strut/jamie/lib/trace";
 import type { ArtifactRef, ProposalBrief, TurnJob } from "strut/jamie/lib/types";
 import {
+  INITIAL_VISIBLE_TURNS,
+  OLDER_TURNS_PAGE_SIZE,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
   isNearBottom,
+  isNearTop,
   jobSummaryParts,
   mergeProposals,
   newestSettledAt,
+  nextVisibleTurnCount,
+  preservedScrollTop,
   proposalsFromEvents,
   proposalsFromJobUpdates,
   pruneSeenThreads,
   threadCardsForRuns,
   turnRunsFor,
+  visibleRunIdsWindow,
   type ChangedThread,
   type JobRunEntry,
   type SeenThreadsState,
@@ -124,14 +130,32 @@ function useJamie(about: string, open: boolean, onSent?: (info: { session: strin
     },
   });
   const current = threads.data?.threads.find((t) => t.session === thread);
-  // The open conversation's turns, each read once — a settled run never changes.
+  const allRunIds = current?.runIds ?? [];
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_TURNS);
+  const prevThreadLenRef = useRef<{ session: string; len: number }>({ session: thread, len: 0 });
+  useEffect(() => {
+    const prev = prevThreadLenRef.current;
+    if (prev.session !== thread) {
+      prevThreadLenRef.current = { session: thread, len: allRunIds.length };
+      setVisibleCount(INITIAL_VISIBLE_TURNS);
+      return;
+    }
+    if (prev.len > 0 && allRunIds.length > prev.len) {
+      const delta = allRunIds.length - prev.len;
+      setVisibleCount((v) => v + delta);
+    }
+    prevThreadLenRef.current = { session: thread, len: allRunIds.length };
+  }, [thread, allRunIds.length]);
+  // Only fetch the newest window of turns on open; older turns load on demand as the user scrolls up.
+  const visibleWindow = useMemo(() => visibleRunIdsWindow(allRunIds, visibleCount), [allRunIds, visibleCount]);
   const reads = useQueries({
-    queries: (current?.runIds ?? []).map((runId) => ({
+    queries: visibleWindow.runIds.map((runId) => ({
       queryKey: ["ic", "jamie-turn", runId],
       queryFn: () => client.run<RunSummary>("run/get", { workflow: ASSISTANT, runId }),
       staleTime: Infinity,
     })),
   });
+  const loadingOlder = reads.some((q) => q.isLoading);
   const history = useMemo(() => reads.map((q) => q.data).filter((r): r is RunSummary => !!r), [reads.map((q) => `${q.data?.runId}:${q.data?.status}`).join(",")]);
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const aboutRef = useRef(about);
@@ -147,6 +171,15 @@ function useJamie(about: string, open: boolean, onSent?: (info: { session: strin
     threadsLoading: threads.isLoading,
     threadsError: threads.error ? say(threads.error) : null,
     history,
+    hasOlder: visibleWindow.hasOlder,
+    hiddenCount: visibleWindow.hiddenCount,
+    totalTurns: allRunIds.length,
+    loadingOlder,
+    loadOlder: () => {
+      if (!visibleWindow.hasOlder || loadingOlder) return false;
+      setVisibleCount((v) => nextVisibleTurnCount(v, allRunIds.length, OLDER_TURNS_PAGE_SIZE));
+      return true;
+    },
     sent: live,
     allSent: sent,
     refusal,
@@ -156,10 +189,12 @@ function useJamie(about: string, open: boolean, onSent?: (info: { session: strin
     settled: () => void threads.refetch(),
     open: (session: string) => {
       setRefusal(null);
+      if (session !== thread) setVisibleCount(INITIAL_VISIBLE_TURNS);
       setThread(session);
     },
     newChat: () => {
       setRefusal(null);
+      setVisibleCount(INITIAL_VISIBLE_TURNS);
       setThread(newSession());
     },
     /** Send a turn. The message shows at once; true when the launch was taken. `session` sends it into that
@@ -829,7 +864,7 @@ function LiveTurn({ turn, onSettled, actions }: { turn: Sent; onSettled: () => v
     if (ended) onSettled();
   }, [ended]);
   return (
-    <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-status={turn.error ? "error" : run.data?.status ?? "sending"}>
+    <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-run-id={turn.runId ?? ""} data-status={turn.error ? "error" : run.data?.status ?? "sending"}>
       <You text={turn.prompt} details={actions.details} run={run.data} />
       {turn.error ? <Notice tone="error">Not sent: {turn.error}</Notice> : run.data && ended ? <Reply run={run.data} {...actions} /> : <Working stopping={actions.stopping || run.data?.status === "cancelling"} />}
     </div>
@@ -844,7 +879,7 @@ function PastTurn({ run, actions }: { run: RunSummary; actions: TurnActions }) {
     if (actions.onStatus) actions.onStatus(now.runId, now);
   }, [now.runId, now.status]);
   return (
-    <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-status={now.status}>
+    <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-run-id={now.runId} data-status={now.status}>
       <You text={promptOf(now)} details={actions.details} run={now} />
       <Reply run={now} {...actions} />
     </div>
@@ -975,6 +1010,74 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
   const pinnedToBottomRef = useRef(true);
   const focusingJobRef = useRef(false);
   const lastScrollTopRef = useRef(0);
+  const prependAnchorRef = useRef<{
+    runId: string;
+    offsetFromTop: number;
+    scrollTop: number;
+    scrollHeight: number;
+    startedAt: number;
+    settleTimer: number | null;
+  } | null>(null);
+  const clearPrependAnchor = () => {
+    if (prependAnchorRef.current?.settleTimer != null) {
+      window.clearTimeout(prependAnchorRef.current.settleTimer);
+    }
+    prependAnchorRef.current = null;
+  };
+  const schedulePrependAnchorClear = (delayMs = 1500) => {
+    const anchor = prependAnchorRef.current;
+    if (!anchor) return;
+    if (anchor.settleTimer != null) window.clearTimeout(anchor.settleTimer);
+    const remaining = Math.max(0, 5000 - (Date.now() - anchor.startedAt));
+    anchor.settleTimer = window.setTimeout(() => {
+      prependAnchorRef.current = null;
+    }, Math.min(delayMs, remaining));
+  };
+  const restorePrependAnchor = () => {
+    const el = scroller.current;
+    const anchor = prependAnchorRef.current;
+    if (!el || !anchor) return;
+    const target = el.querySelector<HTMLElement>(`[data-testid="ic-jamie-turn"][data-run-id="${CSS.escape(anchor.runId)}"]`);
+    if (target) {
+      const currentOffset = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const delta = currentOffset - anchor.offsetFromTop;
+      if (Math.abs(delta) > 0.5) {
+        el.scrollTop = Math.max(0, el.scrollTop + delta);
+        lastScrollTopRef.current = el.scrollTop;
+        schedulePrependAnchorClear(1500);
+      }
+    } else if (el.scrollHeight !== anchor.scrollHeight) {
+      el.scrollTop = preservedScrollTop(
+        { scrollTop: anchor.scrollTop, scrollHeight: anchor.scrollHeight },
+        { scrollHeight: el.scrollHeight },
+      );
+      anchor.scrollTop = el.scrollTop;
+      anchor.scrollHeight = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      schedulePrependAnchorClear(1500);
+    }
+  };
+  const triggerLoadOlder = () => {
+    if (!jamie.hasOlder || jamie.loadingOlder) return;
+    const el = scroller.current;
+    if (el) {
+      const firstTurn = el.querySelector<HTMLElement>(`[data-testid="ic-jamie-turn"][data-run-id]`);
+      const runId = firstTurn?.getAttribute("data-run-id") ?? "";
+      if (runId && firstTurn) {
+        clearPrependAnchor();
+        prependAnchorRef.current = {
+          runId,
+          offsetFromTop: firstTurn.getBoundingClientRect().top - el.getBoundingClientRect().top,
+          scrollTop: el.scrollTop,
+          scrollHeight: el.scrollHeight,
+          startedAt: Date.now(),
+          settleTimer: null,
+        };
+      }
+    }
+    pinnedToBottomRef.current = false;
+    jamie.loadOlder();
+  };
   const count = jamie.history.length + jamie.sent.length;
   const currentThread = jamie.threads.find((t) => t.session === jamie.thread);
   const title = currentThread?.title;
@@ -1094,7 +1197,10 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     }, 160);
   };
 
-  useEffect(() => () => cancelClosePreview(), []);
+  useEffect(() => () => {
+    cancelClosePreview();
+    clearPrependAnchor();
+  }, []);
   useEffect(() => {
     if (listing || !hasChanges) {
       cancelClosePreview();
@@ -1116,6 +1222,7 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
   const openCanvasThread = (session: string, lastAt?: string) => {
     cancelClosePreview();
     setPreviewOpen(false);
+    clearPrependAnchor();
     focusingJobRef.current = false;
     pinnedToBottomRef.current = true;
     markSeen(session, lastAt);
@@ -1138,6 +1245,7 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
   const [jobsByTurn, setJobsByTurn] = useState<Record<string, TurnJob[]>>({});
   useEffect(() => {
     setListing(false);
+    clearPrependAnchor();
     focusingJobRef.current = false;
     pinnedToBottomRef.current = true;
     setLiveRuns({});
@@ -1225,18 +1333,38 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
   };
 
   const sentRunIds = jamie.sent.map((s) => s.runId ?? "").join(",");
+  const historyRunIds = jamie.history.map((r) => r.runId).join(",");
+  const loadOlderRef = useRef({ hasOlder: jamie.hasOlder, loadingOlder: jamie.loadingOlder, loadOlder: jamie.loadOlder });
+  loadOlderRef.current = { hasOlder: jamie.hasOlder, loadingOlder: jamie.loadingOlder, loadOlder: jamie.loadOlder };
 
   // Keep the chat scrolled to the bottom on thread open, new messages, and async content hydration
   // (replies settling, job cards/summaries/deliverables expanding), unless the user scrolled up or
-  // is jumping to a specific job card from "Working now".
+  // is jumping to a specific job card from "Working now". When prepending older turns, keep the
+  // previously-topmost turn anchored in place so scroll position stays steady.
   useLayoutEffect(() => {
     if (listing) return;
+    if (prependAnchorRef.current) {
+      restorePrependAnchor();
+      return;
+    }
     const el = scroller.current;
     if (el && pinnedToBottomRef.current && !focusingJobRef.current) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
     }
-  }, [jamie.thread, listing, count, sentRunIds]);
+  }, [jamie.thread, listing, count, sentRunIds, historyRunIds, jamie.loadingOlder]);
+
+  useEffect(() => {
+    const anchor = prependAnchorRef.current;
+    if (!anchor || jamie.loadingOlder) return;
+    schedulePrependAnchorClear(1500);
+    return () => {
+      if (anchor.settleTimer != null) {
+        window.clearTimeout(anchor.settleTimer);
+        anchor.settleTimer = null;
+      }
+    };
+  }, [jamie.loadingOlder, historyRunIds]);
 
   useEffect(() => {
     if (listing) return;
@@ -1245,6 +1373,10 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     if (!el || !inner) return;
 
     const snap = () => {
+      if (prependAnchorRef.current) {
+        restorePrependAnchor();
+        return;
+      }
       if (pinnedToBottomRef.current && !focusingJobRef.current) {
         el.scrollTop = el.scrollHeight;
         lastScrollTopRef.current = el.scrollTop;
@@ -1270,20 +1402,28 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
       focusingJobRef.current = false;
       return;
     }
+    clearPrependAnchor();
     focusingJobRef.current = true;
     pinnedToBottomRef.current = false;
     let tries = 0;
     const t = window.setInterval(() => {
       const card = scroller.current?.querySelector<HTMLElement>(`[data-testid="job-card"][data-job="${CSS.escape(focus.job)}"]`);
-      if (card || ++tries > 40) window.clearInterval(t);
-      if (!card) return;
-      card.scrollIntoView({ block: "center" });
-      card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
+      if (card) {
+        window.clearInterval(t);
+        card.scrollIntoView({ block: "center" });
+        card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
+        return;
+      }
+      if (loadOlderRef.current.hasOlder && !loadOlderRef.current.loadingOlder) {
+        loadOlderRef.current.loadOlder();
+      }
+      if (++tries > 40) window.clearInterval(t);
     }, 250);
     return () => window.clearInterval(t);
   }, [focus?.n, focus?.inThread]);
 
   const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
+    clearPrependAnchor();
     focusingJobRef.current = false;
     pinnedToBottomRef.current = true;
     setListing(false);
@@ -1355,6 +1495,7 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
           onClick={() => {
             cancelClosePreview();
             setPreviewOpen(false);
+            clearPrependAnchor();
             focusingJobRef.current = false;
             pinnedToBottomRef.current = true;
             setListing(false);
@@ -1435,12 +1576,19 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
             ref={scroller}
             className="flex-1 overflow-y-auto p-3"
             data-testid="ic-jamie-thread"
+            onWheel={() => clearPrependAnchor()}
+            onTouchStart={() => clearPrependAnchor()}
+            onPointerDown={() => clearPrependAnchor()}
             onScroll={() => {
               const el = scroller.current;
               if (!el) return;
               const prevTop = lastScrollTopRef.current;
               const curTop = el.scrollTop;
               lastScrollTopRef.current = curTop;
+              const userScrolled = Math.abs(curTop - prevTop) > 1;
+              if (userScrolled && prependAnchorRef.current) {
+                clearPrependAnchor();
+              }
               if (isNearBottom(el)) {
                 pinnedToBottomRef.current = true;
                 focusingJobRef.current = false;
@@ -1449,9 +1597,32 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                 // the viewport must not break auto-scroll-to-bottom.
                 pinnedToBottomRef.current = false;
               }
+              if (curTop < prevTop - 1 && isNearTop(el) && jamie.hasOlder && !jamie.loadingOlder && !pinnedToBottomRef.current) {
+                triggerLoadOlder();
+              }
             }}
           >
             <div ref={contentRef} className="space-y-3">
+            {(jamie.hasOlder || (jamie.loadingOlder && jamie.history.length > 0)) && (
+              <div className="flex justify-center pb-1" data-testid="ic-jamie-older-bar">
+                <button
+                  type="button"
+                  disabled={jamie.loadingOlder}
+                  onClick={triggerLoadOlder}
+                  data-testid="ic-jamie-load-older"
+                  className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-60"
+                >
+                  {jamie.loadingOlder ? (
+                    <>
+                      <Loader2 className="size-3 animate-spin" />
+                      <span>Loading older messages…</span>
+                    </>
+                  ) : (
+                    <span>Load older messages ({jamie.hiddenCount} earlier)</span>
+                  )}
+                </button>
+              </div>
+            )}
             {focus && !focus.inThread && focus.runId && (
               <div className="space-y-1" data-testid="ic-jamie-focus">
                 <span className="sb-meta">Working now</span>

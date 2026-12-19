@@ -4,6 +4,7 @@
 // dependent / prerequisite features.
 import { goalOf, type Card, type Plan, type State } from "./plan";
 import type { Ask, Brainstorms } from "./brainstorm";
+import type { Why } from "./why";
 
 export type ContextTarget =
   | { kind: "feature"; card: Card }
@@ -66,6 +67,8 @@ export interface ContextMenuItem {
   submenu?: "status" | "move" | "add-option";
   highlight?: boolean;
   danger?: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export interface ContextMenuSpec {
@@ -127,12 +130,85 @@ export function otherMilestonesForFeature(plan: Plan, featureId: string): Milest
   return initiativeMilestones(plan, initId).filter((m) => m.id !== currentMs);
 }
 
+/** Resolve the owning Initiative ref_id for a context menu target, or null when none exists. */
+export function initiativeOfTarget(plan: Plan, target: ContextTarget, goalId: string | null): string | null {
+  switch (target.kind) {
+    case "initiative":
+      return target.card.id;
+    case "initiative-bg":
+      return target.initiative.id;
+    case "milestone":
+    case "feature":
+      return goalOf(plan, target.card.id);
+    case "question": {
+      const about = target.ask.about;
+      if (about) {
+        const card = plan.cards[about];
+        if (card?.role === "goal") return about;
+        const owner = goalOf(plan, about);
+        if (owner) return owner;
+      }
+      return goalId;
+    }
+    case "home-bg":
+      return null;
+  }
+}
+
+/** Whether an initiative has at least one live, non-dropped requirement (required by `brainstorm-check`). */
+export function hasActiveRequirements(why: Why | null | undefined, initiativeId: string | null | undefined): boolean {
+  if (!why || !initiativeId) return false;
+  for (const storyId of why.byGoal[initiativeId] ?? []) {
+    const story = why.stories[storyId];
+    if (!story) continue;
+    for (const reqId of story.requirements) {
+      const req = why.requirements[reqId];
+      if (req && req.status !== "dropped") return true;
+    }
+  }
+  return false;
+}
+
+/** Why "Brainstorm with Jamie" / "Work through it with Jamie" will not start a brainstorm, or undefined when ready. */
+export function jamieBrainstormDisabledReason(opts: {
+  plan: Plan;
+  target: ContextTarget;
+  goalId: string | null;
+  why?: Why | null;
+  whyLoading?: boolean;
+  jamieAvailable?: boolean;
+}): string | undefined {
+  if (opts.jamieAvailable === false) return "Jamie is not available here";
+  if (opts.whyLoading && !opts.why) return "Loading requirements…";
+  if (opts.why === undefined) return undefined;
+  const initId = initiativeOfTarget(opts.plan, opts.target, opts.goalId);
+  if (!initId) return "Not linked to an initiative";
+  if (!hasActiveRequirements(opts.why, initId)) return "Add at least one requirement first";
+  return undefined;
+}
+
 /** Compute the contextual menu specification for a resolved target. */
 export function buildContextMenuSpec(
   target: ContextTarget,
-  opts: { plan: Plan; goalId: string | null },
+  opts: {
+    plan: Plan;
+    goalId: string | null;
+    why?: Why | null;
+    whyLoading?: boolean;
+    jamieAvailable?: boolean;
+  },
 ): ContextMenuSpec {
   const { plan, goalId } = opts;
+  const bsDisabledReason = jamieBrainstormDisabledReason({
+    plan,
+    target,
+    goalId,
+    why: opts.why,
+    whyLoading: opts.whyLoading,
+    jamieAvailable: opts.jamieAvailable,
+  });
+  const jamieBrainstormItem = (id: "brainstorm-jamie" | "work-through-jamie", label: string): ContextMenuItem =>
+    bsDisabledReason ? { id, label, disabled: true, disabledReason: bsDisabledReason } : { id, label };
 
   switch (target.kind) {
     case "feature": {
@@ -156,7 +232,7 @@ export function buildContextMenuSpec(
           stateGroup,
           [
             { id: "implement-jamie", label: "Implement with Jamie" },
-            { id: "brainstorm-jamie", label: "Brainstorm with Jamie" },
+            jamieBrainstormItem("brainstorm-jamie", "Brainstorm with Jamie"),
             { id: "ask-jamie", label: "Ask Jamie about this" },
           ],
           [{ id: "delete", label: "Delete", danger: true }],
@@ -177,7 +253,7 @@ export function buildContextMenuSpec(
           ],
           [{ id: "change-status", label: "Change status", submenu: "status" }],
           [
-            { id: "brainstorm-jamie", label: "Brainstorm with Jamie" },
+            jamieBrainstormItem("brainstorm-jamie", "Brainstorm with Jamie"),
             { id: "ask-jamie", label: "Ask Jamie about this" },
           ],
           [{ id: "delete", label: "Delete", danger: true }],
@@ -198,7 +274,7 @@ export function buildContextMenuSpec(
           ],
           [{ id: "change-status", label: "Change status", submenu: "status" }],
           [
-            { id: "brainstorm-jamie", label: "Brainstorm with Jamie" },
+            jamieBrainstormItem("brainstorm-jamie", "Brainstorm with Jamie"),
             { id: "ask-jamie", label: "Ask Jamie about this" },
           ],
           [{ id: "delete", label: "Delete", danger: true }],
@@ -215,7 +291,7 @@ export function buildContextMenuSpec(
           [
             { id: "open-brainstorm-pill", label: "Open brainstorm", highlight: true },
             { id: "add-option", label: "Add option", submenu: "add-option" },
-            { id: "work-through-jamie", label: "Work through it with Jamie" },
+            jamieBrainstormItem("work-through-jamie", "Work through it with Jamie"),
           ],
           [{ id: "delete", label: "Delete", danger: true }],
         ],
@@ -240,7 +316,7 @@ export function buildContextMenuSpec(
             ...(hasMilestones ? [{ id: "add-feature" as const, label: "Add feature" }] : []),
           ],
           [
-            { id: "brainstorm-jamie", label: "Brainstorm with Jamie" },
+            jamieBrainstormItem("brainstorm-jamie", "Brainstorm with Jamie"),
             { id: "ask-jamie", label: "Ask Jamie about this" },
           ],
         ],

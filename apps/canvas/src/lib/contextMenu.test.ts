@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildPlan, PLAN, type Plan } from "./plan";
 import type { Brainstorms } from "./brainstorm";
+import { buildWhy, WHY, type Why } from "./why";
 import {
   buildContextMenuSpec,
   currentStatusChoice,
   featureCreateDefaults,
+  hasActiveRequirements,
+  jamieBrainstormDisabledReason,
   resolveContextTarget,
 } from "./contextMenu";
 
@@ -211,4 +214,89 @@ test("featureCreateDefaults defaults milestone and step for dependent and prereq
     depLink: { kind: "dependent", featureId: "f2", featureTitle: "Receipt email" },
   });
   assert.deepEqual(unsequenced, { milestoneId: "m2", sequence: "" });
+});
+
+function sampleWhy(plan: Plan): Why {
+  return buildWhy(
+    {
+      briefs: [],
+      stories: [
+        { ref_id: "s1", name: "Checkout story", properties: { text: "As a buyer, I want fast checkout.", status: "accepted" } },
+        { ref_id: "s2", name: "Dropped story", properties: { text: "As a buyer, I want fax receipts.", status: "proposed" } },
+      ],
+      requirements: [
+        { ref_id: "r1", name: "Fast pay", properties: { text: "Checkout finishes in under 10s", status: "proposed" } },
+        { ref_id: "r2", name: "Fax req", properties: { text: "Send fax receipt", status: "dropped" } },
+      ],
+    },
+    [
+      { source: "i1", target: "s1", edge_type: "HAS_STORY" },
+      { source: "s1", target: "r1", edge_type: "HAS_REQUIREMENT" },
+      { source: "i2", target: "s2", edge_type: "HAS_STORY" },
+      { source: "s2", target: "r2", edge_type: "HAS_REQUIREMENT" },
+    ],
+    plan,
+    WHY,
+  );
+}
+
+test("Brainstorm with Jamie is disabled when the initiative has no non-dropped requirements and enabled when it has one", () => {
+  const plan = samplePlan();
+  const why = sampleWhy(plan);
+
+  assert.equal(hasActiveRequirements(why, "i1"), true);
+  assert.equal(hasActiveRequirements(why, "i2"), false);
+
+  // Initiative with only dropped requirements -> disabled on initiative and initiative-bg
+  const initEmpty = resolveContextTarget({ plan, clickedId: "i2", goalId: null })!;
+  const initEmptySpec = buildContextMenuSpec(initEmpty, { plan, goalId: null, why, jamieAvailable: true });
+  const initEmptyBs = initEmptySpec.sections.flat().find((i) => i.id === "brainstorm-jamie")!;
+  assert.equal(initEmptyBs.disabled, true);
+  assert.equal(initEmptyBs.disabledReason, "Add at least one requirement first");
+
+  const bgEmpty = resolveContextTarget({ plan, clickedId: null, goalId: "i2" })!;
+  const bgEmptySpec = buildContextMenuSpec(bgEmpty, { plan, goalId: "i2", why, jamieAvailable: true });
+  assert.equal(bgEmptySpec.sections.flat().find((i) => i.id === "brainstorm-jamie")?.disabled, true);
+
+  // Initiative with active requirement -> enabled across initiative, milestone, feature, bg, and question
+  for (const [clickedId, goalId, itemId] of [
+    ["i1", null, "brainstorm-jamie"],
+    [null, "i1", "brainstorm-jamie"],
+    ["m1", "i1", "brainstorm-jamie"],
+    ["f1", "i1", "brainstorm-jamie"],
+    ["q1", "i1", "work-through-jamie"],
+  ] as const) {
+    const target = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId, goalId })!;
+    const spec = buildContextMenuSpec(target, { plan, goalId, why, jamieAvailable: true });
+    const item = spec.sections.flat().find((i) => i.id === itemId)!;
+    assert.equal(item.disabled, undefined, `${itemId} should be enabled when i1 has active requirements`);
+  }
+
+  // Feature/milestone/question under an initiative with no requirements -> disabled
+  const emptyWhy = buildWhy({ briefs: [], stories: [], requirements: [] }, [], plan, WHY);
+  for (const [clickedId, goalId, itemId] of [
+    ["m1", "i1", "brainstorm-jamie"],
+    ["f1", "i1", "brainstorm-jamie"],
+    ["q1", "i1", "work-through-jamie"],
+  ] as const) {
+    const target = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId, goalId })!;
+    const spec = buildContextMenuSpec(target, { plan, goalId, why: emptyWhy, jamieAvailable: true });
+    const item = spec.sections.flat().find((i) => i.id === itemId)!;
+    assert.equal(item.disabled, true, `${itemId} should be disabled when initiative has no requirements`);
+  }
+});
+
+test("Brainstorm with Jamie is disabled when Jamie is unavailable or requirements are still loading", () => {
+  const plan = samplePlan();
+  const why = sampleWhy(plan);
+  const target = resolveContextTarget({ plan, clickedId: "f1", goalId: "i1" })!;
+
+  assert.equal(
+    jamieBrainstormDisabledReason({ plan, target, goalId: "i1", why, jamieAvailable: false }),
+    "Jamie is not available here",
+  );
+  assert.equal(
+    jamieBrainstormDisabledReason({ plan, target, goalId: "i1", why: null, whyLoading: true, jamieAvailable: true }),
+    "Loading requirements…",
+  );
 });

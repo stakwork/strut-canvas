@@ -359,5 +359,57 @@ export function isNearBottom(
   return remaining <= Math.max(0, threshold);
 }
 
+/** Number of most-recent turns fetched and rendered when opening a chat. */
+export const INITIAL_VISIBLE_TURNS = 8;
+
+/** Number of older turns loaded per scroll-up batch. */
+export const OLDER_TURNS_PAGE_SIZE = 8;
+
+/** Distance from the top edge (px) that triggers loading older turns on scroll. */
+export const LOAD_OLDER_SCROLL_THRESHOLD = 80;
+
+/**
+ * Slice a thread's oldest-first `runIds` down to the newest `visibleCount` turns,
+ * reporting how many older turns remain unloaded.
+ */
+export function visibleRunIdsWindow(
+  allRunIds: readonly string[],
+  visibleCount: number,
+): { runIds: string[]; hiddenCount: number; hasOlder: boolean } {
+  const safeVisible = Math.max(0, Math.floor(visibleCount));
+  const start = Math.max(0, allRunIds.length - safeVisible);
+  return {
+    runIds: allRunIds.slice(start),
+    hiddenCount: start,
+    hasOlder: start > 0,
+  };
+}
+
+/** Next `visibleCount` after loading one more batch of older turns. */
+export function nextVisibleTurnCount(
+  currentVisible: number,
+  totalCount: number,
+  pageSize = OLDER_TURNS_PAGE_SIZE,
+): number {
+  const step = Math.max(1, Math.floor(pageSize));
+  return Math.min(Math.max(0, totalCount), Math.max(0, Math.floor(currentVisible)) + step);
+}
+
+/** True when a scroll container is within `threshold` px of its top edge. */
+export function isNearTop(
+  metrics: { scrollTop: number },
+  threshold = LOAD_OLDER_SCROLL_THRESHOLD,
+): boolean {
+  return metrics.scrollTop <= Math.max(0, threshold);
+}
+
+/** Compute the adjusted `scrollTop` that keeps the viewport steady after prepending content above it. */
+export function preservedScrollTop(
+  before: { scrollTop: number; scrollHeight: number },
+  after: { scrollHeight: number },
+): number {
+  return Math.max(0, before.scrollTop + (after.scrollHeight - before.scrollHeight));
+}
+
 
 

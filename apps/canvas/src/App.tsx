@@ -545,7 +545,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const { plan, about: proposalAbout } = usePlanWithPencils(data?.plan, proposals?.records);
   const base = data?.plan;
   const b = useBrainstorms(base, revs.brainstorm).data;
-  const why = useWhy(base, revs.why).data;
+  const whyQuery = useWhy(base, revs.why);
+  const why = whyQuery.data;
   const allAuthors = useMemo(
     () => [
       ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
@@ -3590,7 +3591,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         (() => {
           const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: ctx.id, goalId: goal });
           if (!target) return null;
-          const spec = buildContextMenuSpec(target, { plan, goalId: goal });
+          const jamieAvailable = !host.public || (Array.isArray(host.runnable) && host.runnable.includes("orchestrator"));
+          const spec = buildContextMenuSpec(target, {
+            plan,
+            goalId: goal,
+            why: why ?? null,
+            whyLoading: whyQuery.isLoading && !why,
+            jamieAvailable,
+          });
           const cardForAction =
             target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
               ? target.card
@@ -3725,14 +3733,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                         <button
                           type="button"
                           role="menuitem"
-                          className={`sb-ctx-item${item.highlight ? " sb-ctx-highlight" : ""}${item.danger ? " sb-ctx-danger" : ""}${isSubOpen ? " ic-active" : ""}`}
+                          disabled={!!item.disabled}
+                          aria-disabled={item.disabled || undefined}
+                          title={item.disabledReason}
+                          className={`sb-ctx-item${item.highlight ? " sb-ctx-highlight" : ""}${item.danger ? " sb-ctx-danger" : ""}${item.disabled ? " sb-ctx-disabled" : ""}${isSubOpen ? " ic-active" : ""}`}
                           data-testid={`ic-ctx-${item.id}`}
                           aria-expanded={item.submenu ? isSubOpen : undefined}
-                          onClick={(e) => runAction(item.id, e)}
+                          onClick={(e) => {
+                            if (item.disabled) return;
+                            runAction(item.id, e);
+                          }}
                         >
                           <span className="sb-ctx-left">
                             {item.highlight && <BranchIcon />}
-                            <span>{item.label}</span>
+                            <span className="sb-ctx-text">
+                              <span>{item.label}</span>
+                              {item.disabled && item.disabledReason && (
+                                <span className="sb-ctx-reason" data-testid={`ic-ctx-${item.id}-reason`}>
+                                  {item.disabledReason}
+                                </span>
+                              )}
+                            </span>
                           </span>
                           {item.submenu && <b aria-hidden="true">{isSubOpen ? "▾" : "▸"}</b>}
                         </button>
