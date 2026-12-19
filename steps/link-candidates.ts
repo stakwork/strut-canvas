@@ -1,5 +1,5 @@
 import { z, defineStep } from "strut";
-import { FEATURE, INITIATIVE, MILESTONE, clip, isTrue, jobsOf, live } from "./_canvas.js";
+import { FEATURE, INITIATIVE, MILESTONE, call, clip, live } from "./_canvas.js";
 import { SIMILAR } from "./_similar.js";
 import { findAll } from "./_upkeep.js";
 
@@ -46,36 +46,13 @@ function similarity(workTokens: Set<string>, cardTokens: Set<string>): number {
   return Math.round((((hits / denom) * 0.6 + (hits / cardTokens.size) * 0.4) * 100)) / 100;
 }
 
-function chatIdsOf(raw: unknown): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return out;
-    for (const item of parsed) {
-      if (typeof item === "string" && item.trim()) out.add(item.trim());
-      else if (item && typeof item === "object" && (item as any).session) {
-        const s = String((item as any).session).trim();
-        if (s) out.add(s);
-      }
-    }
-  } catch { /* ignore */ }
-  return out;
-}
-
-function unlinkedOf(raw: unknown): Set<string> {
-  const out = new Set<string>();
-  if (!raw) return out;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!Array.isArray(parsed)) return out;
-    for (const item of parsed) {
-      const s = String(item ?? "").trim();
-      if (s) out.add(s);
-    }
-  } catch { /* ignore */ }
-  return out;
-}
+const isCanvasArtifact = (a: Record<string, unknown>): boolean => {
+  const kind = String(a["kind"] ?? "");
+  if (kind === "graph" || kind === "prd") return true;
+  const app = a["app"];
+  const appName = typeof app === "string" ? app : (app && typeof app === "object" ? String((app as Record<string, unknown>)["name"] ?? "") : "");
+  return appName === "stadeum/canvas/canvas";
+};
 
 const artifact = z.object({ title: z.string().default(""), kind: z.string().optional(), url: z.string().optional(), summary: z.string().optional() }).passthrough();
 
@@ -83,7 +60,8 @@ export default defineStep({
   type: "stadeum/canvas/link-candidates",
   description:
     "Link's first step for ONE job or Jamie chat, code only (upkeep-scope does it for every job and chat of a pass): matches a job (active/in-progress or finished) or Jamie chat against live Initiatives, Milestones, and Features " +
-    "(preferring the most specific match: Feature > Milestone > Initiative), skipping any card where the id is already linked or in `unlinked_work`. " +
+    "(preferring the most specific match: Feature > Milestone > Initiative), skipping any card a job is already linked to (a card a person unlinked it from is " +
+    "judged again: strut refuses link-apply that link). " +
     "Output { stop, reason, kind, id, job?, session?, state, candidates: [{ ref_id, node_type, name, description, status, score }], cards }.",
   effect: "read",
   input: z.object({
@@ -109,7 +87,7 @@ export default defineStep({
 
     const hay = kind === "chat"
       ? `${cfg.title ?? ""} ${cfg.summary ?? ""}`.trim()
-      : [cfg.title ?? "", ...cfg.artifacts.map((a) => `${a.title} ${a.summary ?? ""}`)].join(" ").trim();
+      : [cfg.title ?? "", ...cfg.artifacts.filter((a) => !isCanvasArtifact(a)).map((a) => `${a.title} ${a.summary ?? ""}`)].join(" ").trim();
     const tokens = tokenize(hay);
     if (!tokens.size) {
       return {
@@ -124,6 +102,13 @@ export default defineStep({
       };
     }
 
+    // The cards a job is linked to already (job/get's links). A chat's are its person's to read: none are left out.
+    const linkedTo = new Set<string>();
+    if (kind === "job") {
+      const v = await call(ctx, "job/get", { job: id }, WHO).catch(() => null);
+      for (const l of (v?.about ?? []) as Array<{ node?: string }>) if (l?.node) linkedTo.add(l.node);
+    }
+
     const scored: Array<{ cand: { ref_id: string; node_type: string; name: string; description: string; status: string; score: number }; rank: number }> = [];
     for (const t of GOAL_TYPES) {
       const nodes = await findAll(ctx, t, { removed_at: null }, WHO, "created_at");
@@ -132,9 +117,7 @@ export default defineStep({
         if (!live(p)) continue;
         const name = String(p["name"] ?? n.name ?? "").trim();
         if (!name) continue;
-        if (unlinkedOf(p["unlinked_work"]).has(id)) continue;
-        if (kind === "job" && jobsOf(p["jobs"]).includes(id)) continue;
-        if (kind === "chat" && chatIdsOf(p["chats"]).has(id)) continue;
+        if (linkedTo.has(n.ref_id)) continue;
         const description = String(p["description"] ?? "").trim();
         const score = similarity(tokens, tokenize(`${name} ${description}`));
         if (score < cfg.threshold) continue;

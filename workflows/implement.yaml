@@ -1,6 +1,6 @@
 description: >-
   Implement a feature: starts the job that builds it, with the feature's brief (its requirements and
-  architecture), and records the job on the feature, so its card shows what the job builds. Where the
+  architecture), linked to the feature (job/start's `about`), so its card shows what the job builds. Where the
   architecture says it is built picks the job: code in a repository is a Code Change job, workflows or an
   app on this strut server a builder job. Refuses a feature with no architecture. dry_run: the brief and
   which job, and nothing started.
@@ -35,15 +35,10 @@ steps:
       workflow: "{{ brief.workflow }}"
       kind: "{{ brief.kind }}"
       repos: "{{ brief.repos }}"
-  - id: record
-    type: job-started
-    depends: start
-    config:
-      feature: "{{ input.feature }}"
-      job: "{{ start.job }}"
+      about: "{{ input.feature }}"
   - id: result
     type: pack
-    depends: [gate, record]
+    depends: [gate, start]
     config:
       dry_run: "{{ input.dry_run }}"
       title: "{{ brief.title }}"

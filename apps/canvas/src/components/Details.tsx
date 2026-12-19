@@ -581,7 +581,6 @@ export function CardDetailsPanel({
   links,
   artifacts,
   workLoading,
-  onOpenChat,
   onPreviewArtifact,
   fromCall,
   onAddChild,
@@ -624,7 +623,6 @@ export function CardDetailsPanel({
   links: CardLink[];
   artifacts?: CardArtifact[];
   workLoading?: boolean;
-  onOpenChat?: (session: string) => void;
   onPreviewArtifact?: (artifact: CardArtifact) => void;
   fromCall?: ReactNode;
   onAddChild?: (role: "group" | "work", parent: Card) => void;
@@ -1201,7 +1199,6 @@ export function CardDetailsPanel({
               artifacts={artifacts}
               loading={workLoading}
               act={act}
-              onOpenChat={onOpenChat}
               onPreviewArtifact={onPreviewArtifact}
               architecture={architecture}
               hideArchitecture

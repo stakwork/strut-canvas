@@ -107,12 +107,10 @@ const promptOf = (r: RunSummary | undefined) => {
 
 /** The viewer's conversations on the canvas: the list, the open one's turns, the ones just sent, and a turn sent with what is picked.
  *  The canvas opens on a new conversation, as the Jamie app does; an earlier one opens from the list and goes on in its own thread. */
-function useJamie(about: string, open: boolean, onSent?: (info: { session: string; prompt: string }) => void) {
+function useJamie(about: string, open: boolean) {
   const host = useHost();
   const client = useStrutClient();
   const [thread, setThread] = useState<string>(newSession);
-  const onSentRef = useRef(onSent);
-  onSentRef.current = onSent;
   const [sent, setSent] = useState<Sent[]>([]);
   const hasLocalInFlightRef = useRef(false);
   hasLocalInFlightRef.current = sent.some((s) => !s.error);
@@ -228,7 +226,6 @@ function useJamie(about: string, open: boolean, onSent?: (info: { session: strin
           ...(attachments ? { attachments } : {}),
         });
         setSent((all) => all.map((s) => (s.key === key ? { ...s, runId: l.runId } : s)));
-        onSentRef.current?.({ session, prompt });
         return true;
       } catch (err) {
         const msg = errorText(err);
@@ -327,8 +324,6 @@ interface DockProps {
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
   status?: string | null;
-  /** Called right after a message is sent from the docked Jamie bar/panel so the canvas can auto-link the chat. */
-  onSent?: (info: { session: string; prompt: string }) => void;
   /** Restored conversation session id from saved canvas view state, applied once when loaded. */
   restoredThread?: string | null;
   /** Notified whenever the active Jamie conversation session changes. */
@@ -355,8 +350,8 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, onSent, restoredThread, onThreadChange, zIndex, onFocusOverlay }: DockProps) {
-  const jamie = useJamie(about, open, onSent);
+function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, restoredThread, onThreadChange, zIndex, onFocusOverlay }: DockProps) {
+  const jamie = useJamie(about, open);
   const client = useStrutClient();
   const appliedRestoredThreadRef = useRef<string | null>(null);
   useEffect(() => {

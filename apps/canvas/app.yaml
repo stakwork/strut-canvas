@@ -5,6 +5,8 @@ description: >-
   it exists on a sheet beside it, what each card's jobs built, and Jamie docked beside the map.
 icon: lightbulb
 entry: src/App.tsx
+# A chat or a job linked to one of these opens the canvas on it (input node=<ref_id>).
+opens: [Initiative, Milestone, Feature]
 grants:
   # ops: every change a person makes. implement: Implement on a feature. summarize: Summarize on a recorded
   # call that has no summary. hand-over: Ask Jamie on a call's action item marks it started.
@@ -20,6 +22,9 @@ grants:
     - stadeum/canvas/work
     - stadeum/canvas/threads
     - stadeum/canvas/linkable
+    # A card's work: the viewer's own chats (and every job) linked to it, and a person linking or unlinking one.
+    - conversation/list
+    - stadeum/canvas/link
     # A recorded call's transcript: the lines voice stored, or an older call's rebuilt from the scribe's turns.
     - stadeum/canvas/transcript
     # The Calls page: every recorded call (call-… job) with who spoke, how long and its summary.

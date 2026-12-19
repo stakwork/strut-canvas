@@ -1,4 +1,4 @@
-claim: A person starts a new Jamie chat linked to a card directly from the card's link picker
+claim: A person starts a new Jamie chat about a card from the card's link picker
 layer: app
 as: admin
 viewport: desktop
@@ -12,4 +12,4 @@ steps:
   - tap: "+ Link chat or job"
   - expect: { selector: ["[data-testid='ic-link-picker']", "[data-testid='ic-start-new-chat']"], text: ["Start new chat"], no_errors: true }
   - tap: { selector: "[data-testid='ic-start-new-chat']" }
-  - expect: { selector: ["[data-testid='ic-jamie']"], text: ["Jamie chats · 1", "New initiative", "manual"], no_errors: true }
+  - expect: { app: strut/jamie }
