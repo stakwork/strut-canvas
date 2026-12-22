@@ -10,12 +10,13 @@
 // It follows a turn as live as a non-first-party app may: long-polling each
 // in-flight turn (`run/get { wait }`), reading its events once settled for
 // jobs and proposals, and reading job updates/proposals for any jobs it started.
-import { Component, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Bot, ExternalLink, Loader2, Square } from "lucide-react";
+import { Bot, ExternalLink, Loader2, Maximize2, Square } from "lucide-react";
 import { assistantJobs, filesData, runKeys, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { CanvasMarkdown as Markdown, LinkedText } from "./CanvasRef";
+import { ConceptProposalModal } from "./ConceptProposalModal";
 import { JobCard, useJob } from "strut/jamie/components/JobCard";
 import { ArtifactCard } from "strut/jamie/components/ArtifactCard";
 import { Deliverables } from "strut/jamie/components/Deliverables";
@@ -39,10 +40,12 @@ import {
   INITIAL_VISIBLE_TURNS,
   OLDER_TURNS_PAGE_SIZE,
   activeRunningRunId,
+  assignSessionProposalsToTurns,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
+  isConceptProposalStep,
   isNearBottom,
   isNearTop,
   isTurnInFlight,
@@ -50,7 +53,9 @@ import {
   mergeProposals,
   newestSettledAt,
   nextVisibleTurnCount,
+  normalizeJamieAppArtifact,
   preservedScrollTop,
+  proposalsForSession,
   proposalsFromEvents,
   proposalsFromJobUpdates,
   pruneSeenThreads,
@@ -501,34 +506,59 @@ function You({ text, details, run }: { text: string; details?: boolean; run?: Ru
   );
 }
 
-/** Renders a ProposalCard from strut/jamie, with a direct link to strut for pending/failed cards
- *  in case this non-first-party app is gated from calling proposal/decide directly. */
+/** Context callback to open any proposal card in a spacious modal over the canvas. */
+const ProposalExpandCtx = createContext<((brief: ProposalBrief) => void) | null>(null);
+
+/** Renders a ProposalCard from strut/jamie inline, with an Expand button to open Concept/editable
+ *  proposals in a spacious modal and a direct link to strut for pending/failed cards. */
 function CanvasProposalCard({ brief }: { brief: ProposalBrief }) {
   const host = useHost();
+  const onExpand = useContext(ProposalExpandCtx);
   const actionable = brief.status === "pending" || brief.status === "failed";
+  const canExpand =
+    !!onExpand &&
+    (isConceptProposalStep(brief.step) ||
+      !!brief.card?.editable?.length ||
+      !!brief.card?.fields?.some((f) => f.kind === "diff"));
   return (
-    <div className="space-y-1" data-testid="ic-proposal-wrap">
+    <div className="space-y-1" data-testid="ic-proposal-wrap" data-proposal-id={brief.id}>
       <ProposalCard brief={brief} />
-      {actionable && (
-        <div className="flex justify-end px-1">
-          <button
-            type="button"
-            onClick={() => void host.openLink(brief.url || `/proposals/${encodeURIComponent(brief.id)}`)}
-            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-          >
-            <ExternalLink className="size-3" />
-            Open in strut to decide
-          </button>
+      {(canExpand || actionable) && (
+        <div className="flex items-center justify-between gap-2 px-1">
+          {canExpand ? (
+            <button
+              type="button"
+              onClick={() => onExpand!(brief)}
+              data-testid="ic-proposal-expand"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:underline"
+            >
+              <Maximize2 className="size-3" />
+              Open in modal
+            </button>
+          ) : (
+            <span />
+          )}
+          {actionable && (
+            <button
+              type="button"
+              onClick={() => void host.openLink(brief.url || `/proposals/${encodeURIComponent(brief.id)}`)}
+              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+            >
+              <ExternalLink className="size-3" />
+              Open in Strut
+            </button>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-/** Reads proposals emitted by a job started in this turn (from job/updates for this runId, plus proposal/list on the job's newest card). */
-function JobProposals({ job, runId, includeListed, settled, exclude }: { job: string; runId: string; includeListed: boolean; settled?: boolean; exclude: ReadonlySet<string> }) {
+/** Reads proposals emitted by a job started in this turn (from the job's run/events, live job/updates, and proposal/list). */
+function JobProposals({ job, workflow, runId, includeListed, settled, exclude }: { job: string; workflow?: string; runId: string; includeListed: boolean; settled?: boolean; exclude: ReadonlySet<string> }) {
   const client = useStrutClient();
   const { updates } = useJobUpdates(job, { live: false });
+  const jobEvents = useRunEvents(workflow ?? "job", runId, { enabled: !!settled && !!runId });
   const listed = useQuery({
     queryKey: ["ic", "job-proposals", job, settled ? "done" : "live"],
     enabled: includeListed,
@@ -536,10 +566,11 @@ function JobProposals({ job, runId, includeListed, settled, exclude }: { job: st
     staleTime: 15_000,
   });
   const proposals = useMemo(() => {
+    const fromEvents = proposalsFromEvents(jobEvents.data);
     const fromUpdates = proposalsFromJobUpdates(updates, runId);
     const fromList = includeListed ? (listed.data?.proposals ?? []) : [];
-    return mergeProposals(fromUpdates, fromList).filter((p) => !exclude.has(p.id));
-  }, [updates, runId, includeListed, listed.data, exclude]);
+    return mergeProposals(fromEvents, fromUpdates, fromList).filter((p) => !exclude.has(p.id));
+  }, [jobEvents.data, updates, runId, includeListed, listed.data, exclude]);
   if (!proposals.length) return null;
   return (
     <>
@@ -770,7 +801,7 @@ function TrackedJob({
           card={({ artifact }, opened) => <ArtifactCard key={`${job}:${artifact.id}`} artifact={artifact} runs={jobRuns} job={job} defaultOpen={!!opened} />}
         />
       )}
-      <JobProposals job={job} runId={turn.runId} includeListed={follows} settled={ended} exclude={excludeProposals} />
+      <JobProposals job={job} workflow={turn.workflow} runId={turn.runId} includeListed={follows} settled={ended} exclude={excludeProposals} />
       <SpawnedImplementJobs
         parentJob={job}
         parentRunId={turn.runId}
@@ -791,14 +822,18 @@ interface ReplyProps {
   onRetry?: (prompt: string) => Promise<unknown>;
   onJobsSeen?: (runId: string, jobs: TurnJob[]) => void;
   newestJobRun?: ReadonlyMap<string, string>;
+  extraProposals?: readonly ProposalBrief[];
 }
 
 /** What a turn came back with: reply, ask, secret box, error/sign-in/stopped states, jobs, approval cards, and deliverables. */
-function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, onRetry, onJobsSeen, newestJobRun }: ReplyProps) {
+function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, onRetry, onJobsSeen, newestJobRun, extraProposals }: ReplyProps) {
   const ended = !isTurnInFlight(run);
   const events = useRunEvents(ASSISTANT, run.runId, { enabled: ended && run.status === "success" });
   const jobs = useMemo<TurnJob[]>(() => assistantJobs(events.data), [events.data]);
-  const eventProposals = useMemo(() => proposalsFromEvents(events.data), [events.data]);
+  const eventProposals = useMemo(
+    () => mergeProposals(proposalsFromEvents(events.data), extraProposals ?? []),
+    [events.data, extraProposals],
+  );
   const eventProposalIds = useMemo(() => new Set(eventProposals.map((p) => p.id)), [eventProposals]);
 
   useEffect(() => {
@@ -808,7 +843,7 @@ function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, o
   const out = (run.output ?? {}) as { text?: unknown; ask?: unknown; artifacts?: unknown };
   const text = typeof out.text === "string" ? out.text : "";
   const ask = useMemo(() => extractAsk(out.ask), [out.ask]);
-  const rawArtifacts = Array.isArray(out.artifacts) ? (out.artifacts as ArtifactRef[]) : [];
+  const rawArtifacts = Array.isArray(out.artifacts) ? (out.artifacts as ArtifactRef[]).map(normalizeJamieAppArtifact) : [];
   const artifacts = useMemo(() => rawArtifacts.filter(carded), [rawArtifacts]);
   const runs = useMemo(() => turnRunsFor(run.runId, jobs, ASSISTANT), [run.runId, jobs]);
   const prJob = jobs.length === 1 ? jobs[0]!.job : undefined;
@@ -912,6 +947,7 @@ interface TurnActions {
   onRetry?: (prompt: string) => Promise<unknown>;
   onJobsSeen?: (runId: string, jobs: TurnJob[]) => void;
   newestJobRun?: ReadonlyMap<string, string>;
+  extraProposals?: readonly ProposalBrief[];
 }
 
 /** A turn this page just sent: its words at once, the working card, then — the moment its run ends (`run/get { wait }`) — the reply. */
@@ -1048,7 +1084,9 @@ const EMPTY_SEEN_STATE: SeenThreadsState = { baselineAt: "", seen: {} };
 
 function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: JamieState; focus: Focus | null; onClose: () => void; zIndex?: number; onFocusOverlay?: () => void }) {
   const host = useHost();
+  const client = useStrutClient();
   const [listing, setListing] = useState(false);
+  const [expandedProposal, setExpandedProposal] = useState<ProposalBrief | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const closePreviewTimer = useRef<number | null>(null);
   const [seenState, setSeenState, { loaded: seenLoaded }] = useAppState<SeenThreadsState>("jamieSeenThreads", EMPTY_SEEN_STATE);
@@ -1347,6 +1385,30 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     [jamie.sent, jamie.history, jamie.sentRuns],
   );
   const runningRun = runningRunId ? (jamie.sentRuns.get(runningRunId) ?? orderedRuns.find((r) => r.runId === runningRunId)) : undefined;
+
+  // Fetch both pending proposals (up to 200, so older pending Concept cards are never buried)
+  // and recent proposals (so applied/rejected cards in this chat stay visible), then match to this thread.
+  const threadProposalsQuery = useQuery({
+    queryKey: ["ic", "thread-proposals", jamie.thread],
+    enabled: !listing,
+    queryFn: async () => {
+      const [pending, recent] = await Promise.all([
+        client.run<{ proposals?: ProposalBrief[] }>("proposal/list", { status: "pending", limit: 200 }).catch(() => ({ proposals: [] })),
+        client.run<{ proposals?: ProposalBrief[] }>("proposal/list", { limit: 100 }).catch(() => ({ proposals: [] })),
+      ]);
+      return mergeProposals(recent.proposals ?? [], pending.proposals ?? []);
+    },
+    staleTime: 8_000,
+    refetchInterval: runningRunId ? 4_000 : 20_000,
+  });
+  const sessionProposals = useMemo(
+    () => proposalsForSession(threadProposalsQuery.data, jamie.thread),
+    [threadProposalsQuery.data, jamie.thread],
+  );
+  const assignedProposals = useMemo(
+    () => assignSessionProposalsToTurns(sessionProposals, orderedRuns),
+    [sessionProposals, orderedRuns],
+  );
 
   const stopping = !!runningRunId && (stop.isPending || stoppingRunId === runningRunId || runningRun?.status === "cancelling");
 
@@ -1680,7 +1742,10 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                 />
               </div>
             )}
-            {!count && !focus && <p className="text-sm text-muted-foreground">Ask Jamie about what you have picked on the canvas, or open an earlier conversation from Chats.</p>}
+            {!count && !focus && !assignedProposals.unmatched.length && (
+              <p className="text-sm text-muted-foreground">Ask Jamie about what you have picked on the canvas, or open an earlier conversation from Chats.</p>
+            )}
+            <ProposalExpandCtx.Provider value={setExpandedProposal}>
             <ThreadCards.Provider value={threadCards}>
               {jamie.history.map((r, i) => (
                 <PastTurn
@@ -1695,6 +1760,7 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                     onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
                     onJobsSeen,
                     newestJobRun,
+                    extraProposals: assignedProposals.byRunId.get(r.runId),
                   }}
                 />
               ))}
@@ -1702,7 +1768,10 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                 <LiveTurn
                   key={s.key}
                   turn={s}
-                  onSettled={jamie.settled}
+                  onSettled={() => {
+                    jamie.settled();
+                    void threadProposalsQuery.refetch();
+                  }}
                   actions={{
                     newest: i === lastSentIdx,
                     details: false,
@@ -1712,12 +1781,28 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                     onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
                     onJobsSeen,
                     newestJobRun,
+                    extraProposals: s.runId ? assignedProposals.byRunId.get(s.runId) : undefined,
                   }}
                 />
               ))}
+              {assignedProposals.unmatched.length > 0 && (
+                <div className="space-y-2" data-testid="ic-thread-proposals">
+                  {assignedProposals.unmatched.map((p) => (
+                    <CanvasProposalCard key={p.id} brief={p} />
+                  ))}
+                </div>
+              )}
             </ThreadCards.Provider>
+            </ProposalExpandCtx.Provider>
             </div>
           </div>
+        )}
+        {expandedProposal && (
+          <ConceptProposalModal
+            brief={expandedProposal}
+            onClose={() => setExpandedProposal(null)}
+            onDecided={() => void threadProposalsQuery.refetch()}
+          />
         )}
         <div className="shrink-0 space-y-1.5 border-t p-2" onKeyDown={(e) => e.stopPropagation()}>
           {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}

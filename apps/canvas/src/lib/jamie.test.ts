@@ -26,11 +26,14 @@ const {
   INITIAL_VISIBLE_TURNS,
   OLDER_TURNS_PAGE_SIZE,
   activeRunningRunId,
+  assignSessionProposalsToTurns,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
   implementedJobFromRun,
+  isConceptProposalStep,
+  isFirstPartyDecideError,
   isNearBottom,
   isNearTop,
   isTurnInFlight,
@@ -39,10 +42,13 @@ const {
   newestSettledAt,
   newestTurnOf,
   nextVisibleTurnCount,
+  normalizeJamieAppArtifact,
   preservedScrollTop,
+  proposalsForSession,
   proposalsFromEvents,
   proposalsFromJobUpdates,
   pruneSeenThreads,
+  stripAppSessionPrefix,
   turnRunsFor,
   visibleRunIdsWindow,
 } = await import("./jamie");
@@ -366,5 +372,87 @@ test("activeRunningRunId checks only the newest turn and ignores stale or older 
     null,
   );
 });
+
+test("proposalsFromEvents extracts JSON-string tool outputs and merges richer fields for duplicate ids", () => {
+  const events = [
+    { type: "step.end", path: "job/work#005-knowledge_add_page", ts: "2026-12-17T16:14:47.883Z", output: { proposal: "h5BEi8FWjo4w" } },
+    {
+      type: "step.end",
+      path: "job/work/005-knowledge_add_page",
+      stepType: "tool:knowledge_add_page",
+      ts: "2026-12-17T16:14:47.910Z",
+      output: JSON.stringify({
+        proposal: "h5BEi8FWjo4w",
+        status: "pending",
+        step: "knowledge/add-page",
+        title: "Add Concept: SMART Initiatives",
+        url: "/proposals/h5BEi8FWjo4w",
+      }),
+    },
+  ];
+  const out = proposalsFromEvents(events);
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.id, "h5BEi8FWjo4w");
+  assert.equal(out[0]!.step, "knowledge/add-page");
+  assert.equal(out[0]!.title, "Add Concept: SMART Initiatives");
+  assert.equal(out[0]!.url, "/proposals/h5BEi8FWjo4w");
+});
+
+test("isConceptProposalStep identifies knowledge/* proposal steps", () => {
+  assert.equal(isConceptProposalStep("knowledge/add-page"), true);
+  assert.equal(isConceptProposalStep("knowledge/edit-page"), true);
+  assert.equal(isConceptProposalStep("knowledge/write-pages"), true);
+  assert.equal(isConceptProposalStep("package/commit"), false);
+  assert.equal(isConceptProposalStep(undefined), false);
+});
+
+test("stripAppSessionPrefix normalizes app-prefixed session ids", () => {
+  assert.equal(stripAppSessionPrefix("app/stadeum/canvas/canvas-abc-123"), "canvas-abc-123");
+  assert.equal(stripAppSessionPrefix("canvas-abc-123"), "canvas-abc-123");
+  assert.equal(stripAppSessionPrefix(undefined), "");
+});
+
+test("proposalsForSession matches session with or without app prefix, drops replaced, sorts oldest first", () => {
+  const list = [
+    { id: "p2", step: "knowledge/add-page", title: "Second", status: "pending" as const, url: "/proposals/p2", createdAt: "2026-12-21T20:00:00Z", session: "app/stadeum/canvas/canvas-1" },
+    { id: "p1", step: "knowledge/edit-page", title: "First", status: "pending" as const, url: "/proposals/p1", createdAt: "2026-12-21T19:00:00Z", session: "canvas-1" },
+    { id: "p3", step: "knowledge/add-page", title: "Replaced", status: "rejected" as const, url: "/proposals/p3", createdAt: "2026-12-21T19:30:00Z", session: "canvas-1", replacedBy: "p2" },
+    { id: "p4", step: "knowledge/add-page", title: "Other chat", status: "pending" as const, url: "/proposals/p4", createdAt: "2026-12-21T19:45:00Z", session: "canvas-2" },
+  ];
+  const out = proposalsForSession(list, "canvas-1");
+  assert.deepEqual(out.map((p) => p.id), ["p1", "p2"]);
+});
+
+test("assignSessionProposalsToTurns matches proposals to turns by timestamp", () => {
+  const runs = [
+    { runId: "r1", startedAt: "2026-12-21T19:00:00Z" },
+    { runId: "r2", startedAt: "2026-12-21T19:05:00Z" },
+  ];
+  const proposals = [
+    { id: "p-early", step: "knowledge/add-page", title: "Earlier", status: "pending" as const, url: "/proposals/p-early", createdAt: "2026-12-21T18:50:00Z" },
+    { id: "p-turn1", step: "knowledge/add-page", title: "Turn 1", status: "pending" as const, url: "/proposals/p-turn1", createdAt: "2026-12-21T19:00:15Z" },
+    { id: "p-turn2", step: "knowledge/edit-page", title: "Turn 2", status: "pending" as const, url: "/proposals/p-turn2", createdAt: "2026-12-21T19:05:30Z" },
+  ];
+  const { byRunId, unmatched } = assignSessionProposalsToTurns(proposals, runs);
+  assert.deepEqual((byRunId.get("r1") ?? []).map((p) => p.id), ["p-turn1"]);
+  assert.deepEqual((byRunId.get("r2") ?? []).map((p) => p.id), ["p-turn2"]);
+  assert.deepEqual(unmatched.map((p) => p.id), ["p-early"]);
+});
+
+test("isFirstPartyDecideError recognizes Strut first-party proposal/decide refusal", () => {
+  assert.equal(isFirstPartyDecideError("proposal/decide is a person's decision: it runs only as strut's own app's call"), true);
+  assert.equal(isFirstPartyDecideError("Network timeout"), false);
+});
+
+test("normalizeJamieAppArtifact repairs bare jamie app artifacts to strut/jamie", () => {
+  const broken = { id: "a1", kind: "app", title: "Jamie", summary: "Open Jamie", app: { name: "jamie" }, error: "This app is not published here." };
+  const fixed = normalizeJamieAppArtifact(broken as any);
+  assert.equal(fixed.app?.name, "strut/jamie");
+  assert.equal(fixed.error, undefined);
+
+  const other = { id: "a2", kind: "app", title: "Other", app: { name: "peel/foo" } };
+  assert.equal(normalizeJamieAppArtifact(other as any), other);
+});
+
 
 

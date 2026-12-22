@@ -27,27 +27,143 @@ export function extractAsk(raw: unknown): { message?: string; secret?: string } 
   return { ...(message ? { message } : {}), ...(secret ? { secret } : {}) };
 }
 
-/** Extract ProposalBriefs from a run's event log (`step.end` outputs containing `{ proposal }`). */
+function parseEventPayload(raw: unknown): Record<string, unknown> | null {
+  if (isRec(raw)) return raw;
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    if (t.startsWith("{") && t.includes("proposal")) {
+      try {
+        const parsed: unknown = JSON.parse(t);
+        if (isRec(parsed)) return parsed;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** Extract ProposalBriefs from a run's event log (`step.end` / `tool.end` outputs containing `{ proposal }`, object or JSON string). */
 export function proposalsFromEvents(events: readonly unknown[] | undefined): ProposalBrief[] {
   if (!Array.isArray(events)) return [];
-  const out: ProposalBrief[] = [];
-  const seen = new Set<string>();
+  const byId = new Map<string, ProposalBrief>();
   for (const ev of events) {
-    if (!isRec(ev) || ev["type"] !== "step.end") continue;
-    const output = ev["output"];
-    if (!isRec(output)) continue;
+    if (!isRec(ev) || (ev["type"] !== "step.end" && ev["type"] !== "tool.end")) continue;
+    const output = parseEventPayload(ev["output"]) ?? parseEventPayload(ev["result"]);
+    if (!output) continue;
     const id = str(output["proposal"]);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+    if (!id) continue;
     const rawStatus = str(output["status"]) as ProposalStatus | undefined;
     const status: ProposalStatus = rawStatus && STATUSES.has(rawStatus) ? rawStatus : "pending";
-    const step = str(output["step"]) ?? str(ev["step"]) ?? str(ev["stepType"]) ?? "proposal";
-    const title = str(output["title"]) ?? step;
+    const step = str(output["step"]) ?? str(ev["step"]) ?? str(ev["stepType"]) ?? str(ev["tool"]);
+    const title = str(output["title"]);
     const url = str(output["url"]) ?? `/proposals/${encodeURIComponent(id)}`;
     const createdAt = str(ev["at"]) ?? str(ev["ts"]) ?? "";
-    out.push({ id, step, title, status, url, createdAt });
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, { id, step: step ?? "proposal", title: title ?? step ?? "Proposal", status, url, createdAt });
+    } else {
+      byId.set(id, {
+        ...prev,
+        step: step && step !== "proposal" ? step : prev.step,
+        title: title ?? (prev.title !== "Proposal" && prev.title !== "proposal" ? prev.title : (step ?? prev.title)),
+        status: rawStatus && STATUSES.has(rawStatus) ? rawStatus : prev.status,
+        url: str(output["url"]) ?? prev.url,
+        createdAt: prev.createdAt || createdAt,
+      });
+    }
   }
-  return out;
+  return [...byId.values()];
+}
+
+/** True when a proposal targets a Concept in the knowledge graph (add, edit, write, or merge). */
+export function isConceptProposalStep(step: string | undefined): boolean {
+  if (!step) return false;
+  return step.startsWith("knowledge/");
+}
+
+/** Strip Strut's `app/<app>/<viewer>/` session prefix so a stored proposal session matches Canvas's local thread id. */
+export function stripAppSessionPrefix(session: string | undefined): string {
+  if (!session) return "";
+  const trimmed = session.trim();
+  if (!trimmed.startsWith("app/")) return trimmed;
+  return trimmed.split("/").slice(3).join("/") || trimmed;
+}
+
+/** Filter `proposal/list` entries to those belonging to `session`, dropping replaced cards, oldest first. */
+export function proposalsForSession(proposals: readonly ProposalBrief[] | undefined, session: string): ProposalBrief[] {
+  const target = stripAppSessionPrefix(session);
+  if (!target || !Array.isArray(proposals) || !proposals.length) return [];
+  const matched = proposals.filter((p) => {
+    if (p.replacedBy) return false;
+    const ps = stripAppSessionPrefix(p.session);
+    return !!ps && ps === target;
+  });
+  matched.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "") || a.id.localeCompare(b.id));
+  return matched;
+}
+
+/**
+ * Assign session-level proposals (from `proposal/list`) to the turn in `orderedRuns` that created them
+ * (by timestamp). Any proposal whose timestamp precedes the loaded turn window is returned in `unmatched`
+ * so it is still surfaced. Callers pass the assigned proposal ids to `TrackedJob`'s `excludeProposals`
+ * to prevent duplicates with `JobProposals`.
+ */
+export function assignSessionProposalsToTurns(
+  sessionProposals: readonly ProposalBrief[],
+  orderedRuns: ReadonlyArray<Pick<RunSummary, "runId" | "startedAt">>,
+): { byRunId: Map<string, ProposalBrief[]>; unmatched: ProposalBrief[] } {
+  const byRunId = new Map<string, ProposalBrief[]>();
+  const unmatched: ProposalBrief[] = [];
+  if (!sessionProposals.length) return { byRunId, unmatched };
+
+  const runsWithTime = orderedRuns.map((r) => ({
+    runId: r.runId,
+    ms: r.startedAt ? Date.parse(r.startedAt) : NaN,
+  }));
+
+  for (const p of sessionProposals) {
+    const pMs = p.createdAt ? Date.parse(p.createdAt) : NaN;
+    let targetRunId: string | null = null;
+    if (Number.isFinite(pMs) && runsWithTime.length > 0) {
+      for (const r of runsWithTime) {
+        if (Number.isFinite(r.ms) && r.ms <= pMs + 2_000) {
+          targetRunId = r.runId;
+        }
+      }
+    }
+    if (targetRunId) {
+      const list = byRunId.get(targetRunId) ?? [];
+      list.push(p);
+      byRunId.set(targetRunId, list);
+    } else {
+      unmatched.push(p);
+    }
+  }
+  return { byRunId, unmatched };
+}
+
+/** True when `proposal/decide` was refused by Strut's first-party app gate. */
+export function isFirstPartyDecideError(message: string | undefined | null): boolean {
+  if (!message) return false;
+  return /strut's own app|person's decision/i.test(message);
+}
+
+/**
+ * Repair an app artifact that points to bare `"jamie"` (causing "This app is not published here.")
+ * so clicking it opens `strut/jamie` directly.
+ */
+export function normalizeJamieAppArtifact(ref: ArtifactRef): ArtifactRef {
+  if (ref.kind !== "app") return ref;
+  const appName = ref.app?.name?.trim().toLowerCase();
+  const titleLower = (ref.title ?? "").trim().toLowerCase();
+  const isBareJamie = appName === "jamie" || (!appName && titleLower === "jamie");
+  if (!isBareJamie) return ref;
+  return {
+    ...ref,
+    app: { ...(ref.app ?? {}), name: "strut/jamie" },
+    error: undefined,
+  };
 }
 
 /** Extract ProposalBriefs from `job/updates` entries (`kind === "proposal"`). */
