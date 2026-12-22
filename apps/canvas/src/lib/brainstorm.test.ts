@@ -111,6 +111,10 @@ test("a choice said aloud on a call keeps who said it and their words, until it 
 
 
 import {
+  activeBrainstormForCard,
+  activeBrainstormForQuestion,
+  activeBrainstormQuestionIds,
+  addActiveBrainstorm,
   addOptionRequest,
   brainstormStartJamieTurn,
   brainstormSummary,
@@ -119,6 +123,8 @@ import {
   mergeBrainstormRequest,
   openByGoal,
   outcomeLabel,
+  pruneCompletedBrainstorms,
+  removeActiveBrainstorm,
   rootOfAsk,
   setOutcomeRequest,
   shortQuestionTitle,
@@ -243,7 +249,8 @@ test("brainstormSpatialLayout deduplicates multi-parent legacy options cleanly w
   // oa + shared under f1 + u1 under f1 + deduplicated shared under f2 = 4 distinct option nodes
   assert.equal(optNodes.length, 4);
   assert.equal(new Set(optNodes).size, 4);
-  assert.equal(sp.nodes[SPATIAL_DOWNSTREAM_ID]!.y, 0);
+  // Follow-up questions f1 and f2 are still open, so Create feature cards stays hidden.
+  assert.equal(sp.nodes[SPATIAL_DOWNSTREAM_ID], undefined);
 });
 
 test("multiple brainstorms on one card stay compact with overflow chip beyond MAX_PILLS_PER_ANCHOR", () => {
@@ -350,7 +357,7 @@ test("empty brainstorm spatial layout does NOT auto-open inline option card and 
     p,
   );
 
-  // Resting state (addingOptionFor: null): zero inline-option cards auto-opened!
+  // Resting state (addingOptionFor: null): zero inline-option cards auto-opened, and feature-creation box is hidden!
   const resting = brainstormSpatialLayout(p, emptyBs, "q1", {
     previewByAsk: {},
     sizes: {},
@@ -359,7 +366,7 @@ test("empty brainstorm spatial layout does NOT auto-open inline option card and 
   });
   const inlineResting = resting.order.filter((id) => resting.nodes[id]!.kind === "inline-option");
   assert.equal(inlineResting.length, 0, "empty question must not auto-open inline option card");
-  assert.ok(resting.nodes["q1"]!.x + resting.nodes["q1"]!.w + 48 <= resting.nodes[SPATIAL_DOWNSTREAM_ID]!.x, "adjacent columns have clean horizontal gap");
+  assert.equal(resting.nodes[SPATIAL_DOWNSTREAM_ID], undefined, "empty brainstorm hides Create feature cards box");
 
   // Explicit + Option click (addingOptionFor: "q1"): opens compact inline card in Col 1 with zero overlap.
   const adding = brainstormSpatialLayout(p, emptyBs, "q1", {
@@ -372,9 +379,8 @@ test("empty brainstorm spatial layout does NOT auto-open inline option card and 
   assert.equal(inlineAdding.length, 1);
   const askNode = adding.nodes["q1"]!;
   const optNode = adding.nodes[inlineAdding[0]!]!;
-  const downNode = adding.nodes[SPATIAL_DOWNSTREAM_ID]!;
   assert.ok(askNode.x + askNode.w + 48 <= optNode.x, "Ask card and inline option card never collide");
-  assert.ok(optNode.x + optNode.w + 48 <= downNode.x, "Inline option card and downstream card never collide");
+  assert.equal(adding.nodes[SPATIAL_DOWNSTREAM_ID], undefined, "Create feature cards stays hidden while adding first option");
 });
 
 test("detectCompletedBrainstorms detects new agent brainstorms and agent options on existing brainstorms, ignoring manual edits", () => {
@@ -564,5 +570,132 @@ test("dismissQuestionRequest / undismissQuestionRequest minimize & grey out deci
   assert.equal(restoredSub.asks["t-open"]!.dismissed, false);
   assert.equal(restoredSub.asks["t-root"]!.open, true);
   assert.equal(brainstormSummary(restoredSub, "t-root").open, true);
+});
+
+test("Create feature cards box stays hidden until every open question has a chosen option, and brainstorming status card sits beside the question", () => {
+  const p = buildPlan(
+    { goal: [node("g", { name: "Auth", status: "active" })], group: [node("m1", { name: "M1", sequence: 1 })], work: [] },
+    [{ source: "g", target: "m1", edge_type: "HAS_MILESTONE" }],
+  );
+
+  // 1. Empty brainstorm with Jamie actively brainstorming -> shows brainstorming card, hides Create feature cards.
+  const emptyBs = buildBrainstorms(
+    [node("q1", { text: "How should admins sign in?" })],
+    [],
+    [{ source: "q1", target: "g", edge_type: "ABOUT" }],
+    p,
+  );
+  const spBrainstorming = brainstormSpatialLayout(p, emptyBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: null,
+    addingFollowFor: null,
+    brainstormingFor: new Set(["q1"]),
+  });
+  const bsNodes = spBrainstorming.order.filter((id) => spBrainstorming.nodes[id]!.kind === "brainstorming");
+  assert.equal(bsNodes.length, 1);
+  assert.ok(spBrainstorming.nodes["q1"]!.x + spBrainstorming.nodes["q1"]!.w + 48 <= spBrainstorming.nodes[bsNodes[0]!]!.x);
+  assert.equal(spBrainstorming.nodes[SPATIAL_DOWNSTREAM_ID], undefined);
+
+  // 2. Options exist, none chosen yet -> Create feature cards still hidden.
+  const openOptsBs = buildBrainstorms(
+    [node("q1", { text: "How should admins sign in?" }), node("q2", { text: "What fallback?" })],
+    [
+      node("o1", { text: "Passkey", makes: JSON.stringify(["Passkey flow"]) }),
+      node("o2", { text: "Password" }),
+      node("o2a", { text: "TOTP", makes: JSON.stringify(["TOTP fallback"]) }),
+    ],
+    [
+      { source: "q1", target: "g", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+      { source: "q1", target: "o2", edge_type: "PARENT_OF" },
+      { source: "o1", target: "q2", edge_type: "PARENT_OF" },
+      { source: "q2", target: "o2a", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  const spUnchosen = brainstormSpatialLayout(p, openOptsBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: null,
+    addingFollowFor: null,
+  });
+  assert.equal(spUnchosen.trace.allChosen, false);
+  assert.equal(spUnchosen.nodes[SPATIAL_DOWNSTREAM_ID], undefined);
+
+  // 3. Root option chosen, but follow-up q2 still open -> Create feature cards still hidden.
+  const partialBs = patchBrainstorms(openOptsBs, { op: "choose", ref_id: "o1" })!;
+  const spPartial = brainstormSpatialLayout(p, partialBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: null,
+    addingFollowFor: null,
+  });
+  assert.equal(spPartial.trace.allChosen, false);
+  assert.equal(spPartial.trace.openCount, 1);
+  assert.equal(spPartial.nodes[SPATIAL_DOWNSTREAM_ID], undefined);
+
+  // 4. Follow-up q2 also chosen -> allChosen is true, Create feature cards appears at y = 0.
+  const completeBs = patchBrainstorms(partialBs, { op: "choose", ref_id: "o2a" })!;
+  const spComplete = brainstormSpatialLayout(p, completeBs, "q1", {
+    previewByAsk: {},
+    sizes: {},
+    addingOptionFor: null,
+    addingFollowFor: null,
+  });
+  assert.equal(spComplete.trace.allChosen, true);
+  assert.ok(spComplete.nodes[SPATIAL_DOWNSTREAM_ID], "Create feature cards appears once every open question has a chosen option");
+  assert.equal(spComplete.nodes[SPATIAL_DOWNSTREAM_ID]!.y, 0);
+});
+
+test("ActiveBrainstormTurn helpers track, deduplicate, look up, and clear in-progress brainstorm turns", () => {
+  const p = buildPlan({ goal: [node("g", { name: "Auth", status: "active" })], group: [], work: [] }, []);
+  let list = addActiveBrainstorm([], {
+    id: "t1",
+    session: "s1",
+    cardId: "g",
+    questionId: "q1",
+    rootId: "q1",
+    label: "How should admins sign in?",
+    startedAt: 1000,
+    initialOptionCount: 0,
+  });
+  assert.equal(list.length, 1);
+  assert.equal(activeBrainstormForCard(list, "g")?.id, "t1");
+  assert.equal(activeBrainstormForQuestion(list, "q1")?.id, "t1");
+  assert.deepEqual([...activeBrainstormQuestionIds(list)], ["q1"]);
+
+  // Re-triggering on the same question replaces the prior entry rather than duplicating.
+  list = addActiveBrainstorm(list, {
+    id: "t2",
+    session: "s2",
+    cardId: "g",
+    questionId: "q1",
+    rootId: "q1",
+    label: "How should admins sign in?",
+    startedAt: 2000,
+    initialOptionCount: 0,
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.id, "t2");
+
+  // Pruning does not clear before options land.
+  const emptyBs = buildBrainstorms([node("q1", { text: "How?" })], [], [{ source: "q1", target: "g", edge_type: "ABOUT" }], p);
+  assert.equal(pruneCompletedBrainstorms(list, emptyBs).length, 1);
+
+  // Pruning clears as soon as new options land on q1.
+  const withOptBs = buildBrainstorms(
+    [node("q1", { text: "How?" })],
+    [node("o1", { text: "Passkey" })],
+    [
+      { source: "q1", target: "g", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+    ],
+    p,
+  );
+  assert.equal(pruneCompletedBrainstorms(list, withOptBs).length, 0);
+
+  // Removing by turn id clears when Jamie finishes, errors, or is stopped.
+  assert.equal(removeActiveBrainstorm(list, "t2").length, 0);
 });
 

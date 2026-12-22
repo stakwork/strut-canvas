@@ -13,7 +13,7 @@
 import { Component, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Bot, ExternalLink, Loader2, Square } from "lucide-react";
-import { assistantJobs, filesData, isInFlight, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
+import { assistantJobs, filesData, runKeys, useAppState, useHost, useJobUpdates, useRun, useRunEvents, useStrutClient, type RunSummary } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { CanvasMarkdown as Markdown, LinkedText } from "./CanvasRef";
 import { JobCard, useJob } from "strut/jamie/components/JobCard";
@@ -38,12 +38,14 @@ import type { ArtifactRef, ProposalBrief, TurnJob } from "strut/jamie/lib/types"
 import {
   INITIAL_VISIBLE_TURNS,
   OLDER_TURNS_PAGE_SIZE,
+  activeRunningRunId,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
   implementRunsOf,
   isNearBottom,
   isNearTop,
+  isTurnInFlight,
   jobSummaryParts,
   mergeProposals,
   newestSettledAt,
@@ -89,6 +91,7 @@ interface Sent {
   prompt: string;
   runId?: string;
   error?: string;
+  turnKey?: string;
 }
 
 interface SayOpts {
@@ -98,6 +101,7 @@ interface SayOpts {
   pick?: string;
   model?: string;
   effort?: string;
+  turnKey?: string;
 }
 
 const promptOf = (r: RunSummary | undefined) => {
@@ -148,19 +152,38 @@ function useJamie(about: string, open: boolean) {
   const visibleWindow = useMemo(() => visibleRunIdsWindow(allRunIds, visibleCount), [allRunIds, visibleCount]);
   const reads = useQueries({
     queries: visibleWindow.runIds.map((runId) => ({
-      queryKey: ["ic", "jamie-turn", runId],
+      queryKey: runKeys.run(ASSISTANT, runId),
       queryFn: () => client.run<RunSummary>("run/get", { workflow: ASSISTANT, runId }),
-      staleTime: Infinity,
+      staleTime: (q: { state: { data?: RunSummary } }) => (isTurnInFlight(q.state.data) ? 0 : Infinity),
     })),
   });
   const loadingOlder = reads.some((q) => q.isLoading);
-  const history = useMemo(() => reads.map((q) => q.data).filter((r): r is RunSummary => !!r), [reads.map((q) => `${q.data?.runId}:${q.data?.status}`).join(",")]);
+  const history = useMemo(
+    () => reads.map((q) => q.data).filter((r): r is RunSummary => !!r),
+    [reads.map((q) => `${q.data?.runId}:${q.data?.status}:${q.dataUpdatedAt}`).join(",")],
+  );
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const aboutRef = useRef(about);
   aboutRef.current = about;
   // A sent turn leaves the local list once the read-back history has it.
   const known = new Set(history.map((r) => r.runId));
   const live = sent.filter((s) => s.session === thread && (!s.runId || !known.has(s.runId)));
+  const sentRunIds = useMemo(() => live.map((s) => s.runId).filter((id): id is string => !!id), [live]);
+  // Observe locally sent runs from the same React Query cache entry that LiveTurn's useRun populates.
+  const sentReads = useQueries({
+    queries: sentRunIds.map((runId) => ({
+      queryKey: runKeys.run(ASSISTANT, runId),
+      queryFn: () => client.run<RunSummary>("run/get", { workflow: ASSISTANT, runId }),
+      enabled: false,
+    })),
+  });
+  const sentRuns = useMemo(() => {
+    const map = new Map<string, RunSummary>();
+    for (const q of sentReads) {
+      if (q.data) map.set(q.data.runId, q.data);
+    }
+    return map;
+  }, [sentReads.map((q) => `${q.data?.runId}:${q.data?.status}:${q.dataUpdatedAt}`).join(",")]);
   return {
     thread,
     threads: threads.data?.threads ?? [],
@@ -169,6 +192,7 @@ function useJamie(about: string, open: boolean) {
     threadsLoading: threads.isLoading,
     threadsError: threads.error ? say(threads.error) : null,
     history,
+    sentRuns,
     hasOlder: visibleWindow.hasOlder,
     hiddenCount: visibleWindow.hiddenCount,
     totalTurns: allRunIds.length,
@@ -204,7 +228,7 @@ function useJamie(about: string, open: boolean) {
       setRefusal(null);
       const key = `${Date.now()}:${Math.random()}`;
       const session = opts.session ?? thread;
-      setSent((all) => [...all, { key, session, prompt }]);
+      setSent((all) => [...all, { key, session, prompt, ...(opts.turnKey ? { turnKey: opts.turnKey } : {}) }]);
       try {
         const ctx = turnContext(new Date(), (host as { timeZone?: string }).timeZone);
         const about = opts.about ?? aboutRef.current;
@@ -319,7 +343,9 @@ interface DockProps {
   /** A turn the canvas itself sends (its right-click menu or Start brainstorm); a new `n` is a new turn. With
    *  `session`, that conversation opens first and the turn goes there; explicit `about` overrides the live canvas
    *  context (e.g. a brand-new brainstorm before the graph refresh lands). */
-  ask?: { text?: string; session?: string; about?: string; n: number } | null;
+  ask?: { text?: string; session?: string; about?: string; turnKey?: string; n: number } | null;
+  /** Called when a tracked turn (started with `ask.turnKey`) finishes, errors, or is cancelled. */
+  onTurnSettled?: (turnKey: string, status: string) => void;
   /** A job to show (a press on it under Working now); a new `n` is a new press. */
   focusJob?: { job: string; n: number } | null;
   /** Live call scribe status line (e.g. "Taking notes"), shown as a chip above the bar. */
@@ -350,9 +376,49 @@ interface Focus {
   n: number;
 }
 
-function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, status, restoredThread, onThreadChange, zIndex, onFocusOverlay }: DockProps) {
+function Dock({ about, open, onOpen, onClose, shift, ask, onTurnSettled, subject, focusJob, status, restoredThread, onThreadChange, zIndex, onFocusOverlay }: DockProps) {
   const jamie = useJamie(about, open);
   const client = useStrutClient();
+  const onTurnSettledRef = useRef(onTurnSettled);
+  onTurnSettledRef.current = onTurnSettled;
+  const settledTurnKeysRef = useRef<Set<string>>(new Set());
+  // Track any canvas-initiated brainstorm turns (identified by `turnKey`) even when the Jamie sidebar is closed,
+  // reusing the shared `runKeys.run(ASSISTANT, runId)` cache entry so the indicator clears as soon as the turn ends.
+  const trackedTurns = useMemo(
+    () => jamie.allSent.filter((s) => !!s.turnKey && !settledTurnKeysRef.current.has(s.turnKey)),
+    [jamie.allSent],
+  );
+  const trackedRunQueries = useQueries({
+    queries: trackedTurns
+      .filter((s): s is Sent & { turnKey: string; runId: string } => !!s.runId && !s.error)
+      .map((s) => ({
+        queryKey: runKeys.run(ASSISTANT, s.runId),
+        queryFn: () => client.run<RunSummary>("run/get", { workflow: ASSISTANT, runId: s.runId }),
+        staleTime: (q: { state: { data?: RunSummary } }) => (isTurnInFlight(q.state.data) ? 0 : Infinity),
+        refetchInterval: (q: { state: { data?: RunSummary } }) => (isTurnInFlight(q.state.data) ? 2_500 : false),
+      })),
+  });
+  const trackedStatusSig = trackedRunQueries
+    .map((q) => `${q.data?.runId ?? ""}:${q.data?.status ?? ""}:${q.dataUpdatedAt}`)
+    .join(",");
+  useEffect(() => {
+    for (const s of trackedTurns) {
+      if (!s.turnKey || settledTurnKeysRef.current.has(s.turnKey)) continue;
+      if (s.error) {
+        settledTurnKeysRef.current.add(s.turnKey);
+        onTurnSettledRef.current?.(s.turnKey, "error");
+      }
+    }
+    const withRun = trackedTurns.filter((s): s is Sent & { turnKey: string; runId: string } => !!s.runId && !s.error);
+    withRun.forEach((s, idx) => {
+      if (settledTurnKeysRef.current.has(s.turnKey)) return;
+      const data = trackedRunQueries[idx]?.data;
+      if (data && !isTurnInFlight(data)) {
+        settledTurnKeysRef.current.add(s.turnKey);
+        onTurnSettledRef.current?.(s.turnKey, data.status);
+      }
+    });
+  }, [trackedTurns, trackedStatusSig]);
   const appliedRestoredThreadRef = useRef<string | null>(null);
   useEffect(() => {
     if (!restoredThread || appliedRestoredThreadRef.current === restoredThread) return;
@@ -378,6 +444,7 @@ function Dock({ about, open, onOpen, onClose, shift, ask, subject, focusJob, sta
       if (ask.session) opts.session = ask.session;
       if (ask.about !== undefined) opts.about = ask.about;
       else if (ask.session) opts.about = "";
+      if (ask.turnKey) opts.turnKey = ask.turnKey;
       void jamie.say(ask.text, opts);
     }
   }, [ask, jamie]);
@@ -662,7 +729,7 @@ function TrackedJob({
   const resolvedWorkflow = jobRunWorkflow(runId, workflow, view.isError ? null : view.data);
   const turn = cardTurn({ ...(resolvedWorkflow ? { workflow: resolvedWorkflow } : {}), runId }, view.data?.runs, follows);
   const run = useRun(turn.workflow ?? "", turn.runId, { live: true });
-  const ended = !!run.data && !isInFlight(run.data);
+  const ended = !!run.data && !isTurnInFlight(run.data);
   const showOutcome = ended && (run.data.status === "success" || run.data.status === "error");
 
   const { text, artifacts } = useMemo(
@@ -728,7 +795,7 @@ interface ReplyProps {
 
 /** What a turn came back with: reply, ask, secret box, error/sign-in/stopped states, jobs, approval cards, and deliverables. */
 function Reply({ run, newest, details, stopping, onSecretStored, onEditPrompt, onRetry, onJobsSeen, newestJobRun }: ReplyProps) {
-  const ended = !isInFlight(run);
+  const ended = !isTurnInFlight(run);
   const events = useRunEvents(ASSISTANT, run.runId, { enabled: ended && run.status === "success" });
   const jobs = useMemo<TurnJob[]>(() => assistantJobs(events.data), [events.data]);
   const eventProposals = useMemo(() => proposalsFromEvents(events.data), [events.data]);
@@ -845,16 +912,12 @@ interface TurnActions {
   onRetry?: (prompt: string) => Promise<unknown>;
   onJobsSeen?: (runId: string, jobs: TurnJob[]) => void;
   newestJobRun?: ReadonlyMap<string, string>;
-  onStatus?: (runId: string, run: RunSummary) => void;
 }
 
 /** A turn this page just sent: its words at once, the working card, then — the moment its run ends (`run/get { wait }`) — the reply. */
 function LiveTurn({ turn, onSettled, actions }: { turn: Sent; onSettled: () => void; actions: TurnActions }) {
   const run = useRun(ASSISTANT, turn.runId, { live: true });
-  const ended = !!run.data && !isInFlight(run.data);
-  useEffect(() => {
-    if (run.data && actions.onStatus) actions.onStatus(run.data.runId, run.data);
-  }, [run.data?.runId, run.data?.status]);
+  const ended = !!run.data && !isTurnInFlight(run.data);
   useEffect(() => {
     if (ended) onSettled();
   }, [ended]);
@@ -868,11 +931,8 @@ function LiveTurn({ turn, onSettled, actions }: { turn: Sent; onSettled: () => v
 
 /** A turn read back from the history; one still running (the page was reopened mid-turn) is followed live. */
 function PastTurn({ run, actions }: { run: RunSummary; actions: TurnActions }) {
-  const live = useRun(ASSISTANT, isInFlight(run) ? run.runId : undefined, { live: true });
+  const live = useRun(ASSISTANT, isTurnInFlight(run) ? run.runId : undefined, { live: true });
   const now = live.data ?? run;
-  useEffect(() => {
-    if (actions.onStatus) actions.onStatus(now.runId, now);
-  }, [now.runId, now.status]);
   return (
     <div className="flex flex-col gap-2" data-testid="ic-jamie-turn" data-run-id={now.runId} data-status={now.status}>
       <You text={promptOf(now)} details={actions.details} run={now} />
@@ -1235,15 +1295,12 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     else openCanvasThread(item.session, item.lastAt);
   };
 
-  // Track live statuses of turns in this thread (for Stop button, prompt restore, and ThreadCards).
-  const [liveRuns, setLiveRuns] = useState<Record<string, RunSummary>>({});
   const [jobsByTurn, setJobsByTurn] = useState<Record<string, TurnJob[]>>({});
   useEffect(() => {
     setListing(false);
     clearPrependAnchor();
     focusingJobRef.current = false;
     pinnedToBottomRef.current = true;
-    setLiveRuns({});
     setJobsByTurn({});
     setStoppingRunId(null);
     setRestore(null);
@@ -1252,12 +1309,6 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     setEffort(DEFAULT_EFFORT);
   }, [jamie.thread]);
 
-  const onTurnStatus = useMemo(
-    () => (runId: string, run: RunSummary) => {
-      setLiveRuns((prev) => (prev[runId]?.status === run.status && prev[runId]?.output === run.output ? prev : { ...prev, [runId]: run }));
-    },
-    [],
-  );
   const onJobsSeen = useMemo(
     () => (runId: string, jobs: TurnJob[]) => {
       setJobsByTurn((prev) => (prev[runId]?.length === jobs.length ? prev : { ...prev, [runId]: jobs }));
@@ -1265,14 +1316,21 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
     [],
   );
 
-  // Ordered runs in the thread (history + live) for ThreadCards and newestJobRun.
+  // Ordered runs in the thread (history + locally sent) read directly from the shared React Query cache.
   const orderedRuns = useMemo(() => {
-    const all: RunSummary[] = jamie.history.map((r) => liveRuns[r.runId] ?? r);
+    const all: RunSummary[] = [...jamie.history];
+    const seen = new Set(all.map((r) => r.runId));
     for (const s of jamie.sent) {
-      if (s.runId && liveRuns[s.runId]) all.push(liveRuns[s.runId]!);
+      if (s.runId && !seen.has(s.runId)) {
+        const r = jamie.sentRuns.get(s.runId);
+        if (r) {
+          all.push(r);
+          seen.add(s.runId);
+        }
+      }
     }
     return all;
-  }, [jamie.history, jamie.sent, liveRuns]);
+  }, [jamie.history, jamie.sent, jamie.sentRuns]);
 
   const threadCards = useMemo(() => threadCardsForRuns(orderedRuns), [orderedRuns]);
   const newestJobRun = useMemo(() => {
@@ -1284,22 +1342,13 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
   }, [orderedRuns, jobsByTurn]);
 
   const newestRun = orderedRuns[orderedRuns.length - 1];
-  const runningRunId = useMemo(() => {
-    for (let i = jamie.sent.length - 1; i >= 0; i--) {
-      const s = jamie.sent[i]!;
-      if (s.runId) {
-        const r = liveRuns[s.runId];
-        if (!r || isInFlight(r)) return s.runId;
-      }
-    }
-    for (let i = orderedRuns.length - 1; i >= 0; i--) {
-      const r = orderedRuns[i]!;
-      if (isInFlight(r)) return r.runId;
-    }
-    return null;
-  }, [jamie.sent, orderedRuns, liveRuns]);
+  const runningRunId = useMemo(
+    () => activeRunningRunId({ sent: jamie.sent, history: jamie.history, sentRuns: jamie.sentRuns }),
+    [jamie.sent, jamie.history, jamie.sentRuns],
+  );
+  const runningRun = runningRunId ? (jamie.sentRuns.get(runningRunId) ?? orderedRuns.find((r) => r.runId === runningRunId)) : undefined;
 
-  const stopping = !!runningRunId && (stop.isPending || stoppingRunId === runningRunId || liveRuns[runningRunId]?.status === "cancelling");
+  const stopping = !!runningRunId && (stop.isPending || stoppingRunId === runningRunId || runningRun?.status === "cancelling");
 
   // Restore prompt into composer if user stopped the newest turn.
   useEffect(() => {
@@ -1646,7 +1695,6 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                     onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
                     onJobsSeen,
                     newestJobRun,
-                    onStatus: onTurnStatus,
                   }}
                 />
               ))}
@@ -1664,7 +1712,6 @@ function JamiePanel({ jamie, focus, onClose, zIndex, onFocusOverlay }: { jamie: 
                     onRetry: runningRunId ? undefined : (prompt) => onSend(prompt, [], remembered),
                     onJobsSeen,
                     newestJobRun,
-                    onStatus: onTurnStatus,
                   }}
                 />
               ))}

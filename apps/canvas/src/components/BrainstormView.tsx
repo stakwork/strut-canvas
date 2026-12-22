@@ -3,6 +3,7 @@
 // far-right Downstream Features / On Map + Outcome Review.
 // Built on Infinite Canvas's paper desk with zero <form> elements (sandbox-safe).
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Loader2 } from "lucide-react";
 import {
   addOptionRequest,
   mergeBrainstormRequest,
@@ -44,6 +45,7 @@ interface Props {
   picked: string | null;
   addingOptionFor: string | null;
   addingFollowFor: string | null;
+  brainstormingFor?: ReadonlySet<string>;
   act: Act;
   onSelectNode: (id: string) => void;
   onPreviewBranch: (askId: string, optionId: string) => void;
@@ -52,6 +54,7 @@ interface Props {
   onAddedOption: (parentAskId: string, newId: string, text: string, makes: string[]) => void;
   onAddedFollow: (parentOptionId: string, newId: string, text: string) => void;
   onAskJamie: (nodeId: string, prompt: string) => void;
+  onFocusBrainstormChat?: (questionId: string) => void;
   onDismissQuestion: (questionId: string) => Promise<void> | void;
   onUndismissQuestion: (questionId: string) => Promise<void> | void;
   onJumpToMapCard: (cardId?: string) => void;
@@ -98,6 +101,7 @@ export function BrainstormView(p: Props) {
         if (node.kind === "option") return <OptionCard key={id} node={node} style={style} {...p} />;
         if (node.kind === "inline-option") return <InlineOptionCard key={id} node={node} style={style} {...p} />;
         if (node.kind === "inline-follow") return <InlineFollowCard key={id} node={node} style={style} {...p} />;
+        if (node.kind === "brainstorming") return <BrainstormingStatusCard key={id} node={node} style={style} {...p} />;
         if (node.kind === "downstream") return <DownstreamCard key={id} node={node} style={style} {...p} />;
         if (node.kind === "outcome") return <OutcomeCard key={id} node={node} style={style} {...p} />;
         return null;
@@ -106,7 +110,7 @@ export function BrainstormView(p: Props) {
   );
 }
 
-function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, onAskJamie, onDismissQuestion, onUndismissQuestion }: Props & { node: SpatialNode; style: CSSProperties }) {
+function AskCard({ node, style, b, picked, brainstormingFor, act, onSelectNode, onStartAddOption, onAskJamie, onDismissQuestion, onUndismissQuestion }: Props & { node: SpatialNode; style: CSSProperties }) {
   const q = b.asks[node.id];
   if (!q) return null;
   const dir = useContext(AuthorDirectory);
@@ -282,7 +286,7 @@ function AskCard({ node, style, b, picked, act, onSelectNode, onStartAddOption, 
               + Option
             </button>
           )}
-          {q.options.length === 0 && !node.isTopic && (
+          {q.options.length === 0 && !node.isTopic && !brainstormingFor?.has(q.id) && (
             <button
               type="button"
               className="sb-btn sb-small"
@@ -575,7 +579,7 @@ function OptionCard({
                   onPreviewBranch(parentAsk.id, o.id);
                 }}
               >
-                Preview ›
+                Brainstorm ›
               </button>
             )}
             <button
@@ -781,6 +785,42 @@ function InlineFollowCard({
   );
 }
 
+function BrainstormingStatusCard({
+  node,
+  style,
+  layout,
+  onFocusBrainstormChat,
+}: Props & { node: SpatialNode; style: CSSProperties }) {
+  const questionId = node.parentId ?? layout.rootId;
+  return (
+    <div
+      data-snode={node.id}
+      data-testid="ic-bs-brainstorming-card"
+      className="bt-node bs-brainstorming-card"
+      style={style}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="bs-brainstorming-row">
+        <Loader2 className="size-4 animate-spin bs-brainstorming-spin" aria-hidden="true" />
+        <strong className="bs-brainstorming-text">Jamie is brainstorming options…</strong>
+      </div>
+      <div className="bs-brainstorming-foot">
+        <button
+          type="button"
+          className="sb-btn sb-small"
+          data-testid="ic-bs-view-in-chat"
+          onClick={(e) => {
+            e.stopPropagation();
+            onFocusBrainstormChat?.(questionId);
+          }}
+        >
+          View in chat
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DownstreamCard({
   node,
   style,
@@ -853,7 +893,7 @@ function DownstreamCard({
         onPointerDown={(e) => e.stopPropagation()}
       >
         <span className="sb-meta bs-out-meta-done">
-          On map{msTag ? ` · ${msTag}` : ""}
+          Created{msTag ? ` · ${msTag}` : ""}
           {prog.total > 0 ? ` · ${prog.done} of ${prog.total} done` : ""}
         </span>
         <h4 className="bs-out-title">
@@ -898,7 +938,7 @@ function DownstreamCard({
             data-testid="ic-bs-view-on-map"
             onClick={() => onJumpToMapCard(producedFeats[0]?.id ?? producedList[0]?.id)}
           >
-            ← View on map
+            View on map
           </button>
           <button
             type="button"
@@ -906,7 +946,7 @@ function DownstreamCard({
             data-testid="ic-bs-add-more-features"
             onClick={() => setAddingMore(true)}
           >
-            + Add features
+            + Add feature
           </button>
         </div>
       </div>
@@ -959,16 +999,17 @@ function DownstreamCard({
         features: allToAdd,
         optionIds: trace.chosenOptions,
       });
-      const out = await act(req, `Adding ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} to map`);
+      const out = await act(req, `Creating ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"}`);
       if (out) {
         const featureIds = Array.isArray(out["feature_refs"]) ? (out["feature_refs"] as string[]) : [];
         const milestoneId = typeof out["target"] === "string" ? out["target"] : targetMs;
+        const createdCount = featureIds.length || allToAdd.length;
         setCustomItems([]);
         setAddingMore(false);
         onMerged({
           milestoneId,
           featureIds,
-          label: `Added ${featureIds.length || allToAdd.length} feature${(featureIds.length || allToAdd.length) === 1 ? "" : "s"} to ${targetMs === "__new__" ? `new milestone ${selectedMsLabel}` : selectedMsLabel}.`,
+          label: `Created ${createdCount} feature${createdCount === 1 ? "" : "s"} in ${targetMs === "__new__" ? `new milestone ${selectedMsLabel}` : selectedMsLabel}.`,
         });
       }
     } finally {
@@ -985,7 +1026,7 @@ function DownstreamCard({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="bs-out-head-row">
-        <span className="sb-meta">Downstream preview</span>
+        <span className="sb-meta">Next step</span>
         {addingMore && (
           <button type="button" className="bs-micro-btn" onClick={() => setAddingMore(false)}>
             Cancel
@@ -994,8 +1035,8 @@ function DownstreamCard({
       </div>
       <h4 className="bs-out-title">
         {allToAdd.length > 0
-          ? `${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} from this path`
-          : "Add features to map"}
+          ? `${allToAdd.length} feature card${allToAdd.length === 1 ? "" : "s"} ready`
+          : "Create feature cards"}
       </h4>
 
       {allToAdd.length > 0 ? (
@@ -1025,7 +1066,7 @@ function DownstreamCard({
         </div>
       ) : (
         <p className="bs-out-hint">
-          No features listed on the chosen option yet. Add one or more feature names below to create them on the map.
+          No feature cards suggested yet. Type a feature name below to add one.
         </p>
       )}
 
@@ -1058,7 +1099,7 @@ function DownstreamCard({
       </div>
 
       <label className="bs-merge-dest">
-        <span>Add to</span>
+        <span>Create in</span>
         <select
           className="bs-target-select"
           aria-label="Target milestone"
@@ -1099,19 +1140,13 @@ function DownstreamCard({
         onClick={() => void handleMerge()}
       >
         {merging
-          ? "Adding to map…"
-          : trace.openCount > 0
-            ? "Choose options along path to add"
-            : allToAdd.length === 0
-              ? "Add a feature name above"
-              : targetMs === "__new__"
-                ? `Add ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} to new milestone`
-                : `Add ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} to ${selectedMsLabel}`}
+          ? "Creating features…"
+          : allToAdd.length === 0
+            ? "Add a feature name above"
+            : targetMs === "__new__"
+              ? `Create ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} in new milestone`
+              : `Create ${allToAdd.length} feature${allToAdd.length === 1 ? "" : "s"} in ${selectedMsLabel}`}
       </button>
-
-      {trace.openCount > 0 && (
-        <p className="bs-out-hint">Click Choose on each open decision to lock this path.</p>
-      )}
     </div>
   );
 }

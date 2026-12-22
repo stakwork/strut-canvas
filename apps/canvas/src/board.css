@@ -396,6 +396,28 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   background: var(--sb-paper);
   color: var(--sb-ink);
 }
+/* Infinite Canvas is always light paper even when the host is in dark mode.
+   Tailwind's dark: utilities still match under html.dark / [data-theme=dark],
+   turning strut/jamie's notices, pills, and error text into pale dark-mode
+   pastels (such as amber-200 on amber-500/10). Keep them at light-mode shades. */
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-amber-200 { color: #78350f; }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-amber-300 { color: var(--color-amber-800, #92400e); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-amber-400 { color: var(--color-amber-700, #b45309); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-rose-300 { color: var(--color-rose-700, #be123c); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-rose-400 { color: var(--color-rose-600, #e11d48); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-emerald-300 { color: var(--color-emerald-700, #047857); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-emerald-400 { color: var(--color-emerald-600, #059669); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-emerald-500 { color: var(--color-emerald-600, #059669); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-sky-300 { color: var(--color-sky-700, #0369a1); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-sky-400 { color: var(--color-sky-600, #0284c7); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-violet-300 { color: var(--color-violet-700, #6d28d9); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:text-violet-400 { color: var(--color-violet-600, #7c3aed); }
+:where(.dark, [data-theme="dark"]) .sb .dark\:hover\:text-amber-300:hover { color: var(--color-amber-800, #92400e); }
+.sb [role="status"].bg-amber-500\/10 {
+  color: #78350f;
+  background: #f4e5cd;
+  border: 1px solid #e6c89a;
+}
 .sb-jamie-head { position: relative; z-index: 20; display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--sb-line); background: var(--sb-paper); color: var(--sb-ink); }
 .sb-jamie-head strong { flex: 1; min-width: 0; font: 600 16px var(--sb-serif); }
 .sb-jamie-head .sb-btn:disabled { opacity: 0.4; cursor: default; }
@@ -2927,7 +2949,70 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   min-width: 0;
 }
 
-/* Far-right Downstream Preview / On Map + Outcome Review cards */
+/* Far-right Create feature cards / Created + Outcome Review cards */
+.bs-brainstorming-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1.5px dashed color-mix(in srgb, var(--sb-prog) 50%, var(--sb-line));
+  background: color-mix(in srgb, var(--sb-prog) 5%, var(--sb-paper));
+  box-shadow: var(--sb-shadow);
+}
+.bs-brainstorming-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.bs-brainstorming-spin {
+  flex: none;
+  color: var(--sb-prog);
+}
+.bs-brainstorming-text {
+  font: 600 13.5px/1.35 ui-sans-serif, system-ui, sans-serif;
+  color: var(--sb-ink);
+}
+.bs-brainstorming-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.bs-working-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--sb-prog) 38%, var(--sb-line));
+  background: color-mix(in srgb, var(--sb-prog) 10%, var(--sb-paper));
+  color: var(--sb-prog);
+  font: 600 11px/1.2 ui-sans-serif, system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bs-working-badge:hover {
+  background: color-mix(in srgb, var(--sb-prog) 16%, var(--sb-paper));
+  border-color: var(--sb-prog);
+}
+.bs-working-badge-tile {
+  margin-top: 4px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
+.bs-working-menu-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sb-prog);
+  font-weight: 600;
+}
 .bs-out-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

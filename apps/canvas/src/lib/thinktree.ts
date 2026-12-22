@@ -214,7 +214,7 @@ export function subtreeBox(t: ThinkLayout, id: string) {
    Single-Brainstorm Full-Canvas Spatial Layout (Left-to-Right Drill-Down)
    ============================================================================ */
 
-export type SpatialNodeKind = "ask" | "option" | "inline-option" | "inline-follow" | "downstream" | "outcome";
+export type SpatialNodeKind = "ask" | "option" | "inline-option" | "inline-follow" | "brainstorming" | "downstream" | "outcome";
 
 export interface SpatialNode {
   id: string;
@@ -274,6 +274,8 @@ export interface SpatialOpts {
   addingOptionFor: string | null;
   /** Option id currently showing an inline "+ Follow-up" composer card. */
   addingFollowFor: string | null;
+  /** Question ids where Jamie is actively brainstorming options right now. */
+  brainstormingFor?: ReadonlySet<string>;
 }
 
 export interface SpatialLayout {
@@ -312,6 +314,7 @@ function estSpatialH(kind: SpatialNodeKind, text: string, extra = 0): number {
   if (kind === "option") return 134 + lines(text, 30) * 19 + extra * 18;
   if (kind === "inline-option") return 174;
   if (kind === "inline-follow") return 146;
+  if (kind === "brainstorming") return 98;
   if (kind === "outcome") return 172;
   return 240 + extra * 34;
 }
@@ -496,9 +499,18 @@ export function brainstormSpatialLayout(
         subY = sqEnd;
         bottom = Math.max(bottom, sqEnd);
       });
+      if (opts.brainstormingFor?.has(qId)) {
+        const bsId = `__brainstorming_${qId}`;
+        const by = q.subs.length ? subY + SPATIAL_ROW_GAP : y;
+        const bh = opts.sizes[bsId] ?? estSpatialH("brainstorming", "");
+        const bsNode = addNode({ id: bsId, kind: "brainstorming", x: childX, y: by, w: SPATIAL_OPT_W, h: bh, col: col + 1, parentId: qId });
+        edges.push({ id: `${qId}->${bsId}`, from: qId, to: bsId, kind: "open", d: elbowPath(qNode, bsNode) });
+        subY = by + bh;
+        bottom = Math.max(bottom, subY);
+      }
       if (opts.addingOptionFor === qId) {
         const inlineId = `__add_opt_${qId}`;
-        const iy = q.subs.length ? subY + SPATIAL_ROW_GAP : y;
+        const iy = q.subs.length || opts.brainstormingFor?.has(qId) ? subY + SPATIAL_ROW_GAP : y;
         const ih = opts.sizes[inlineId] ?? estSpatialH("inline-option", "");
         const inNode = addNode({ id: inlineId, kind: "inline-option", x: childX, y: iy, w: SPATIAL_OPT_W, h: ih, col: col + 1, parentId: qId });
         edges.push({ id: `${qId}->${inlineId}`, from: qId, to: inlineId, kind: "open", d: elbowPath(qNode, inNode) });
@@ -566,9 +578,18 @@ export function brainstormSpatialLayout(
       optY += oH + (idx < optList.length - 1 ? SPATIAL_ROW_GAP : 0);
     });
 
+    if (opts.brainstormingFor?.has(qId)) {
+      const bsId = `__brainstorming_${qId}`;
+      const by = optList.length > 0 ? optY + SPATIAL_ROW_GAP : y;
+      const bh = opts.sizes[bsId] ?? estSpatialH("brainstorming", "");
+      const bsNode = addNode({ id: bsId, kind: "brainstorming", x: childX, y: by, w: SPATIAL_OPT_W, h: bh, col: col + 1, parentId: qId });
+      edges.push({ id: `${qId}->${bsId}`, from: qId, to: bsId, kind: "open", d: elbowPath(qNode, bsNode) });
+      optY = by + bh;
+    }
+
     if (opts.addingOptionFor === qId) {
       const inlineId = `__add_opt_${qId}`;
-      const iy = optList.length > 0 ? optY + SPATIAL_ROW_GAP : y;
+      const iy = optList.length > 0 || opts.brainstormingFor?.has(qId) ? optY + SPATIAL_ROW_GAP : y;
       const ih = opts.sizes[inlineId] ?? estSpatialH("inline-option", "");
       const inNode = addNode({ id: inlineId, kind: "inline-option", x: childX, y: iy, w: SPATIAL_OPT_W, h: ih, col: col + 1, parentId: qId });
       edges.push({ id: `${qId}->${inlineId}`, from: qId, to: inlineId, kind: "open", d: elbowPath(qNode, inNode) });
@@ -652,7 +673,9 @@ export function brainstormSpatialLayout(
       }).length;
   const allChosen = !root.dismissed && decisions.length > 0 && openCount === 0;
   const anyChosen = !root.dismissed && chosenOptions.length > 0;
-  const showDownstream = !root.dismissed || producedCards.length > 0 || !!root.outcome || !!root.outcomeNote;
+  // Show the feature-creation / created-features card only once every open question has a chosen option,
+  // or when feature cards (or an outcome review) have already been created from this brainstorm.
+  const showDownstream = allChosen || producedCards.length > 0 || !!root.outcome || !!root.outcomeNote;
 
   if (showDownstream) {
     const existingNodes = Object.values(nodes);

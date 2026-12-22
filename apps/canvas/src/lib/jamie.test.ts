@@ -25,6 +25,7 @@ registerHooks({
 const {
   INITIAL_VISIBLE_TURNS,
   OLDER_TURNS_PAGE_SIZE,
+  activeRunningRunId,
   attachmentsFromRun,
   computeChatHeaderStatus,
   extractAsk,
@@ -32,6 +33,7 @@ const {
   implementedJobFromRun,
   isNearBottom,
   isNearTop,
+  isTurnInFlight,
   jobSummaryParts,
   mergeProposals,
   newestSettledAt,
@@ -266,6 +268,103 @@ test("preservedScrollTop offsets scrollTop by prepended height delta", () => {
   assert.equal(preservedScrollTop({ scrollTop: 30, scrollHeight: 1200 }, { scrollHeight: 2400 }), 1230);
   assert.equal(preservedScrollTop({ scrollTop: 0, scrollHeight: 800 }, { scrollHeight: 800 }), 0);
   assert.equal(preservedScrollTop({ scrollTop: 10, scrollHeight: 1000 }, { scrollHeight: 900 }), 0);
+});
+
+test("isTurnInFlight treats active statuses as in-flight and stale/settled statuses as ended", () => {
+  for (const status of ["running", "paused", "pending", "queued", "cancelling"] as const) {
+    assert.equal(isTurnInFlight({ status }), true, `expected ${status} to be in-flight`);
+  }
+  for (const status of ["success", "error", "cancelled", "stale"] as const) {
+    assert.equal(isTurnInFlight({ status }), false, `expected ${status} to be settled`);
+  }
+  assert.equal(isTurnInFlight(undefined), false);
+  assert.equal(isTurnInFlight(null), false);
+});
+
+test("activeRunningRunId checks only the newest turn and ignores stale or older running turns", () => {
+  const emptyMap = new Map<string, { status: string }>();
+
+  // Empty thread
+  assert.equal(activeRunningRunId({ sent: [], history: [], sentRuns: emptyMap }), null);
+
+  // Older turn stuck running, newest turn succeeded -> composer unlocked
+  assert.equal(
+    activeRunningRunId({
+      sent: [],
+      history: [
+        { runId: "r1", status: "running" },
+        { runId: "r2", status: "success" },
+      ],
+      sentRuns: emptyMap,
+    }),
+    null,
+  );
+
+  // Newest turn is stale (server restarted) -> composer unlocked
+  assert.equal(
+    activeRunningRunId({
+      sent: [],
+      history: [
+        { runId: "r1", status: "success" },
+        { runId: "r2", status: "stale" },
+      ],
+      sentRuns: emptyMap,
+    }),
+    null,
+  );
+
+  // Newest history turn is running -> returns its runId
+  assert.equal(
+    activeRunningRunId({
+      sent: [],
+      history: [
+        { runId: "r1", status: "success" },
+        { runId: "r2", status: "running" },
+      ],
+      sentRuns: emptyMap,
+    }),
+    "r2",
+  );
+
+  // Locally sent turn with runId before first run/get arrives -> in-flight
+  assert.equal(
+    activeRunningRunId({
+      sent: [{ runId: "r3" }],
+      history: [{ runId: "r2", status: "success" }],
+      sentRuns: emptyMap,
+    }),
+    "r3",
+  );
+
+  // Locally sent turn settled in shared cache -> unlocked immediately even if older history turn looks running
+  assert.equal(
+    activeRunningRunId({
+      sent: [{ runId: "r3" }],
+      history: [{ runId: "r2", status: "running" }],
+      sentRuns: new Map([["r3", { status: "success" }]]),
+    }),
+    null,
+  );
+
+  // Locally sent turn that became stale -> unlocked
+  assert.equal(
+    activeRunningRunId({
+      sent: [{ runId: "r3" }],
+      history: [],
+      sentRuns: new Map([["r3", { status: "stale" }]]),
+    }),
+    null,
+  );
+
+  // Failed local send (error) does not lock composer when history is settled
+  assert.equal(
+    activeRunningRunId({
+      sent: [{ error: "network" }],
+      history: [{ runId: "r1", status: "success" }],
+      sentRuns: emptyMap,
+    }),
+    null,
+  );
 });
 
 

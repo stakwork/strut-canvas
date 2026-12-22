@@ -411,5 +411,44 @@ export function preservedScrollTop(
   return Math.max(0, before.scrollTop + (after.scrollHeight - before.scrollHeight));
 }
 
+/**
+ * True while a run is actively in flight.
+ * Unlike `@strut/kit`'s `isInFlight`, `"stale"` (cut off by a server restart) is treated as settled
+ * so stale turns render their notice instead of polling forever or locking the composer.
+ */
+export function isTurnInFlight(run: Pick<RunSummary, "status"> | undefined | null): boolean {
+  if (!run) return false;
+  return (
+    run.status === "running" ||
+    run.status === "paused" ||
+    run.status === "pending" ||
+    run.status === "queued" ||
+    run.status === "cancelling"
+  );
+}
+
+/**
+ * Return the active in-flight runId for the composer Stop button, checking only the newest turn
+ * (locally sent turns first, else the newest history turn) so an older stuck/stale turn never
+ * locks the composer.
+ */
+export function activeRunningRunId(args: {
+  sent: ReadonlyArray<{ runId?: string; error?: string }>;
+  history: ReadonlyArray<Pick<RunSummary, "runId" | "status">>;
+  sentRuns: ReadonlyMap<string, Pick<RunSummary, "status">>;
+}): string | null {
+  const { sent, history, sentRuns } = args;
+  for (let i = sent.length - 1; i >= 0; i--) {
+    const s = sent[i]!;
+    if (s.error) continue;
+    if (!s.runId) return null;
+    const run = sentRuns.get(s.runId);
+    return !run || isTurnInFlight(run) ? s.runId : null;
+  }
+  const newest = history[history.length - 1];
+  return newest && isTurnInFlight(newest) ? newest.runId : null;
+}
+
+
 
 

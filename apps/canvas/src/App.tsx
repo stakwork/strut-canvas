@@ -17,6 +17,7 @@
 // `ops` run as the viewer; Jamie is strut/jamie's own Thread.
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Loader2 } from "lucide-react";
 import { useAppState, useHost, useNames, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
@@ -28,7 +29,7 @@ import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreview
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
+import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, removeActiveBrainstorm, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
@@ -668,6 +669,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [bsAddingOptionFor, setBsAddingOptionFor] = useState<string | null>(null);
   const [bsAddingFollowFor, setBsAddingFollowFor] = useState<string | null>(null);
   const [bsSizes, setBsSizes] = useState<Record<string, number>>({});
+  const [activeBrainstorms, setActiveBrainstorms] = useState<ActiveBrainstormTurn[]>([]);
+  const [freshCreatedIds, setFreshCreatedIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!freshCreatedIds.size) return;
+    const t = window.setTimeout(() => setFreshCreatedIds(new Set()), 8_000);
+    return () => window.clearTimeout(t);
+  }, [freshCreatedIds]);
+  useEffect(() => {
+    setActiveBrainstorms((cur) => pruneCompletedBrainstorms(cur, b));
+  }, [b]);
+  const brainstormingFor = useMemo(() => activeBrainstormQuestionIds(activeBrainstorms), [activeBrainstorms]);
   const savedMapCamRef = useRef<{ goal: string; cam: Camera } | null>(null);
   const restoringMapCamRef = useRef<Camera | null>(null);
   const inBrainstorm = !!(activeBrainstorm && goal && b?.asks[activeBrainstorm]);
@@ -679,9 +691,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             sizes: bsSizes,
             addingOptionFor: bsAddingOptionFor,
             addingFollowFor: bsAddingFollowFor,
+            brainstormingFor,
           })
         : null,
-    [inBrainstorm, plan, b, activeBrainstorm, bsPreviewByAsk, bsSizes, bsAddingOptionFor, bsAddingFollowFor],
+    [inBrainstorm, plan, b, activeBrainstorm, bsPreviewByAsk, bsSizes, bsAddingOptionFor, bsAddingFollowFor, brainstormingFor],
   );
   const boardKey = goal ?? HOME;
   const layout: MapLayout | null = mapped;
@@ -908,16 +921,19 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
 
   /** Return smoothly from a brainstorm drill-down to the exact prior map position & zoom (or focus a specific card). */
   const backToMap = useCallback(
-    (focusCardId?: string) => {
+    (focusCardId?: string, highlightIds?: string[]) => {
       takeControl();
       setBsAddingOptionFor(null);
       setBsAddingFollowFor(null);
       setMenu(null);
       setCtx(null);
-      if (focusCardId && plan?.cards[focusCardId]) {
+      if (highlightIds?.length) {
+        setFreshCreatedIds(new Set(highlightIds));
+      }
+      if (focusCardId) {
         restoringMapCamRef.current = null;
         setActiveBrainstorm(null);
-        setPicked(focusCardId);
+        if (plan?.cards[focusCardId]) setPicked(focusCardId);
         pending.current = focusCardId;
         return;
       }
@@ -1057,7 +1073,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [ctxSub, setCtxSub] = useState<"status" | "move" | "add-option" | null>(null);
   const [ctxOptionDraft, setCtxOptionDraft] = useState("");
   const [composer, setComposer] = useState<{ x: number; y: number; aboutId: string; anchorHint: AnchorHint | null; submitting: boolean } | null>(null);
-  const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; about?: string; n: number } | null>(null);
+  const [jamieAsk, setJamieAsk] = useState<{ text?: string; session?: string; about?: string; turnKey?: string; n: number } | null>(null);
   useEffect(() => {
     if (!handoff) return;
     setSheet(false);
@@ -1262,6 +1278,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       initiative,
     });
     const session = newSession();
+    const turnKey = `bs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     setComposer(null);
     setSheet(false);
     setBsSizes({});
@@ -1269,8 +1286,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setBsAddingFollowFor(null);
     setPicked(newId);
     setActiveBrainstorm(newId);
+    setActiveBrainstorms((cur) =>
+      addActiveBrainstorm(cur, {
+        id: turnKey,
+        session,
+        cardId: aboutId,
+        questionId: newId,
+        rootId: newId,
+        label: shortQuestionTitle(question, 40),
+        startedAt: Date.now(),
+        initialOptionCount: 0,
+      }),
+    );
     setChat(true);
-    setJamieAsk((a) => ({ session, text: turn.prompt, about: turn.about, n: (a?.n ?? 0) + 1 }));
+    focusOverlay("jamie");
+    setJamieAsk((a) => ({ session, text: turn.prompt, about: turn.about, turnKey, n: (a?.n ?? 0) + 1 }));
   };
 
   /** Immediately seed a newly added inline Option into the query cache while the background refresh lands. */
@@ -1687,18 +1717,58 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     else if (layout?.spots[id]) show(id);
     else open(id);
   };
-  const askJamie = (text: string, opts?: { session?: string; about?: string }) => {
+  const askJamie = (text: string, opts?: { session?: string; about?: string; turnKey?: string }) => {
     takeControl();
     setCtx(null);
     setSheet(false);
     setChat(true);
+    focusOverlay("jamie");
     setJamieAsk((a) => ({
       text,
       ...(opts?.session ? { session: opts.session } : {}),
       ...(opts?.about !== undefined ? { about: opts.about } : {}),
+      ...(opts?.turnKey ? { turnKey: opts.turnKey } : {}),
       n: (a?.n ?? 0) + 1,
     }));
   };
+  const startBrainstormTurn = (opts: {
+    prompt: string;
+    cardId: string | null;
+    questionId: string | null;
+    rootId: string | null;
+    label: string;
+    about?: string;
+    session?: string;
+  }) => {
+    const session = opts.session ?? jamieThreadRef.current ?? newSession();
+    const turnKey = `bs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const initialOptionCount = opts.questionId ? (b?.asks[opts.questionId]?.options.length ?? 0) : 0;
+    setActiveBrainstorms((cur) =>
+      addActiveBrainstorm(cur, {
+        id: turnKey,
+        session,
+        cardId: opts.cardId,
+        questionId: opts.questionId,
+        rootId: opts.rootId,
+        label: shortQuestionTitle(opts.label, 40),
+        startedAt: Date.now(),
+        initialOptionCount,
+      }),
+    );
+    askJamie(opts.prompt, { session, ...(opts.about !== undefined ? { about: opts.about } : {}), turnKey });
+  };
+  const focusBrainstormChat = (turn: ActiveBrainstormTurn) => {
+    takeControl();
+    setMenu(null);
+    setCtx(null);
+    setSheet(false);
+    setChat(true);
+    focusOverlay("jamie");
+    setJamieAsk((a) => ({ session: turn.session, n: (a?.n ?? 0) + 1 }));
+  };
+  const handleBrainstormTurnSettled = useCallback((turnKey: string) => {
+    setActiveBrainstorms((cur) => removeActiveBrainstorm(cur, turnKey));
+  }, []);
   /** A job opened from Working now: its card, in the conversation that started it, in the docked chat — as the Jamie app opens one. */
   const openJob = (job: string) => {
     takeControl();
@@ -2581,6 +2651,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             picked={picked}
             addingOptionFor={bsAddingOptionFor}
             addingFollowFor={bsAddingFollowFor}
+            brainstormingFor={brainstormingFor}
             act={act}
             onSelectNode={(id) => {
               takeControl();
@@ -2616,17 +2687,34 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const turn = askNode
                 ? brainstormStartJamieTurn({ questionId: askNode.id, questionText: askNode.text, rootId, aboutCard, initiative })
                 : null;
-              askJamie(turn?.prompt ?? prompt, turn ? { about: turn.about } : undefined);
+              startBrainstormTurn({
+                prompt: turn?.prompt ?? prompt,
+                cardId: aboutId ?? null,
+                questionId: nodeId,
+                rootId,
+                label: askNode?.text ?? aboutCard?.title ?? "Brainstorm",
+                ...(turn ? { about: turn.about } : {}),
+              });
+            }}
+            onFocusBrainstormChat={(questionId) => {
+              const turn = activeBrainstormForQuestion(activeBrainstorms, questionId);
+              if (turn) focusBrainstormChat(turn);
+              else {
+                takeControl();
+                setSheet(false);
+                setChat(true);
+                focusOverlay("jamie");
+              }
             }}
             onDismissQuestion={dismissQuestion}
             onUndismissQuestion={undismissQuestion}
             onJumpToMapCard={(cardId) => backToMap(cardId)}
-            onMerged={({ label }) => {
+            onMerged={({ milestoneId, featureIds, label }) => {
               setBsSizes({});
-              toast.success(label, {
-                duration: 8_000,
-                action: { label: "Back to map", onClick: () => backToMap() },
-              });
+              const focusId = featureIds[0] ?? (milestoneId && milestoneId !== "__new__" ? milestoneId : undefined);
+              const highlight = featureIds.length ? featureIds : focusId ? [focusId] : [];
+              backToMap(focusId, highlight);
+              toast.success(label, { duration: 6_000 });
             }}
             onSizes={(s) => setBsSizes((was) => ({ ...was, ...s }))}
           />
@@ -2774,7 +2862,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               </svg>
             )}
             {Object.entries(layout.spots).map(([id, s]) => {
-              const on = (picked === id ? " sb-on" : "") + (presenter.fresh.has(id) ? " sb-fresh" : "");
+              const on = (picked === id ? " sb-on" : "") + (presenter.fresh.has(id) || freshCreatedIds.has(id) ? " sb-fresh" : "");
               if (id === ADD_MILESTONE_SPOT && goal && plan.cards[goal] && !plan.cards[goal]!.pencil) {
                 return (
                   <button
@@ -2794,7 +2882,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const c = plan.cards[id];
               if (!c) return null;
               const bsLit = bsConnectedCards.has(id) ? " bs-lineage-connected" : "";
-              const busy = (working.has(id) ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "") + bsLit;
+              const cardBrainstorm = activeBrainstormForCard(activeBrainstorms, id);
+              const busy = (working.has(id) || cardBrainstorm ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "") + bsLit;
               const pencil = c.pencil ? " sb-pencil-card" : "";
               const linkedN = linksOf(id).length;
               const sug = suggestedOf(c);
@@ -2847,6 +2936,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     {fromBsIds.length > 0 && (
                       <span className="bs-from-mark" title="Produced by a brainstorm" data-testid="ic-tile-from-brainstorm">
                         <BranchIcon />
+                      </span>
+                    )}
+                    {cardBrainstorm && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="bs-working-badge bs-working-badge-tile"
+                        data-testid={`ic-card-brainstorming-${id}`}
+                        title="Click to focus Jamie's brainstorm chat"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          focusBrainstormChat(cardBrainstorm);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            focusBrainstormChat(cardBrainstorm);
+                          }
+                        }}
+                      >
+                        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                        Jamie is brainstorming…
                       </span>
                     )}
                   </>
@@ -3030,6 +3142,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     )}
                   </span>
                   <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
+                  {cardBrainstorm && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="bs-working-badge"
+                      data-testid={`ic-card-brainstorming-${id}`}
+                      title="Click to focus Jamie's brainstorm chat"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        focusBrainstormChat(cardBrainstorm);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          focusBrainstormChat(cardBrainstorm);
+                        }
+                      }}
+                    >
+                      <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                      Jamie is brainstorming…
+                    </span>
+                  )}
                   {c.pencilEdit && <span className="sb-meta sb-pencil-note">renamed, waiting on you</span>}
                   {c.role === "goal" && !goal && (plan.kids[id]?.length ?? 0) > 0 && (
                     <span className="sb-dots">
@@ -3342,10 +3477,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 </button>
               </>
             )}
-            {(live.length > 0 || working.size > 0) && (
-              <button type="button" className="sb-btn sb-livebtn" aria-haspopup="true" aria-expanded={menu === "live"} onClick={() => setMenu((m) => (m === "live" ? null : "live"))}>
+            {(live.length > 0 || working.size > 0 || activeBrainstorms.length > 0) && (
+              <button type="button" className="sb-btn sb-livebtn" data-testid="ic-working-now-btn" aria-haspopup="true" aria-expanded={menu === "live"} onClick={() => setMenu((m) => (m === "live" ? null : "live"))}>
                 <i className="sb-dot sb-s-prog" />
-                Working now · {Math.max(live.length, working.size)}
+                Working now · {Math.max(live.length, working.size) + activeBrainstorms.length}
               </button>
             )}
             {plan && !goal && (
@@ -3468,9 +3603,24 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       {menu === "live" && (
         <div
           className="sb-menu"
+          data-testid="ic-working-now-menu"
           style={{ zIndex: zOf("menu") }}
           onPointerDownCapture={() => focusOverlay("menu")}
         >
+          {activeBrainstorms.length > 0 && (
+            <div className="sb-group-list" data-testid="ic-working-brainstorms">
+              <h4>Brainstorming · {activeBrainstorms.length}</h4>
+              {activeBrainstorms.map((bs) => (
+                <button key={bs.id} type="button" data-testid={`ic-working-bs-${bs.id}`} onClick={() => focusBrainstormChat(bs)}>
+                  <span className="bs-working-menu-item">
+                    <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                    Jamie is brainstorming…
+                  </span>
+                  <b>{bs.label}</b>
+                </button>
+              ))}
+            </div>
+          )}
           {working.size > 0 && (
             <div className="sb-group-list">
               <h4>On this map · {working.size}</h4>
@@ -3525,6 +3675,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         status={present ? (presenter.line ?? "Taking notes") : null}
         open={chat}
         ask={jamieAsk}
+        onTurnSettled={handleBrainstormTurnSettled}
         focusJob={focusJob}
         shift={inset}
         restoredThread={restoredJamieThread}
@@ -3767,7 +3918,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               case "brainstorm-jamie":
                 if (cardForAction) {
                   setPicked(cardForAction.id);
-                  askJamie(`Brainstorm this ${ROLE_WORD[cardForAction.role].toLowerCase()} with me: what are the open questions and the options for each?`);
+                  startBrainstormTurn({
+                    prompt: `Brainstorm this ${ROLE_WORD[cardForAction.role].toLowerCase()} with me: what are the open questions and the options for each?`,
+                    cardId: cardForAction.id,
+                    questionId: null,
+                    rootId: null,
+                    label: cardForAction.title,
+                  });
                 }
                 return;
               case "ask-jamie":
@@ -3784,7 +3941,15 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               case "work-through-jamie":
                 if (target.kind === "question") {
                   setPicked(target.ask.id);
-                  askJamie("Help me decide this question: lay out the options and what each leads to.");
+                  const rId = b ? rootOfAsk(b, target.ask.id) : target.ask.id;
+                  const aboutCardId = b?.asks[rId]?.about ?? null;
+                  startBrainstormTurn({
+                    prompt: "Help me decide this question: lay out the options and what each leads to.",
+                    cardId: aboutCardId,
+                    questionId: target.ask.id,
+                    rootId: rId,
+                    label: target.ask.text,
+                  });
                 }
                 return;
               case "undismiss":

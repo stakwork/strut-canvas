@@ -731,3 +731,83 @@ export function detectCompletedBrainstorms(prev: BrainstormSnapshot, next: Brain
   return results;
 }
 
+export interface ActiveBrainstormTurn {
+  /** Unique key linking the canvas indicator to the Jamie chat turn. */
+  id: string;
+  /** Jamie conversation session id where the turn was launched. */
+  session: string;
+  /** Target map card id (Initiative, Milestone, or Feature), if any. */
+  cardId: string | null;
+  /** Target brainstorm Question id, if triggered on/inside a question. */
+  questionId: string | null;
+  /** Root brainstorm Question id, if triggered on/inside a question. */
+  rootId: string | null;
+  /** Short label (card title or question text) shown in "Working now". */
+  label: string;
+  /** Epoch ms when the brainstorm turn was started. */
+  startedAt: number;
+  /** Option count on `questionId` when started, so arriving options clear the indicator. */
+  initialOptionCount: number;
+}
+
+/** Add or replace an active brainstorm turn (deduped by id or same target card/question). */
+export function addActiveBrainstorm(
+  list: readonly ActiveBrainstormTurn[],
+  turn: ActiveBrainstormTurn,
+): ActiveBrainstormTurn[] {
+  const next = list.filter(
+    (t) =>
+      t.id !== turn.id &&
+      !(turn.questionId && t.questionId === turn.questionId) &&
+      !(!turn.questionId && turn.cardId && !t.questionId && t.cardId === turn.cardId),
+  );
+  return [...next, turn];
+}
+
+/** Remove an active brainstorm turn when its Jamie turn finishes, fails, or is stopped. */
+export function removeActiveBrainstorm(
+  list: readonly ActiveBrainstormTurn[],
+  id: string,
+): ActiveBrainstormTurn[] {
+  const next = list.filter((t) => t.id !== id);
+  return next.length === list.length ? (list as ActiveBrainstormTurn[]) : next;
+}
+
+/** Clear any active brainstorm turn whose target question has gained new options in the graph. */
+export function pruneCompletedBrainstorms(
+  list: readonly ActiveBrainstormTurn[],
+  b: Brainstorms | null | undefined,
+): ActiveBrainstormTurn[] {
+  if (!list.length || !b) return list as ActiveBrainstormTurn[];
+  const next = list.filter((t) => {
+    if (!t.questionId) return true;
+    const ask = b.asks[t.questionId];
+    if (!ask) return true;
+    return ask.options.length <= t.initialOptionCount;
+  });
+  return next.length === list.length ? (list as ActiveBrainstormTurn[]) : next;
+}
+
+/** Find the active brainstorm turn for a map card (Initiative, Milestone, or Feature). */
+export function activeBrainstormForCard(
+  list: readonly ActiveBrainstormTurn[],
+  cardId: string,
+): ActiveBrainstormTurn | null {
+  return list.find((t) => t.cardId === cardId) ?? null;
+}
+
+/** Find the active brainstorm turn for a specific brainstorm Question. */
+export function activeBrainstormForQuestion(
+  list: readonly ActiveBrainstormTurn[],
+  questionId: string,
+): ActiveBrainstormTurn | null {
+  return list.find((t) => t.questionId === questionId) ?? null;
+}
+
+/** Set of Question ids currently being brainstormed by Jamie. */
+export function activeBrainstormQuestionIds(list: readonly ActiveBrainstormTurn[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of list) if (t.questionId) out.add(t.questionId);
+  return out;
+}
+
