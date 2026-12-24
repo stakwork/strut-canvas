@@ -31,3 +31,4 @@ edges:
   - [HAS_STORY, UserStory]
   - [HAS_MILESTONE, Milestone]
   - [HAS_FEATURE, Feature]
+  - [DEPENDS_ON, Initiative]

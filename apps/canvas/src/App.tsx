@@ -23,7 +23,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
@@ -42,6 +42,7 @@ import { StartBrainstormComposer } from "./components/StartBrainstormComposer";
 import { BrainstormDonePopup, type BrainstormDoneNotice } from "./components/BrainstormDonePopup";
 import { asksAbove, brainstormSpatialLayout } from "./lib/thinktree";
 import { Palette } from "./components/Palette";
+import { SchematicView, type SchematicTarget } from "./components/SchematicView";
 import { HeroTriad } from "./components/HeroTriad";
 import { topPriorityGoals } from "./lib/priority";
 import { workFor } from "./lib/why";
@@ -550,6 +551,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const b = useBrainstorms(base, revs.brainstorm).data;
   const whyQuery = useWhy(base, revs.why);
   const why = whyQuery.data;
+  const schematic = useSchematic(base, revs.schematic).data ?? null;
+  const [schematicView, setSchematicView] = useState<SchematicTarget | null>(null);
+  const [schematicReturn, setSchematicReturn] = useState<{ kind: "product" | "subsystem"; id: string; label: string } | null>(null);
   const allAuthors = useMemo(
     () => [
       ...Object.values(plan?.cards ?? {}).map((c) => authorOf(c.props)),
@@ -611,7 +615,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, []);
   const zOf = (key: OverlayKey) => overlayZIndex(overlayOrder, key);
   const [chat, setChat] = useState(false);
-  const [palette, setPalette] = useState(false);
   /** The Why sheet is open, and what is picked on it. */
   const [sheet, setSheet] = useState(false);
   const [trace, setTrace] = useState<Trace>({ story: null, requirement: null });
@@ -2001,9 +2004,38 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setTimeout(() => show(id), 80);
     }
   }, [layout, inBrainstorm]);
+  const openSubsystem = useCallback(
+    (subId: string, highlightId?: string) => {
+      const sub = schematic?.subsystemsById[subId];
+      if (!sub) {
+        setSchematicView({ kind: "subsystem", id: subId, highlightId });
+        return;
+      }
+      if (sub.childIds.length > 0) {
+        setSchematicView({ kind: "subsystem", id: subId, highlightId });
+      } else if (sub.parentKind === "subsystem" && sub.parentId) {
+        setSchematicView({ kind: "subsystem", id: sub.parentId, highlightId: subId });
+      } else {
+        setSchematicView({ kind: "subsystem", id: subId, highlightId });
+      }
+    },
+    [schematic],
+  );
   const pick = (h: Hit) => {
     takeControl();
-    setPalette(false);
+    setMenu(null);
+    if (h.kind === "product") {
+      setSchematicReturn(null);
+      setSchematicView({ kind: "product", id: h.id });
+      return;
+    }
+    if (h.kind === "subsystem") {
+      setSchematicReturn(null);
+      openSubsystem(h.id);
+      return;
+    }
+    setSchematicView(null);
+    setSchematicReturn(null);
     if (h.kind === "story" || h.kind === "requirement") {
       if (h.card) {
         open(h.card);
@@ -2104,10 +2136,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // brainstorm (or turns on the Brainstorms highlight if none exists yet).
   const linked = useRef<string | null>(null);
   useEffect(() => {
-    const ref = toolInput?.["ask"] ?? toolInput?.["at"] ?? toolInput?.["focus"] ?? toolInput?.["ref"] ?? toolInput?.["node"] ?? toolInput?.["canvas"] ?? toolInput?.["roadmap"];
+    const prodRef = toolInput?.["product"];
+    const subRef = toolInput?.["subsystem"];
+    const ref = prodRef ?? subRef ?? toolInput?.["ask"] ?? toolInput?.["at"] ?? toolInput?.["focus"] ?? toolInput?.["ref"] ?? toolInput?.["node"] ?? toolInput?.["canvas"] ?? toolInput?.["roadmap"];
     const view = toolInput?.["view"] ?? "";
     const key = ref ? `${ref}|${view}` : null;
     if (!ref || !key || linked.current === key || !plan) return;
+    if (schematic) {
+      const low = String(ref).toLowerCase();
+      const matchedProduct = schematic.productsById[ref] ?? schematic.products.find((p) => p.name.toLowerCase() === low);
+      if (matchedProduct && !subRef) {
+        linked.current = key;
+        setSchematicReturn(null);
+        setSchematicView({ kind: "product", id: matchedProduct.id });
+        return;
+      }
+      const matchedSub = schematic.subsystemsById[ref] ?? schematic.subsystems.find((s) => s.name.toLowerCase() === low);
+      if (matchedSub) {
+        linked.current = key;
+        setSchematicReturn(null);
+        openSubsystem(matchedSub.id);
+        return;
+      }
+    }
     const byName = Object.values(plan.cards).find((c) => c.role === "goal" && c.title.toLowerCase() === String(ref).toLowerCase());
     if (!plan.cards[ref] && !byName && (!b || !why)) return;
     if (view === "brainstorm" && !b) return;
@@ -2130,7 +2181,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       return;
     }
     jumpTo(targetId);
-  }, [toolInput, plan, b, why]);
+  }, [toolInput, plan, b, why, schematic, openSubsystem]);
 
   // New cards a job (or anyone else) wrote: a toast says so, with a way to go there. The first read is what was already there.
   // A burst of writes (a job writing a whole plan) is one toast that counts up, not one per read.
@@ -2202,12 +2253,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         takeControl();
-        setPalette((o) => !o);
+        setMenu((m) => (m === "boards" ? null : "boards"));
         return;
       }
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || t.closest("[contenteditable='true']"))) return;
-      if (!palette && !composer && !creatingFeature) {
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === "/" && !composer && !creatingFeature) {
+        e.preventDefault();
+        takeControl();
+        setMenu("boards");
+        return;
+      }
+      if (menu !== "boards" && !composer && !creatingFeature) {
         const zoomCmd = canvasZoomShortcut(e);
         if (zoomCmd) {
           e.preventDefault();
@@ -2222,7 +2279,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       if (brainstormDone) setBrainstormDone(null);
       else if (composer) setComposer(null);
       else if (openOverflow) setOpenOverflow(null);
-      else if (palette) setPalette(false);
       else if (menu) setMenu(null);
       else if (bsAddingOptionFor || bsAddingFollowFor) {
         setBsAddingOptionFor(null);
@@ -2331,9 +2387,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   useEffect(() => {
     if (pickedCard) focusOverlay("detail");
   }, [pickedCard?.id, focusOverlay]);
-  useEffect(() => {
-    if (palette) focusOverlay("palette");
-  }, [palette, focusOverlay]);
   useEffect(() => {
     if (ctx) focusOverlay("ctx");
   }, [ctx, focusOverlay]);
@@ -3466,6 +3519,24 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             className={`sb-bar sb-bar-left${topBarLayout.wrapped ? " is-wrapped" : ""}`}
             data-testid="ic-map-top-bar"
           >
+            {goal && schematicReturn && (
+              <>
+                <button
+                  type="button"
+                  className="sb-btn"
+                  data-testid="ic-back-to-schematic"
+                  onClick={() => {
+                    takeControl();
+                    setMenu(null);
+                    setSchematicView({ kind: schematicReturn.kind, id: schematicReturn.id });
+                    setSchematicReturn(null);
+                  }}
+                >
+                  ← {schematicReturn.label}
+                </button>
+                <i className="sb-sep" />
+              </>
+            )}
             <button type="button" className="sb-btn sb-where" aria-haspopup="true" aria-expanded={menu === "boards"} onClick={() => setMenu((m) => (m === "boards" ? null : "boards"))}>
               <span>{goal && plan ? plan.cards[goal]!.title : "All initiatives"}</span>
             </button>
@@ -3506,43 +3577,33 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       </div>
 
       {menu === "boards" && plan && (
-        <div
-          className="sb-menu"
-          data-testid="ic-boards-menu"
-          style={{ zIndex: zOf("menu") }}
-          onPointerDownCapture={() => focusOverlay("menu")}
-        >
-          <button type="button" onClick={() => (takeControl(), open(HOME))}>
-            <span>All initiatives</span>
-            <b>{plan.goals.length}</b>
-          </button>
-          {recentGoals.length > 0 && (
-            <div className="sb-group-list" data-testid="ic-recent-initiatives">
-              <h4>Last 3 viewed</h4>
-              {recentGoals.map((g) => (
-                <button key={g} type="button" className={g === goal ? "ic-active" : undefined} onClick={() => (takeControl(), open(g))}>
-                  <span>{plan.cards[g]!.title}</span>
-                  <b>{plan.kids[g]?.length || ""}</b>
-                </button>
-              ))}
-            </div>
-          )}
-          {(["prog", "rest"] as const).map((part) => {
-            const list = plan.goals.filter((g) => !plan.cards[g]!.pencil && (plan.cards[g]!.state === "prog") === (part === "prog"));
-            if (!list.length) return null;
-            return (
-              <div key={part} className="sb-group-list">
-                <h4>{part === "prog" ? "In progress" : "Everything else"}</h4>
-                {list.map((g) => (
-                  <button key={g} type="button" className={g === goal ? "ic-active" : undefined} onClick={() => (takeControl(), open(g))}>
-                    <span>{plan.cards[g]!.title}</span>
-                    <b>{plan.kids[g]?.length || ""}</b>
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </div>
+        <Palette
+          plan={plan}
+          why={why ?? null}
+          b={b ?? null}
+          schematic={schematic}
+          goal={goal}
+          activeProductId={schematicView?.kind === "product" ? schematicView.id : null}
+          recentGoals={recentGoals}
+          close={() => setMenu(null)}
+          onOpenHome={() => {
+            takeControl();
+            setMenu(null);
+            setSchematicView(null);
+            setSchematicReturn(null);
+            open(HOME);
+          }}
+          onOpenGoal={(g) => {
+            takeControl();
+            setMenu(null);
+            setSchematicView(null);
+            setSchematicReturn(null);
+            open(g);
+          }}
+          pick={pick}
+          zIndex={zOf("menu")}
+          onFocusOverlay={() => focusOverlay("menu")}
+        />
       )}
 
       {menu === "needs" && plan && (
@@ -3810,15 +3871,37 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           <p>Right-click to add one, or ask Jamie to plan one.</p>
         </div>
       )}
-      {palette && plan && (
-        <Palette
+      {schematicView && schematic && plan && (
+        <SchematicView
+          target={schematicView}
+          schematic={schematic}
           plan={plan}
-          why={why ?? null}
-          b={b ?? null}
-          close={() => setPalette(false)}
-          pick={pick}
-          zIndex={zOf("palette")}
-          onFocusOverlay={() => focusOverlay("palette")}
+          onHome={() => {
+            setSchematicView(null);
+            setSchematicReturn(null);
+            open(HOME);
+          }}
+          onSelectProduct={(pid) => {
+            setSchematicReturn(null);
+            setSchematicView({ kind: "product", id: pid });
+          }}
+          onSelectSubsystem={(sid, hid) => {
+            setSchematicReturn(null);
+            openSubsystem(sid, hid);
+          }}
+          onOpenInitiative={(initId, returnCtx) => {
+            takeControl();
+            setMenu(null);
+            setSchematicView(null);
+            setSchematicReturn(returnCtx);
+            open(initId);
+          }}
+          onOpenSearch={() => {
+            setMenu((m) => (m === "boards" ? null : "boards"));
+            focusOverlay("menu");
+          }}
+          menuOpen={menu !== null}
+          onCloseMenu={() => setMenu(null)}
         />
       )}
       {previewArtifact && <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />}

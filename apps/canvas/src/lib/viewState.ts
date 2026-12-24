@@ -113,7 +113,7 @@ export type ResolvedCanvasViewState = {
   overlayOrder: string[];
 };
 
-const DEEP_LINK_KEYS = ["present", "call", "view", "line", "ask", "at", "focus", "ref", "node", "canvas", "roadmap"] as const;
+const DEEP_LINK_KEYS = ["present", "call", "view", "line", "ask", "at", "focus", "ref", "node", "canvas", "roadmap", "product", "subsystem"] as const;
 
 export function hasDeepLinkNavigation(input: Record<string, string> | null | undefined): boolean {
   if (!input || typeof input !== "object") return false;

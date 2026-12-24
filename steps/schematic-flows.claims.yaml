@@ -1,0 +1,15 @@
+- text: Returns the list of Subsystem FLOWS_TO edges with signal and kind metadata, or an empty list when none exist.
+  checks:
+    - type: exec
+      config:
+        cmd: node
+        script: >-
+          const out = JSON.parse(process.env.STEP_OUT || "{}");
+
+          const ok = Array.isArray(out.flows);
+
+          console.log(JSON.stringify({ supports: ok, content: ok ? `Returned ${out.flows.length} Subsystem FLOWS_TO
+          edges` : "flows is not an array" }));
+      name: returns flows array
+      when: run
+      policy: always

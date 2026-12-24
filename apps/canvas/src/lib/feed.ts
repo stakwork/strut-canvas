@@ -13,6 +13,7 @@ export const READS = {
   plan: [PLAN.goal, PLAN.group, PLAN.work],
   brainstorm: [BRAINSTORM.question, BRAINSTORM.option, "Effect"],
   why: [WHY.brief, WHY.story, WHY.requirement, WHY.architecture],
+  schematic: ["Product", "Subsystem"],
 } as const;
 export type Read = keyof typeof READS;
 export type Revs = Record<Read, number>;

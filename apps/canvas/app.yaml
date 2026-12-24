@@ -6,7 +6,7 @@ description: >-
 icon: lightbulb
 entry: src/App.tsx
 # A chat or a job linked to one of these opens the canvas on it (input node=<ref_id>).
-opens: [Initiative, Milestone, Feature]
+opens: [Initiative, Milestone, Feature, Product, Subsystem]
 grants:
   # ops: every change a person makes. implement: Implement on a feature. summarize: Summarize on a recorded
   # call that has no summary. hand-over: Ask Jamie on a call's action item marks it started.
@@ -17,6 +17,7 @@ grants:
     - graph/find
     - graph/graph-edges
     - graph/changes
+    - stadeum/canvas/schematic-flows
     # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), the viewer's Jamie conversations here, and linkable chats/jobs.
     - stadeum/canvas/brainstorm-tree
     - stadeum/canvas/work

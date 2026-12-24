@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { buildPlan, PLAN, withPencils, type OpsInput, type Plan, type RawEdge, type RawNode, type Role, type Roles } from "./plan";
 import { buildBrainstorms, BRAINSTORM, EFFECT, undismissQuestionRequest, type BrainstormRoles, type Brainstorms } from "./brainstorm";
 import { buildWhy, WHY, type Why, type WhyRoles } from "./why";
+import { buildSchematic, type FlowMetaRow, type SchematicData } from "./schematic";
 import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
@@ -102,7 +103,7 @@ export function useCanvasFeed(): Revs {
   const g: unknown = useGraphChanges(FEED_TYPES);
   const rev = typeof g === "number" ? g : Number((g as { rev?: number } | null)?.rev ?? 0);
   const changes = typeof g === "object" && g ? ((g as { changes?: Array<{ node_type?: string; types?: string[] }> }).changes ?? []) : [];
-  const [revs, setRevs] = useState<Revs>({ plan: 0, brainstorm: 0, why: 0 });
+  const [revs, setRevs] = useState<Revs>({ plan: 0, brainstorm: 0, why: 0, schematic: 0 });
   useEffect(() => {
     if (rev) setRevs((r) => bump(r, readsTouched(changes)));
   }, [rev]);
@@ -174,6 +175,46 @@ export function useWhy(plan: Plan | undefined, feed: number, roles: WhyRoles = W
     queryKey: ["ic", "why", rev, plan ? Object.keys(plan.cards).length : 0],
     enabled: !!plan,
     queryFn: () => readWhy(client, plan!, roles),
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export async function readSchematic(client: StrutClient, plan: Plan): Promise<SchematicData> {
+  const [products, subsystems] = await Promise.all([findAll(client, "Product"), findAll(client, "Subsystem")]);
+  const liveInitIds = new Set(plan.goals.filter((g) => !plan.cards[g]?.pencil));
+  const own = [...products.nodes, ...subsystems.nodes].map((n) => n.ref_id);
+  if (!own.length) {
+    return buildSchematic([], [], [], [], liveInitIds);
+  }
+  const [edgeRes, flowMeta] = await Promise.all([
+    edgesOf(client, own, [...liveInitIds]),
+    subsystems.nodes.length > 0
+      ? client
+          .run<{ flows?: FlowMetaRow[] }>("stadeum/canvas/schematic-flows", {})
+          .then((r) => (r && typeof r === "object" && Array.isArray(r.flows) ? r.flows : []))
+          .catch(() => [] as FlowMetaRow[])
+      : Promise.resolve([] as FlowMetaRow[]),
+  ]);
+  // Also include DEPENDS_ON edges among initiatives if any are present in the plan
+  const initDepsEdges: RawEdge[] = [];
+  if (liveInitIds.size > 1) {
+    const depRes = await edgesOf(client, [...liveInitIds], []);
+    for (const e of depRes.edges) {
+      if (e.edge_type === "DEPENDS_ON") initDepsEdges.push(e);
+    }
+  }
+  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds);
+}
+
+/** Products and recursive Subsystems wired via CONTAINS, FLOWS_TO, BUILDS, HAS_INITIATIVE, and DEPENDS_ON. */
+export function useSchematic(plan: Plan | undefined, feed: number) {
+  const client = useStrutClient();
+  const rev = useSettled(feed, SETTLE_MS);
+  return useQuery({
+    queryKey: ["ic", "schematic", rev, plan ? plan.goals.length : 0],
+    enabled: !!plan,
+    queryFn: () => readSchematic(client, plan!),
     staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
