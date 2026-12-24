@@ -101,12 +101,18 @@ const findStampKeys = (x: any, path = "plan", out: string[] = []): string[] => {
   return out;
 };
 const IMMUTABLE_ON_UPDATE = ["created_at", "created_by", "author", "created_by_kind"];
-const FLAGS = ["status", "blocked", "blocked_reason"];
+const FLAGS = ["status", "blocked", "blocked_reason", "priority"];
+const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 const EDITABLE: Record<string, string[]> = {
   Initiative: ["name", "description", ...FLAGS],
   Brief: ["text", "name"], UserStory: ["text", "name"], Requirement: ["text", "name"],
-  Milestone: ["name", "description", "sequence", ...FLAGS], Feature: ["name", "description", "sequence", ...FLAGS], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
+  Milestone: ["name", "description", "sequence", "track", "track_parent", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason"], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
 };
+function normPriority(raw: any): string {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (PRIORITY_VALUES.has(s)) return s;
+  throw new Error(`canvas: "${raw}" is not valid for priority (use p0, p1, or p2). Nothing was written.`);
+}
 /** A status as the canvas writes it (planned, active, done, dropped). BLOCKED is the `blocked` flag, never a status. */
 function normStatus(_type: string, raw: any): string {
   const v = canvasStatus(raw, "canvas");
@@ -199,7 +205,7 @@ export default defineStep({
             ref: c.initiative_ref, name: i.node?.name,
             briefs: i.briefs.map((b: any) => ({ ref: b.ref_id, name: b.name, text: b.text, created_by_kind: b.created_by_kind })),
             stories: i.stories.map((s: any) => ({ ref: s.ref_id, text: s.text, requirements: s.requirements.map((r: any) => ({ ref: r.ref_id, text: r.text, status: r.status })) })),
-            milestones: i.milestones.map((m: any) => ({ ref: m.ref_id, name: m.name, sequence: m.sequence, features: m.features.map(feat) })),
+            milestones: i.milestones.map((m: any) => ({ ref: m.ref_id, name: m.name, sequence: m.sequence, track: m.track, track_parent: m.track_parent, features: m.features.map(feat) })),
             features: i.features.map(feat),
           };
         })();
@@ -213,7 +219,9 @@ export default defineStep({
       const name = nonEmpty(P.new_initiative.name, "the initiative name");
       const dup = await dupInitiative(name, null);
       if (dup) throw new Error(`canvas: DUPLICATE_INITIATIVE: an initiative named "${dup.name}" already exists (ref ${dup.id}). Nothing was written. Do not rename it or add a number yourself: ask the person whether they mean that one, or what to call the new one.`);
-      cmds.push({ k: "create", ph: model.ref, parent: null, edge: null, type: "Initiative", data: { name, status: "planned", ...stamp() }, label: name });
+      const prioRaw = P.new_initiative.priority;
+      const prio = prioRaw !== undefined && prioRaw !== null && String(prioRaw).trim() !== "" ? normPriority(prioRaw) : undefined;
+      cmds.push({ k: "create", ph: model.ref, parent: null, edge: null, type: "Initiative", data: { name, status: "planned", ...(prio ? { priority: prio } : {}), ...stamp() }, label: name });
     }
     const initRef = model.ref;
 
@@ -266,13 +274,32 @@ export default defineStep({
 
     if (P.milestones.length) {
       need.add("milestones");
-      const names = P.milestones.map((m: any) => nonEmpty(typeof m === "string" ? m : m?.name, "a milestone name"));
+      const items = P.milestones.map((m: any) => {
+        const name = nonEmpty(typeof m === "string" ? m : m?.name, "a milestone name");
+        const track = typeof m === "object" && m?.track !== undefined && m?.track !== null ? String(m.track).trim() : "";
+        const trackParentSpec = typeof m === "object" && m?.track_parent !== undefined && m?.track_parent !== null ? String(m.track_parent).trim() : "";
+        return { name, track, trackParentSpec };
+      });
       // 1-based: the first is 1, new ones go at the end (the whole set is renumbered 1..n below)
       let seq = model.milestones.length ? model.milestones.reduce((mx: number, m: any) => Math.max(mx, Number(m.sequence) || 0), 0) + 1 : 1;
-      for (const name of names) {
-        if (model.milestones.some((m: any) => norm(m.name) === norm(name))) { skipped.push({ what: `milestone "${name}"`, reason: "already exists" }); continue; }
-        const p = mk(initRef, "HAS_MILESTONE", "Milestone", { name, sequence: seq, status: "planned", ...stamp() });
-        model.milestones.push({ ref: p, name, sequence: seq, features: [] });
+      for (const item of items) {
+        if (model.milestones.some((m: any) => norm(m.name) === norm(item.name))) { skipped.push({ what: `milestone "${item.name}"`, reason: "already exists" }); continue; }
+        let trackParentRef = "";
+        if (item.trackParentSpec) {
+          const parentMs = model.milestones.find((m: any) => m.ref === item.trackParentSpec || norm(m.name) === norm(item.trackParentSpec));
+          if (!parentMs) throw new Error(`canvas: milestone "${item.name}" track_parent "${item.trackParentSpec}" matches no live milestone in this initiative. Nothing was written.`);
+          trackParentRef = parentMs.ref;
+        }
+        const mData: Record<string, any> = {
+          name: item.name,
+          sequence: seq,
+          status: "planned",
+          ...(item.track ? { track: item.track } : {}),
+          ...(trackParentRef ? { track_parent: trackParentRef } : {}),
+          ...stamp(),
+        };
+        const p = mk(initRef, "HAS_MILESTONE", "Milestone", mData);
+        model.milestones.push({ ref: p, name: item.name, sequence: seq, ...(item.track ? { track: item.track } : {}), ...(trackParentRef ? { track_parent: trackParentRef } : {}), features: [] });
         seq += 1;
       }
     }
@@ -508,19 +535,31 @@ export default defineStep({
         const k = n.type === "Architecture" ? (FIELD_ALIAS[k0] ?? k0) : n.type === "Brief" && k0 === "title" ? "name" : isFlag ? k0.toLowerCase() : k0;
         if (!allowed.includes(k)) throw new Error(`canvas: field "${k0}" cannot be edited on ${n.type} (allowed: ${allowed.join(", ")}). Requirement status is a person's act (accept/drop). Nothing was written.`);
         const clearSeq = n.type === "Feature" && k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        const clearPrio = n.type === "Initiative" && k === "priority" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        const clearTrack = n.type === "Milestone" && (k === "track" || k === "track_parent") && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         if (k === "sequence" && !clearSeq) {
           const num = Number(e.value);
           if (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(num) || (n.type === "Feature" && (!Number.isInteger(num) || num < 1))) {
             throw new Error(`canvas: ${n.type === "Feature" ? "feature sequence must be a positive integer" : "sequence must be a number"}, got "${e.value}". Nothing was written.`);
           }
         }
-        if (clearSeq) {
+        if (clearSeq || clearPrio || clearTrack) {
           const list = (delByRef[ref] ??= []);
-          if (!list.includes("sequence")) list.push("sequence");
-          if (byRef[ref]) delete byRef[ref]!["sequence"];
+          if (!list.includes(k)) list.push(k);
+          if (byRef[ref]) delete byRef[ref]![k];
         } else {
           if (delByRef[ref]) delByRef[ref] = delByRef[ref]!.filter((f) => f !== k);
-          (byRef[ref] ??= {})[k] = k === "status" ? normStatus(n.type, e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
+          let val: any;
+          if (k === "track_parent") {
+            const spec = nonEmpty(e.value, "field track_parent");
+            const parentMs = model.milestones.find((m: any) => m.ref === spec || norm(m.name) === norm(spec));
+            if (!parentMs) throw new Error(`canvas: track_parent "${spec}" matches no live milestone in this initiative. Nothing was written.`);
+            if (parentMs.ref === ref) throw new Error(`canvas: milestone "${n.name}" cannot be its own track_parent. Nothing was written.`);
+            val = parentMs.ref;
+          } else {
+            val = k === "status" ? normStatus(n.type, e.value) : k === "priority" ? normPriority(e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
+          }
+          (byRef[ref] ??= {})[k] = val;
         }
       }
       for (const ref of new Set([...Object.keys(byRef), ...Object.keys(delByRef)])) {
@@ -761,8 +800,14 @@ export default defineStep({
       stampLog.push({ op, ref, type, sent: Object.fromEntries(["created_at", "updated_at", "created_by", "created_by_kind"].filter((k) => k in d).map((k) => [k, d[k]])) });
       return d;
     };
+    const ensureMilestoneTrackSchema = async () => {
+      await call(ctx, "graph/create-schema", { type: "Milestone", attributes: { track: "?string", track_parent: "?string" } });
+    };
     const writeNode = async (parent: string | null, edge: string | null, type: string, data: Record<string, any>) => {
       const d = finalCreate(type, data);
+      if (type === "Milestone" && typeof d.track_parent === "string" && d.track_parent.startsWith("$")) {
+        d.track_parent = R(d.track_parent);
+      }
       for (let i = 0; i < 12; i++) {
         const r = parent
           ? await call(ctx, "graph/create-triplet", { source_ref_id: parent, edge_type: edge, target_type: type, target_data: d })
@@ -772,6 +817,7 @@ export default defineStep({
         const msg = String(r && typeof r === "object" ? JSON.stringify(r) : r);
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
+          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent")) { await ensureMilestoneTrackSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }
@@ -786,6 +832,9 @@ export default defineStep({
     };
     const patchNode = async (ref: string, type: string, data: Record<string, any>, op: string, del?: string[]): Promise<boolean> => {
       const d = finalUpdate(ref, type, data, op);
+      if (type === "Milestone" && typeof d.track_parent === "string" && d.track_parent.startsWith("$")) {
+        d.track_parent = R(d.track_parent);
+      }
       const delList = arr(del).filter(Boolean);
       for (let i = 0; i < 12; i++) {
         if (!Object.keys(d).length && !delList.length) return false;
@@ -798,6 +847,7 @@ export default defineStep({
         const msg = String(r);
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
+          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent")) { await ensureMilestoneTrackSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }

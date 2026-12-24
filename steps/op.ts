@@ -35,18 +35,19 @@ import { removeCard, restoreCard } from "./_remove.js";
 const WHO = "stadeum/canvas/op";
 
 const EDITABLE: Record<string, string[]> = {
-  [INITIATIVE]: ["name", "status", "description", "target_date"],
+  [INITIATIVE]: ["name", "status", "description", "target_date", "priority"],
   [BRIEF]: ["text", "name"],
   [STORY]: ["text", "name"],
   [REQUIREMENT]: ["text", "name"],
-  [MILESTONE]: ["name", "sequence", "status", "description", "due_date"],
+  [MILESTONE]: ["name", "sequence", "status", "description", "due_date", "track", "track_parent"],
   [FEATURE]: ["name", "status", "description", "sequence"],
   [ARCHITECTURE]: ["name", "description", "diagram", "builds_in", "repos"],
   [QUESTION]: ["text", "name"],
   [OPTION]: ["text", "name"],
 };
 /** Fields a person may empty; the rest need a value. */
-const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos"]);
+const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent"]);
+const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 // A feature's sequence is optional (unset by default), so a person may clear it; a milestone's is required.
 const clearable = (type: string, field: string) => CLEARABLE.has(field) || (type === FEATURE && field === "sequence");
 const TEXT_NAMED = new Set([STORY, REQUIREMENT, QUESTION, OPTION]);
@@ -69,6 +70,22 @@ const PARENT_OF = "PARENT_OF";
 const ABOUT = "ABOUT";
 const PRODUCED = "PRODUCED";
 const OUTCOME_VALUES = new Set(["worked_well", "mixed", "revisit"]);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function ensureMilestoneTrackSchema(ctx: any) {
+  await call(
+    ctx,
+    "graph/create-schema",
+    {
+      type: MILESTONE,
+      attributes: {
+        track: "?string",
+        track_parent: "?string",
+      },
+    },
+    WHO,
+  );
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function editOptionExt(ctx: any, ref: string, nodeData: Record<string, unknown>, toDelete: string[]) {
@@ -244,7 +261,7 @@ export default defineStep({
     "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "rename_track", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -783,11 +800,28 @@ export default defineStep({
         if ((field === "target_date" || field === "due_date") && raw && (!/^\d{4}-\d{2}-\d{2}/.test(raw) || Number.isNaN(Date.parse(raw)))) {
           throw new Error(`${WHO}: ${field} is a date (YYYY-MM-DD), not "${raw}". Nothing was written.`);
         }
+        if (field === "priority" && raw) {
+          const pVal = raw.toLowerCase();
+          if (!PRIORITY_VALUES.has(pVal)) {
+            throw new Error(`${WHO}: priority must be p0, p1, or p2 (got "${raw}"). Nothing was written.`);
+          }
+        }
         if (!raw) {
           if (n.properties[field] !== undefined) await call(ctx, "graph/edit-node", { ref_id: n.ref_id, properties_to_be_deleted: [field] }, WHO);
           return { op: cfg.op, ref_id: n.ref_id, text: `Cleared ${field}.` };
         }
-        const data: Record<string, unknown> = { [field]: field === "sequence" ? Number(raw) : field === "builds_in" ? normBuildsIn(raw, WHO) : field === "repos" ? JSON.stringify(reposOf(raw, WHO)) : raw };
+        const data: Record<string, unknown> = {
+          [field]:
+            field === "sequence"
+              ? Number(raw)
+              : field === "priority"
+                ? raw.toLowerCase()
+                : field === "builds_in"
+                  ? normBuildsIn(raw, WHO)
+                  : field === "repos"
+                    ? JSON.stringify(reposOf(raw, WHO))
+                    : raw,
+        };
         if (field === "sequence") {
           const seq = Number(data["sequence"]);
           if (!Number.isFinite(seq) || (n.node_type === FEATURE && (!Number.isInteger(seq) || seq < 1))) {
@@ -795,8 +829,63 @@ export default defineStep({
           }
         }
         if (TEXT_NAMED.has(n.node_type) && field === "text") data["name"] = clip(raw);
-        await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
+        try {
+          await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
+        } catch (err) {
+          const msg = String((err as { message?: unknown })?.message ?? err);
+          if (n.node_type === INITIATIVE && field === "priority" && /attribute is not declared/i.test(msg)) {
+            await call(ctx, "graph/create-schema", { type: INITIATIVE, attributes: { priority: "?string" } }, WHO);
+            await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
+          } else if (n.node_type === MILESTONE && (field === "track" || field === "track_parent") && /attribute is not declared/i.test(msg)) {
+            await ensureMilestoneTrackSchema(ctx);
+            await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
+          } else {
+            throw err;
+          }
+        }
         return { op: cfg.op, ref_id: n.ref_id, text: `Updated the ${n.node_type}'s ${field}.` };
+      }
+      case "rename_track": {
+        const initRef = need(cfg.ref_id, "ref_id");
+        const initNode = await get(initRef);
+        if (initNode.node_type !== INITIATIVE) throw new Error(`${WHO}: rename_track requires an Initiative as ref_id, not a ${initNode.node_type}`);
+        const oldTrack = String(cfg.field ?? "").trim();
+        const newTrack = String(cfg.value ?? "").trim();
+        const parentRef = String(cfg.target ?? "").trim();
+        const msLinks = await linked(ctx, initRef, HAS_MILESTONE, "forward", { who: WHO });
+        const msNodes = await getNodes(ctx, msLinks.map((m) => m.ref_id), WHO);
+        const matches = [...msNodes.values()].filter((m) => {
+          if (!live(m.properties) || m.node_type !== MILESTONE) return false;
+          const mTrack = String(m.properties["track"] ?? "").trim();
+          const mParent = String(m.properties["track_parent"] ?? "").trim();
+          return mTrack === oldTrack && mParent === parentRef;
+        });
+        if (!matches.length) {
+          return { op: "rename_track", ref_id: initRef, target: parentRef || undefined, value: newTrack, text: `No milestones matched track "${oldTrack}".` };
+        }
+        for (const m of matches) {
+          const payload = newTrack
+            ? { ref_id: m.ref_id, node_data: { track: newTrack } }
+            : { ref_id: m.ref_id, properties_to_be_deleted: ["track"] };
+          try {
+            await call(ctx, "graph/edit-node", payload, WHO);
+          } catch (err) {
+            const msg = String((err as { message?: unknown })?.message ?? err);
+            if (/attribute is not declared/i.test(msg)) {
+              await ensureMilestoneTrackSchema(ctx);
+              await call(ctx, "graph/edit-node", payload, WHO);
+            } else {
+              throw err;
+            }
+          }
+        }
+        return {
+          op: "rename_track",
+          ref_id: initRef,
+          target: parentRef || undefined,
+          value: newTrack,
+          text: newTrack ? `Renamed track "${oldTrack || "(default)"}" to "${newTrack}" (${matches.length} milestone${matches.length === 1 ? "" : "s"}).` : `Cleared track name on ${matches.length} milestone${matches.length === 1 ? "" : "s"}.`,
+        };
       }
       case "add": {
         const kind = cfg.kind;
@@ -835,9 +924,47 @@ export default defineStep({
           } else {
             seq = Math.max(0, ...liveMs.map((m) => Number(m.properties["sequence"]) || 0)) + 1;
           }
-          data = { name: text, sequence: seq, status: "planned", ...stamp() };
+          let trackName = "";
+          let trackParent = "";
+          if (cfg.value?.trim()) {
+            const rawVal = cfg.value.trim();
+            if (rawVal.startsWith("{")) {
+              try {
+                const parsed = JSON.parse(rawVal) as { track?: unknown; track_parent?: unknown };
+                trackName = String(parsed.track ?? "").trim();
+                trackParent = String(parsed.track_parent ?? "").trim();
+              } catch {
+                trackName = rawVal;
+              }
+            } else {
+              trackName = rawVal;
+            }
+          }
+          if (trackParent) {
+            const parentMs = liveMs.find((m) => m.ref_id === trackParent);
+            if (!parentMs) throw new Error(`${WHO}: track_parent "${trackParent}" is not a live milestone in this initiative`);
+          }
+          data = {
+            name: text,
+            sequence: seq,
+            status: "planned",
+            ...(trackName ? { track: trackName } : {}),
+            ...(trackParent ? { track_parent: trackParent } : {}),
+            ...stamp(),
+          };
         }
-        const r = await call(ctx, "graph/create-triplet", { source_ref_id: par.ref_id, edge_type: spec.edge, target_type: spec.type, target_data: data }, WHO);
+        let r: any;
+        try {
+          r = await call(ctx, "graph/create-triplet", { source_ref_id: par.ref_id, edge_type: spec.edge, target_type: spec.type, target_data: data }, WHO);
+        } catch (err) {
+          const msg = String((err as { message?: unknown })?.message ?? err);
+          if (kind === "milestone" && /attribute is not declared/i.test(msg)) {
+            await ensureMilestoneTrackSchema(ctx);
+            r = await call(ctx, "graph/create-triplet", { source_ref_id: par.ref_id, edge_type: spec.edge, target_type: spec.type, target_data: data }, WHO);
+          } else {
+            throw err;
+          }
+        }
         const ref = r?.target_ref_id ?? r?.ref_id;
         if (!ref) throw new Error(`${WHO}: writing the ${kind} failed: ${JSON.stringify(r)}`);
         return { op: cfg.op, ref_id: ref, written: [{ ref_id: ref, node_type: spec.type, name: data["name"] }], text: `Added the ${kind} "${clip(text, 80)}".` };

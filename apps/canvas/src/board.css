@@ -175,8 +175,6 @@
 .ic-by-main { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow: hidden; }
 .ic-by-name { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ic-avatar { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; border-radius: 50%; object-fit: cover; font: 600 8px/1 ui-sans-serif, system-ui, sans-serif; font-style: normal; color: var(--sb-paper); background: var(--sb-muted); letter-spacing: 0; text-transform: none; }
-.ic-source { cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
-.ic-source:hover { text-decoration-color: currentColor; }
 .ic-avatar-agent { background: var(--sb-prog); }
 .sb-sticky .sb-sticky-by { margin: 6px 0 0; text-transform: none; letter-spacing: 0; }
 
@@ -4159,6 +4157,18 @@ button.bs-out-item:hover {
   line-height: 1.45;
   max-width: 560px;
 }
+.ht-eyebrow-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.ht-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 
 /* ── Product & Subsystem Engineering Schematic View (.sc-*) ── */
 .sc-shell {
@@ -4600,8 +4610,10 @@ button.bs-out-item:hover {
   border-color: color-mix(in srgb, var(--sb-block) 62%, var(--sb-line));
 }
 .sc-init-title {
-  font: 600 14.5px/1.25 var(--sb-serif);
+  font: 600 14.5px/1.32 var(--sb-serif);
   color: var(--sb-ink);
+  flex-shrink: 0;
+  padding-bottom: 2px;
   display: -webkit-box;
   overflow: hidden;
   -webkit-line-clamp: 2;
@@ -4624,6 +4636,47 @@ button.bs-out-item:hover {
   padding: 1px 6px;
   border-radius: 4px;
 }
+.sc-owner-pill {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sb-ink);
+  background: #f2eadc;
+  border: 1px solid rgba(105, 89, 64, 0.22);
+  border-radius: 999px;
+  padding: 1px 8px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.sc-prio-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-family: var(--sb-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+.sc-prio-badge.is-p0 {
+  background: #fbe4e2;
+  color: #a61c1c;
+  border: 1px solid rgba(166, 28, 28, 0.3);
+}
+.sc-prio-badge.is-p1 {
+  background: #fbf0dc;
+  color: #9a4a0a;
+  border: 1px solid rgba(154, 74, 10, 0.28);
+}
+.sc-prio-badge.is-p2 {
+  background: #ebe7df;
+  color: #574f43;
+  border: 1px solid rgba(87, 79, 67, 0.22);
+}
 .sc-chip-btn {
   border: 1px solid var(--sb-line);
   background: var(--sb-edge);
@@ -4641,8 +4694,11 @@ button.bs-out-item:hover {
 }
 .sc-empty-inits {
   position: absolute;
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.45;
   color: var(--sb-muted);
+  white-space: normal;
+  box-sizing: border-box;
 }
 .sc-zoombar {
   position: absolute;
@@ -4661,3 +4717,10 @@ button.bs-out-item:hover {
   font-variant-numeric: tabular-nums;
 }
 
+
+.sb-newinit-scrim { position: fixed; inset: 0; z-index: 9000; }
+.sb-newinit { position: fixed; display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 20px; background: #faf6ea; border: 1px solid #d9cfb4; box-shadow: 0 18px 50px rgba(60,45,20,.28); }
+.sb-newinit-name { font: inherit; font-size: 20px; font-weight: 600; padding: 10px 12px; border-radius: 12px; border: 1px solid #c9bd9b; background: #fffdf6; color: #2b2619; outline: none; }
+.sb-newinit-name:focus { border-color: #8a7a4f; }
+.sb-newinit-desc { font: inherit; padding: 10px 12px; border-radius: 12px; border: 1px solid #c9bd9b; background: #fffdf6; color: #2b2619; resize: none; outline: none; }
+.sb-newinit-add { align-self: flex-start; background: none; border: 0; padding: 2px 4px; color: #8f876f; font: inherit; border-bottom: 1px dashed #b9ae8e; cursor: pointer; }

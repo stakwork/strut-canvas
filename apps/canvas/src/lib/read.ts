@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { buildPlan, PLAN, withPencils, type OpsInput, type Plan, type RawEdge, type RawNode, type Role, type Roles } from "./plan";
 import { buildBrainstorms, BRAINSTORM, EFFECT, undismissQuestionRequest, type BrainstormRoles, type Brainstorms } from "./brainstorm";
 import { buildWhy, WHY, type Why, type WhyRoles } from "./why";
-import { buildSchematic, type FlowMetaRow, type SchematicData } from "./schematic";
+import { buildSchematic, type FlowMetaRow, type OwnerEdge, type SchematicData, type ViewerIdentity } from "./schematic";
 import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
@@ -187,15 +187,16 @@ export async function readSchematic(client: StrutClient, plan: Plan): Promise<Sc
   if (!own.length) {
     return buildSchematic([], [], [], [], liveInitIds);
   }
-  const [edgeRes, flowMeta] = await Promise.all([
+  const [edgeRes, metaRes] = await Promise.all([
     edgesOf(client, own, [...liveInitIds]),
-    subsystems.nodes.length > 0
-      ? client
-          .run<{ flows?: FlowMetaRow[] }>("stadeum/canvas/schematic-flows", {})
-          .then((r) => (r && typeof r === "object" && Array.isArray(r.flows) ? r.flows : []))
-          .catch(() => [] as FlowMetaRow[])
-      : Promise.resolve([] as FlowMetaRow[]),
+    client
+      .run<{ flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null }>("stadeum/canvas/schematic-flows", {})
+      .then((r) => (r && typeof r === "object" ? r : {}))
+      .catch(() => ({} as { flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null })),
   ]);
+  const flowMeta = Array.isArray(metaRes.flows) ? metaRes.flows : [];
+  const owners = Array.isArray(metaRes.owners) ? metaRes.owners : [];
+  const viewer = metaRes.viewer ?? null;
   // Also include DEPENDS_ON edges among initiatives if any are present in the plan
   const initDepsEdges: RawEdge[] = [];
   if (liveInitIds.size > 1) {
@@ -204,7 +205,7 @@ export async function readSchematic(client: StrutClient, plan: Plan): Promise<Sc
       if (e.edge_type === "DEPENDS_ON") initDepsEdges.push(e);
     }
   }
-  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds);
+  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds, owners, viewer);
 }
 
 /** Products and recursive Subsystems wired via CONTAINS, FLOWS_TO, BUILDS, HAS_INITIATIVE, and DEPENDS_ON. */

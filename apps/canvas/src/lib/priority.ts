@@ -1,8 +1,10 @@
 // Priority ranking and view-model for the Infinite Canvas default Hero Triad view.
-// Surfaces the top 3 initiatives prioritizing open decisions waiting on the viewer
-// and active work in flight. Pure: no React, no client.
+// Surfaces the top 3 initiatives prioritizing open decisions waiting on the viewer,
+// active work in flight, and (for owners of a Product/Subsystem) explicit P0/P1/P2
+// priorities on their owned initiatives. Pure: no React, no client.
 import { asksIn, brainstormSummary, type Brainstorms } from "./brainstorm";
 import { goalOf, lastActivity, mapGoals, type Card, type Plan, type State } from "./plan";
+import { cardPriority, priorityRank, type InitiativePriority } from "./schematic";
 import type { Why } from "./why";
 
 export interface PriorityInitiative {
@@ -10,6 +12,7 @@ export interface PriorityInitiative {
   rank: number;
   title: string;
   state: State;
+  priority: InitiativePriority | null;
   statusLabel: string;
   statusTone: "blue" | "amber" | "muted";
   openQuestionCount: number;
@@ -59,13 +62,18 @@ function statusMeta(card: Card, hasActiveWork: boolean, hasLiveJob: boolean, isB
   return { label: "Planned", tone: "muted" };
 }
 
-/** Rank live initiatives and return the top `limit` (default 3) for the Hero Triad default view. */
+/** Rank live initiatives and return the top `limit` (default 3) for the Hero Triad default view.
+ *  When `ownedInitIds` is non-empty (the signed-in viewer owns one or more Products/Subsystems),
+ *  explicit `priority` (p0/p1/p2) on those owned initiatives participates in bubbling them up
+ *  for that owner alone; non-owners see the standard ranking unchanged. */
 export function topPriorityGoals(
   plan: Plan,
   b: Brainstorms | null | undefined,
   workingCardIds: ReadonlySet<string> = new Set(),
   why?: Why | null,
   limit = 3,
+  ownedInitIds?: ReadonlySet<string>,
+  waitingInitIds?: ReadonlySet<string>,
 ): PriorityInitiative[] {
   const goals = mapGoals(plan).filter((g) => !plan.cards[g]?.pencil);
   if (!goals.length) return [];
@@ -80,6 +88,10 @@ export function topPriorityGoals(
   interface Scored {
     id: string;
     card: Card;
+    isOwned: boolean;
+    isWaiting: boolean;
+    priority: InitiativePriority | null;
+    ownerPrioRank: number;
     tier: number;
     openQuestions: Array<{ id: string; text: string; at: number }>;
     hasActiveWork: boolean;
@@ -92,6 +104,11 @@ export function topPriorityGoals(
 
   const scored: Scored[] = goals.map((id) => {
     const card = plan.cards[id]!;
+    const isOwned = Boolean(ownedInitIds && ownedInitIds.has(id));
+    const isWaiting = Boolean(waitingInitIds && waitingInitIds.has(id));
+    const priority = cardPriority(card);
+    // Priority boosts only apply to initiatives belonging to Products/Subsystems owned by this viewer.
+    const ownerPrioRank = isOwned ? priorityRank(priority) : 3;
     const sub = subtreeCards(plan, id);
     const hasLiveJob = liveGoals.has(id);
     const activeChild = sub.find((c) => c.state === "prog");
@@ -119,22 +136,28 @@ export function topPriorityGoals(
       "";
 
     // Priority tiers:
-    // 0: Active work in flight AND open decision(s) waiting on you
-    // 1: Open decision(s) waiting on you
-    // 2: Active work in flight
-    // 3: Blocked
-    // 4: Planned / other open initiatives
-    // 5: Done / dropped (only used as fallback if fewer than 3 open initiatives exist)
-    let tier = 4;
-    if (isDoneOrDropped) tier = 5;
-    else if (openQuestions.length > 0 && hasActiveWork) tier = 0;
-    else if (openQuestions.length > 0) tier = 1;
-    else if (hasActiveWork) tier = 2;
-    else if (isBlocked) tier = 3;
+    // 0: Unblocked owned P0 launch blockers (for Product/Subsystem owners only — never displaced by non-owned items)
+    // 1: Owned P0 waiting on upstream OR Active work in flight AND open decision(s) waiting on you
+    // 2: Open decision(s) waiting on you
+    // 3: Active work in flight
+    // 4: Blocked (or owned P1 for the product owner)
+    // 5: Planned / other open initiatives
+    // 6: Done / dropped (only used as fallback if fewer than 3 open initiatives exist)
+    let tier = 5;
+    if (isDoneOrDropped) tier = 6;
+    else if (isOwned && priority === "p0" && !isWaiting) tier = 0;
+    else if ((isOwned && priority === "p0") || (openQuestions.length > 0 && hasActiveWork)) tier = 1;
+    else if (openQuestions.length > 0) tier = 2;
+    else if (hasActiveWork) tier = 3;
+    else if (isBlocked || (isOwned && priority === "p1")) tier = 4;
 
     return {
       id,
       card,
+      isOwned,
+      isWaiting,
+      priority,
+      ownerPrioRank,
       tier,
       openQuestions,
       hasActiveWork,
@@ -148,10 +171,14 @@ export function topPriorityGoals(
 
   scored.sort((a, bItem) => {
     if (a.tier !== bItem.tier) return a.tier - bItem.tier;
+    if (a.ownerPrioRank !== bItem.ownerPrioRank) return a.ownerPrioRank - bItem.ownerPrioRank;
+    if (a.isOwned !== bItem.isOwned) return Number(bItem.isOwned) - Number(a.isOwned);
+    if (a.openQuestions.length !== bItem.openQuestions.length && a.tier <= 2) {
+      if (a.tier === 0) return bItem.openQuestions.length - a.openQuestions.length;
+    }
     if (a.hasLiveJob !== bItem.hasLiveJob) return Number(bItem.hasLiveJob) - Number(a.hasLiveJob);
     if (a.isBlocked !== bItem.isBlocked) return Number(bItem.isBlocked) - Number(a.isBlocked);
-    if (a.tier <= 1 && a.openQuestions.length !== bItem.openQuestions.length) {
-      // Within decision-bearing tiers, prefer more recent movement first, then higher decision backlog.
+    if (a.tier <= 2 && a.openQuestions.length !== bItem.openQuestions.length) {
       if (a.recentAt !== bItem.recentAt) return bItem.recentAt - a.recentAt;
       return bItem.openQuestions.length - a.openQuestions.length;
     }
@@ -206,6 +233,14 @@ export function topPriorityGoals(
       primaryActionLabel = "Open initiative";
       primaryActionKind = "open";
       jamiePrompt = `What is blocking "${s.card.title}" right now and how can we unblock it?`;
+    } else if (s.isOwned && s.priority === "p0") {
+      calloutTone = "urgent";
+      calloutLabel = "P0 Blocker · Ready to start";
+      calloutText = "Top-priority launch blocker on a product you own — ready to spec or kick off.";
+      primaryActionLabel = "Open initiative";
+      primaryActionKind = "open";
+      secondaryActionLabel = "Ask Jamie to kick off";
+      jamiePrompt = `Help me spec and kick off the P0 initiative "${s.card.title}".`;
     } else if (s.hasActiveWork) {
       calloutTone = "neutral";
       calloutLabel = s.hasLiveJob ? "Working now · Active" : "In flight · Active";
@@ -221,6 +256,7 @@ export function topPriorityGoals(
       rank,
       title: s.card.title,
       state: s.card.state,
+      priority: s.isOwned ? s.priority : null,
       statusLabel: st.label,
       statusTone: st.tone,
       openQuestionCount: openCount,
@@ -243,8 +279,15 @@ export function topPriorityGoals(
 /** Single quiet plain-English line below the 3 cards explaining why these initiatives are shown first. */
 export function heroTriadReasonLine(items: readonly PriorityInitiative[]): string {
   if (!items.length) return "";
+  const anyP0 = items.some((i) => i.priority === "p0");
   const anyQuestions = items.some((i) => i.openQuestionCount > 0);
   const anyActive = items.some((i) => i.hasActiveWork || i.hasLiveJob);
+  if (anyP0 && anyQuestions) {
+    return "Shown first because they are P0 blockers or have open decisions waiting on you.";
+  }
+  if (anyP0) {
+    return "Shown first because they are top-priority P0 blockers on products you own.";
+  }
   if (anyQuestions && anyActive) {
     return "Shown first because they have open decisions waiting on you and active work in flight.";
   }

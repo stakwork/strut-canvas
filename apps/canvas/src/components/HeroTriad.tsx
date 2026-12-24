@@ -8,7 +8,7 @@ export interface HeroTriadProps {
   onOpenQuestion: (questionId: string) => void;
   onDismissQuestion?: (questionId: string) => void;
   onAskJamie: (goalId: string, prompt: string) => void;
-  onCreateInitiative: () => void;
+  onCreateInitiative: (pt: { x: number; y: number }) => void;
   onFocusChange?: (goalId: string | null) => void;
 }
 
@@ -44,7 +44,7 @@ export function HeroTriad({
           <h2 className="ht-hero-title">No initiatives yet</h2>
           <p className="ht-hero-rationale">Start your first initiative to plan milestones, brainstorm decisions, and track work with Jamie.</p>
           <div className="ht-decision-actions">
-            <button type="button" className="ht-btn-primary" onClick={onCreateInitiative}>
+            <button type="button" className="ht-btn-primary" onClick={(e) => onCreateInitiative({ x: e.clientX, y: e.clientY })}>
               + Initiative
             </button>
           </div>
@@ -66,9 +66,16 @@ export function HeroTriad({
         <article className="ht-hero" data-testid="ic-hero-card" data-goal-id={activeHero.id}>
           <div>
             <div className="ht-hero-top">
-              <div className="ht-eyebrow">
-                Priority #{activeHero.rank} ·{" "}
-                <span className={`ht-st-${activeHero.statusTone}`}>{activeHero.statusLabel}</span>
+              <div className="ht-eyebrow ht-eyebrow-row">
+                {activeHero.priority && (
+                  <span className={`sc-prio-badge is-${activeHero.priority}`}>
+                    {activeHero.priority.toUpperCase()}
+                  </span>
+                )}
+                <span>
+                  Priority #{activeHero.rank} ·{" "}
+                  <span className={`ht-st-${activeHero.statusTone}`}>{activeHero.statusLabel}</span>
+                </span>
               </div>
               <span className="ht-rank-tag ht-rank-primary">In Focus</span>
             </div>
@@ -151,7 +158,14 @@ export function HeroTriad({
                   }
                 }}
               >
-                <h3 className="ht-mini-title">{item.title}</h3>
+                <div className="ht-mini-head">
+                  {item.priority && (
+                    <span className={`sc-prio-badge is-${item.priority}`}>
+                      {item.priority.toUpperCase()}
+                    </span>
+                  )}
+                  <h3 className="ht-mini-title">{item.title}</h3>
+                </div>
                 <button
                   type="button"
                   className="ht-mini-open"

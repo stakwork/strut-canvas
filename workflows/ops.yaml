@@ -2,7 +2,7 @@ description: >-
   A person's act on the canvas, with no model: the Infinite Canvas app runs one per change, as the viewer.
   See the `op` step for each act.
 input:
-  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | add_dep | remove_dep | move_feature | edit | remove | restore | add | add_question | add_option | choose | unchoose | minimize | revive | dismiss | undismiss | set_outcome | merge_brainstorm" }
+  op: { type: string, description: "accept | drop | reset | set_status | confirm_status | dismiss_status | add_dep | remove_dep | move_feature | rename_track | edit | remove | restore | add | add_question | add_option | choose | unchoose | minimize | revive | dismiss | undismiss | set_outcome | merge_brainstorm" }
   ref_id: { type: string, required: false }
   target: { type: string, required: false, description: "add_dep/remove_dep: prerequisite feature ref_id. move_feature: destination milestone ref_id. merge_brainstorm: destination milestone ref_id or __new__. add (milestone): optional milestone ref_id to insert right after" }
   field: { type: string, required: false }

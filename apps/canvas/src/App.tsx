@@ -45,6 +45,7 @@ import { Palette } from "./components/Palette";
 import { SchematicView, type SchematicTarget } from "./components/SchematicView";
 import { HeroTriad } from "./components/HeroTriad";
 import { topPriorityGoals } from "./lib/priority";
+import { ownedScopeForViewer } from "./lib/schematic";
 import { workFor } from "./lib/why";
 import { usePresenter } from "./lib/present";
 import { shouldFollow, shownAs, whyPlace } from "./lib/follow";
@@ -548,10 +549,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const proposals = useProposals().data;
   const { plan, about: proposalAbout } = usePlanWithPencils(data?.plan, proposals?.records);
   const base = data?.plan;
-  const b = useBrainstorms(base, revs.brainstorm).data;
+  const bQuery = useBrainstorms(base, revs.brainstorm);
+  const b = bQuery.data;
   const whyQuery = useWhy(base, revs.why);
   const why = whyQuery.data;
-  const schematic = useSchematic(base, revs.schematic).data ?? null;
+  const schematicQuery = useSchematic(base, revs.schematic);
+  const schematic = schematicQuery.data ?? null;
+  const homeReady = !bQuery.isLoading && !schematicQuery.isLoading;
   const [schematicView, setSchematicView] = useState<SchematicTarget | null>(null);
   const [schematicReturn, setSchematicReturn] = useState<{ kind: "product" | "subsystem"; id: string; label: string } | null>(null);
   const allAuthors = useMemo(
@@ -727,9 +731,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [work, b, live]);
 
   const [heroFocusId, setHeroFocusId] = useState<string | null>(null);
+  const workingKeys = useMemo(() => new Set(working.keys()), [working]);
+  const ownedInitIds = useMemo(
+    () => (schematic ? ownedScopeForViewer(schematic).initiativeIds : undefined),
+    [schematic],
+  );
+  const waitingInitIds = useMemo(() => {
+    if (!plan || !schematic) return undefined;
+    const out = new Set<string>();
+    for (const [iid, deps] of Object.entries(schematic.initDepsByInit)) {
+      if (
+        deps.some((did) => {
+          const dc = plan.cards[did];
+          return dc && !dc.pencil && dc.state !== "done" && dc.status !== "dropped";
+        })
+      ) {
+        out.add(iid);
+      }
+    }
+    return out;
+  }, [plan, schematic]);
   const topThree = useMemo(
-    () => (plan ? topPriorityGoals(plan, b, new Set(working.keys()), why, 3) : []),
-    [plan, b, working, why],
+    () => (plan ? topPriorityGoals(plan, b, workingKeys, why, 3, ownedInitIds, waitingInitIds) : []),
+    [plan, b, workingKeys, why, ownedInitIds, waitingInitIds],
   );
 
   const desk = useRef<HTMLDivElement>(null);
@@ -1147,15 +1171,32 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     };
   }, [ctx]);
   /** Add a card by hand under `under` (or an initiative, under nothing), and pick it so it can be named. */
-  const addCard = async (role: Role, under?: Card) => {
+  /** The small creation modal for a new initiative: where it opens (the tap). The card is made on submit. */
+  const [newInit, setNewInit] = useState<{ x: number | null; y: number | null; name: string; desc: string; showDesc: boolean } | null>(null);
+  const addCard = async (role: Role, under?: Card, pt?: { x: number; y: number }) => {
     takeControl();
     setCtx(null);
+    if (role === "goal") {
+      setNewInit({ x: pt?.x ?? null, y: pt?.y ?? null, name: "", desc: "", showDesc: false });
+      return;
+    }
     const out = await act(addRequest(PLAN, role, `New ${ROLE_WORD[role].toLowerCase()}`, under), `Adding a ${ROLE_WORD[role].toLowerCase()}`);
     const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
-    if (id) {
-      if (role === "goal") setWhere(id);
-      setPicked(id);
-    }
+    if (id) setPicked(id);
+  };
+  const cancelNewInit = () => setNewInit(null);
+  const submitNewInit = async () => {
+    const n = newInit;
+    const name = n?.name.trim();
+    if (!n || !name) return;
+    setNewInit(null);
+    const out = await act(addRequest(PLAN, "goal", name), "Adding an initiative");
+    const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    if (!id) return;
+    const d = n.desc.trim();
+    if (d) await act({ op: "edit", ref_id: id, field: PLAN.description, value: d }, "Saving the description");
+    setWhere(id);
+    setPicked(id);
   };
   /** Add a new milestone right after `afterMilestone` in sequence. */
   const addNextMilestone = async (afterMilestone: Card) => {
@@ -2673,6 +2714,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     >
       {present && chat && <div className="sb-present-line" style={{ left: `calc(50% + ${inset / 2}px)` }}>{presenter.line ?? "Taking notes"}</div>}
       {!goal && plan ? (
+        !homeReady ? (
+          <div className="ht-stage" data-testid="ic-hero-loading" style={inset ? { paddingLeft: inset + 28 } : undefined} />
+        ) : (
         <HeroTriad
           items={topThree}
           inset={inset}
@@ -2690,9 +2734,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onAskJamie={(goalId, prompt) => {
             askJamie(prompt, { about: goalId });
           }}
-          onCreateInitiative={() => void addCard("goal")}
+          onCreateInitiative={(pt) => void addCard("goal", undefined, pt)}
           onFocusChange={setHeroFocusId}
         />
+        )
       ) : (
       <div className={`sb-world${dimmed ? " sb-trace" : ""}${bsFilterActive ? " sb-bs-filter" : ""}`} ref={world} onTransitionEnd={drawThreads}>
         {inBrainstorm && spatial && plan && b && goal ? (
@@ -3557,7 +3602,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             {plan && !goal && (
               <>
                 <i className="sb-sep" />
-                <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={() => void addCard("goal")}>
+                <button type="button" className="sb-btn sb-addbtn" title="Add a new initiative" onClick={(e) => void addCard("goal", undefined, { x: e.clientX, y: e.clientY })}>
                   + Initiative
                 </button>
               </>
@@ -3776,6 +3821,45 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           </span>
         </div>
       )}
+      {newInit && (() => {
+        const W = 380, H = newInit.showDesc ? 250 : 150;
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const cx = newInit.x ?? vw / 2, cy = newInit.y ?? vh / 2;
+        const left = Math.max(12, Math.min(cx - W / 2, vw - W - 12));
+        const top = Math.max(12, Math.min(cy - H / 2, vh - H - 12));
+        return (
+          <div className="sb-newinit-scrim" data-testid="ic-new-initiative-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) cancelNewInit(); }}>
+            <div className="sb-newinit" role="dialog" aria-label="New initiative" data-testid="ic-new-initiative" style={{ left, top, width: W }}
+              onKeyDown={(e) => { if (e.key === "Escape") cancelNewInit(); }}>
+              <input
+                autoFocus
+                className="sb-newinit-name"
+                aria-label="Name"
+                placeholder="Name"
+                value={newInit.name}
+                                onChange={(e) => setNewInit({ ...newInit, name: e.target.value })}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); submitNewInit(); } }}
+              />
+              {newInit.showDesc ? (
+                <textarea
+                  autoFocus
+                  className="sb-newinit-desc"
+                  aria-label="Description"
+                  placeholder="Add a description"
+                  rows={3}
+                  value={newInit.desc}
+                  onChange={(e) => setNewInit({ ...newInit, desc: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitNewInit(); } }}
+                />
+              ) : (
+                <button type="button" className="sb-newinit-add" data-testid="ic-new-initiative-add-desc" onClick={() => setNewInit({ ...newInit, showDesc: true })}>
+                  Add a description
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       {pickedCard && plan && !pickedCard.pencil && (
         <CardDetailsPanel
           card={pickedCard}
@@ -3935,7 +4019,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             const pt = { x: e.clientX, y: e.clientY };
             switch (actionId) {
               case "add-initiative":
-                void addCard("goal");
+                void addCard("goal", undefined, pt);
                 return;
               case "open-map":
                 if (target.kind === "initiative") {

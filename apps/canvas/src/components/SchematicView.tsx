@@ -1,10 +1,11 @@
 // Layered engineering schematic view for Product (Level 1) and Subsystem circuit (Level 2).
 // Zero tabs, quiet floating breadcrumb topbar, pan/zoom spatial canvas, and click-through into
 // Infinite Canvas's built-in Initiative view (Level 3).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Crosshair, Minus, Plus, Search } from "lucide-react";
 import type { Card, Plan, State } from "../lib/plan";
 import {
+  cardPriority,
   layoutProductDiagram,
   layoutSubsystemCircuit,
   productOfSubsystem,
@@ -76,6 +77,8 @@ export function SchematicView({
   onCloseMenu?: () => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const [measuredHeaderH, setMeasuredHeaderH] = useState<number>(0);
   const [cam, setCam] = useState<Camera>({ x: 40, y: 80, scale: 1 });
   const [flying, setFlying] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -97,14 +100,32 @@ export function SchematicView({
     [schematic, subsystem],
   );
 
+  const viewKey = `${target.kind}:${target.id}`;
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el) {
+      setMeasuredHeaderH(0);
+      return;
+    }
+    const measure = () => {
+      const h = Math.ceil(el.offsetHeight);
+      if (h > 0) setMeasuredHeaderH((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewKey, product?.mission, product?.tagline, subsystem?.summary]);
+
   const l1 = useMemo(
-    () => (target.kind === "product" && product ? layoutProductDiagram(product, schematic, plan) : null),
-    [target.kind, product, schematic, plan],
+    () => (target.kind === "product" && product ? layoutProductDiagram(product, schematic, plan, measuredHeaderH) : null),
+    [target.kind, product, schematic, plan, measuredHeaderH],
   );
 
   const l2 = useMemo(
-    () => (target.kind === "subsystem" && subsystem ? layoutSubsystemCircuit(subsystem, schematic, plan) : null),
-    [target.kind, subsystem, schematic, plan],
+    () => (target.kind === "subsystem" && subsystem ? layoutSubsystemCircuit(subsystem, schematic, plan, measuredHeaderH) : null),
+    [target.kind, subsystem, schematic, plan, measuredHeaderH],
   );
 
   const worldSize = useMemo(() => {
@@ -136,7 +157,6 @@ export function SchematicView({
     [worldSize],
   );
 
-  const viewKey = `${target.kind}:${target.id}`;
   useEffect(() => {
     setHoveredInitId(null);
     const id = requestAnimationFrame(() => fitView(false));
@@ -210,6 +230,30 @@ export function SchematicView({
     }
   }, []);
 
+  const parentSubsystem =
+    target.kind === "subsystem" && subsystem?.parentKind === "subsystem" && subsystem.parentId
+      ? schematic.subsystemsById[subsystem.parentId] ?? null
+      : null;
+
+  const stepUp = useCallback(() => {
+    if (target.kind === "subsystem") {
+      if (parentSubsystem) {
+        onSelectSubsystem(parentSubsystem.id);
+      } else if (product) {
+        onSelectProduct(product.id);
+      } else {
+        onHome();
+      }
+    } else {
+      onHome();
+    }
+  }, [target.kind, parentSubsystem, product, onSelectSubsystem, onSelectProduct, onHome]);
+
+  const backLabel =
+    target.kind === "subsystem"
+      ? (parentSubsystem?.name ?? product?.name ?? "Home")
+      : "Home";
+
   // Keyboard shortcuts: Esc steps up a level, + / - / 0 zoom & fit
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -218,17 +262,7 @@ export function SchematicView({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") {
         if (menuOpen) return;
-        if (target.kind === "subsystem") {
-          if (subsystem?.parentKind === "subsystem" && subsystem.parentId) {
-            onSelectSubsystem(subsystem.parentId);
-          } else if (product) {
-            onSelectProduct(product.id);
-          } else {
-            onHome();
-          }
-        } else {
-          onHome();
-        }
+        stepUp();
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         zoomBy(1.16);
@@ -242,7 +276,7 @@ export function SchematicView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menuOpen, target.kind, subsystem, product, onSelectSubsystem, onSelectProduct, onHome, zoomBy, fitView]);
+  }, [menuOpen, stepUp, zoomBy, fitView]);
 
   const hotSubIds = useMemo(() => {
     const set = new Set<string>();
@@ -260,46 +294,32 @@ export function SchematicView({
       <header className="sb-topbar has-right">
         <div className="sb-switch-spacer" aria-hidden="true" />
         <div className="sb-bar sb-bar-left" aria-label="Schematic breadcrumb" data-testid="ic-schematic-topbar">
-          <button type="button" className="sb-btn" data-testid="ic-schematic-home" onClick={onHome}>
+          <button
+            type="button"
+            className="sb-btn"
+            data-testid="ic-schematic-back"
+            title={`Back to ${backLabel} (Esc)`}
+            onClick={stepUp}
+          >
             <ArrowLeft size={13} />
-            Home
+            {backLabel}
           </button>
-          {product && (
+          {target.kind === "product" && product && (
             <>
               <i className="sb-sep" />
-              {target.kind === "product" ? (
-                <span className="sb-btn" style={{ cursor: "default", fontWeight: 600 }}>
-                  <span>{product.name}</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="sb-btn"
-                  data-testid="ic-schematic-product-crumb"
-                  onClick={() => onSelectProduct(product.id)}
-                >
-                  {product.name}
-                </button>
-              )}
+              <span className="sb-btn" style={{ cursor: "default", fontWeight: 600 }}>
+                <span>{product.name}</span>
+              </span>
             </>
           )}
-          {chain.map((node, idx) => {
-            const isLast = idx === chain.length - 1;
-            return (
-              <span key={node.id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <i className="sb-sep" />
-                {isLast ? (
-                  <span className="sb-btn" style={{ cursor: "default", fontWeight: 600 }}>
-                    <span>{node.name}</span>
-                  </span>
-                ) : (
-                  <button type="button" className="sb-btn" onClick={() => onSelectSubsystem(node.id)}>
-                    {node.name}
-                  </button>
-                )}
+          {target.kind === "subsystem" && subsystem && (
+            <>
+              <i className="sb-sep" />
+              <span className="sb-btn" style={{ cursor: "default", fontWeight: 600 }}>
+                <span>{subsystem.name}</span>
               </span>
-            );
-          })}
+            </>
+          )}
         </div>
 
         <div className="sb-bar sb-bar-right">
@@ -326,13 +346,18 @@ export function SchematicView({
           {/* LEVEL 1 — PRODUCT BLOCK DIAGRAM */}
           {target.kind === "product" && product && l1 && (
             <>
-              <section className="sc-product-header" style={{ width: l1.worldW }} data-testid="ic-schematic-product-header">
+              <section ref={headerRef} className="sc-product-header" style={{ width: l1.worldW }} data-testid="ic-schematic-product-header">
                 <div style={{ minWidth: 0 }}>
                   <div className="sc-meta">
                     <span className="sc-dot is-prog" />
                     <span className="sc-mono">
                       SYS-01 · {product.workspaces.length > 0 ? product.workspaces.join(" / ").toUpperCase() : "PRODUCT"}
                     </span>
+                    {product.owners.length > 0 && (
+                      <span className="sc-owner-pill" data-testid="ic-product-owner">
+                        Owner: {product.owners.map((o) => o.personName || o.actor).join(", ")}
+                      </span>
+                    )}
                   </div>
                   <h1 className="sc-product-title">{product.name}</h1>
                   <p className="sc-product-mission">{product.mission || product.tagline}</p>
@@ -462,13 +487,18 @@ export function SchematicView({
           {/* LEVEL 2 — SUBSYSTEM CIRCUIT SCHEMATIC + WIRED INITIATIVES */}
           {target.kind === "subsystem" && subsystem && l2 && (
             <>
-              <section className="sc-product-header" style={{ width: l2.worldW, padding: "14px 20px" }} data-testid="ic-schematic-subsystem-header">
+              <section ref={headerRef} className="sc-product-header" style={{ width: l2.worldW, padding: "14px 20px" }} data-testid="ic-schematic-subsystem-header">
                 <div style={{ minWidth: 0 }}>
                   <div className="sc-meta">
                     <span className={`sc-dot ${subStateDot(subsystem.state)}`} />
                     <span className="sc-mono">
                       {subsystem.ref ? `${subsystem.ref} · ` : ""}SCHEMATIC · {subStateLabel(subsystem.state).toUpperCase()}
                     </span>
+                    {subsystem.owners.length > 0 && (
+                      <span className="sc-owner-pill" data-testid="ic-subsystem-owner">
+                        Owner: {subsystem.owners.map((o) => o.personName || o.actor).join(", ")}
+                      </span>
+                    )}
                   </div>
                   <h1 className="sc-product-title" style={{ fontSize: 22 }}>
                     {subsystem.name}
@@ -627,7 +657,16 @@ export function SchematicView({
               )}
 
               {/* Child Subsystem IC Blocks */}
-              {l2.icBoxes.map(({ subsystem: block, x, y, w, h }) => {
+              {l2.icBoxes.length === 0 ? (
+                <div
+                  className="sc-empty-inits"
+                  data-testid="ic-empty-subsystems"
+                  style={{ left: 28, top: l2.boardY + 38, width: l2.worldW - 56 }}
+                >
+                  No child subsystems mapped yet.
+                </div>
+              ) : (
+              l2.icBoxes.map(({ subsystem: block, x, y, w, h }) => {
                 const isHot = hotSubIds.has(block.id);
                 const stateText = block.state === "live" ? "LIVE" : block.state === "choke" ? "CHOKE" : "OPEN CIRCUIT";
                 const dotCls = subStateDot(block.state);
@@ -654,18 +693,24 @@ export function SchematicView({
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
 
               {/* Clickable Initiative Nodes Wired to the Circuit — Opens Existing Infinite Canvas Initiative View */}
               {l2.initBoxes.length === 0 ? (
-                <div className="sc-empty-inits" style={{ left: 28, top: l2.initBoardY + 42 }}>
-                  No active or planned initiatives are wired to this subsystem via <code>BUILDS</code> yet.
+                <div
+                  className="sc-empty-inits"
+                  data-testid="ic-empty-initiatives"
+                  style={{ left: 28, top: l2.initBoardY + 38, width: l2.worldW - 56 }}
+                >
+                  No active or planned initiatives linked to this subsystem yet.
                 </div>
               ) : (
                 l2.initBoxes.map(({ card, x, y, w, h, targetSubIds, milestonesCount, featuresDone, featuresTotal }) => {
                   const targetRefs = targetSubIds
                     .map((sid) => schematic.subsystemsById[sid]?.ref)
                     .filter(Boolean);
+                  const prio = cardPriority(card);
                   return (
                     <button
                       key={card.id}
@@ -685,6 +730,14 @@ export function SchematicView({
                     >
                       <div className="sc-ic-head">
                         <span className="sc-meta">
+                          {prio && (
+                            <span
+                              className={`sc-prio-badge is-${prio}`}
+                              data-testid={`ic-prio-badge-${prio}`}
+                            >
+                              {prio.toUpperCase()}
+                            </span>
+                          )}
                           <span className={`sc-dot ${cardStateDot(card.state)}`} />
                           <span>{cardStateLabel(card)}</span>
                         </span>

@@ -5,6 +5,39 @@ import { progress, type Card, type Plan, type RawEdge, type RawNode } from "./pl
 
 export type SubsystemState = "live" | "choke" | "open";
 export type TraceKind = "live" | "manual" | "open";
+export type InitiativePriority = "p0" | "p1" | "p2";
+
+export interface OwnerRef {
+  personId: string;
+  personName: string;
+  actor: string;
+}
+
+export interface OwnerEdge extends OwnerRef {
+  targetId: string;
+  targetType: "Product" | "Subsystem";
+}
+
+export interface ViewerIdentity {
+  actor: string;
+  personId: string | null;
+  personName: string | null;
+}
+
+export function cardPriority(card: Card | undefined | null): InitiativePriority | null {
+  const raw = card?.props?.["priority"];
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase();
+  if (s === "p0" || s === "p1" || s === "p2") return s;
+  return null;
+}
+
+export function priorityRank(p: InitiativePriority | null | undefined): number {
+  if (p === "p0") return 0;
+  if (p === "p1") return 1;
+  if (p === "p2") return 2;
+  return 3;
+}
 
 export interface ProductNode {
   id: string;
@@ -15,6 +48,7 @@ export interface ProductNode {
   workspaces: string[];
   subsystemIds: string[];
   initiativeIds: string[];
+  owners: OwnerRef[];
 }
 
 export interface SubsystemNode {
@@ -30,6 +64,7 @@ export interface SubsystemNode {
   parentKind: "product" | "subsystem" | null;
   childIds: string[];
   initiativeIds: string[];
+  owners: OwnerRef[];
 }
 
 export interface FlowEdge {
@@ -59,6 +94,10 @@ export interface SchematicData {
   buildsByInitiative: Record<string, string[]>;
   /** Initiative -[:DEPENDS_ON]-> Initiative edges. */
   initDepsByInit: Record<string, string[]>;
+  /** Person -[:OWNS]-> Product / Subsystem ownership edges. */
+  owners: OwnerEdge[];
+  /** Signed-in viewer identity resolved on the server. */
+  viewer: ViewerIdentity | null;
 }
 
 function propStr(n: RawNode, key: string): string {
@@ -93,6 +132,8 @@ export function buildSchematic(
   rawEdges: RawEdge[],
   flowMeta: FlowMetaRow[],
   liveInitIds: ReadonlySet<string>,
+  owners: OwnerEdge[] = [],
+  viewer: ViewerIdentity | null = null,
 ): SchematicData {
   const productsById: Record<string, ProductNode> = {};
   const products: ProductNode[] = [];
@@ -113,6 +154,7 @@ export function buildSchematic(
       workspaces,
       subsystemIds: [],
       initiativeIds: [],
+      owners: [],
     };
     productsById[p.id] = p;
     products.push(p);
@@ -144,6 +186,7 @@ export function buildSchematic(
       parentKind: null,
       childIds: [],
       initiativeIds: [],
+      owners: [],
     };
     subsystemsById[sub.id] = sub;
     subsystems.push(sub);
@@ -239,6 +282,19 @@ export function buildSchematic(
       return sa.name.localeCompare(sb.name);
     });
 
+  for (const o of owners) {
+    const ref: OwnerRef = { personId: o.personId, personName: o.personName, actor: o.actor };
+    if (o.targetType === "Product" && productsById[o.targetId]) {
+      if (!productsById[o.targetId]!.owners.some((x) => x.personId === o.personId)) {
+        productsById[o.targetId]!.owners.push(ref);
+      }
+    } else if (o.targetType === "Subsystem" && subsystemsById[o.targetId]) {
+      if (!subsystemsById[o.targetId]!.owners.some((x) => x.personId === o.personId)) {
+        subsystemsById[o.targetId]!.owners.push(ref);
+      }
+    }
+  }
+
   for (const p of products) sortSubIds(p.subsystemIds);
   for (const s of subsystems) sortSubIds(s.childIds);
   subsystems.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.name.localeCompare(b.name)));
@@ -252,7 +308,42 @@ export function buildSchematic(
     buildsBySubsystem,
     buildsByInitiative,
     initDepsByInit,
+    owners,
+    viewer,
   };
+}
+
+/** Collect all Products, Subsystems, and Initiatives owned by the signed-in viewer. */
+export function ownedScopeForViewer(data: SchematicData): {
+  products: ProductNode[];
+  subsystems: SubsystemNode[];
+  initiativeIds: Set<string>;
+} {
+  const viewer = data.viewer;
+  if (!viewer || (!viewer.actor && !viewer.personId)) {
+    return { products: [], subsystems: [], initiativeIds: new Set() };
+  }
+  const matches = (o: OwnerRef) =>
+    (viewer.personId && o.personId === viewer.personId) ||
+    (viewer.actor && o.actor && o.actor === viewer.actor);
+
+  const ownedProducts = data.products.filter((p) => p.owners.some(matches));
+  const ownedProductIds = new Set(ownedProducts.map((p) => p.id));
+  const ownedSubsystems = data.subsystems.filter((s) => s.owners.some(matches));
+
+  const initiativeIds = new Set<string>();
+  for (const p of ownedProducts) {
+    for (const iid of p.initiativeIds) initiativeIds.add(iid);
+    for (const sid of p.subsystemIds) {
+      for (const iid of descendantInitiatives(data, sid)) initiativeIds.add(iid);
+    }
+  }
+  for (const s of ownedSubsystems) {
+    const parentProd = productOfSubsystem(data, s.id);
+    if (parentProd && ownedProductIds.has(parentProd.id)) continue;
+    for (const iid of descendantInitiatives(data, s.id)) initiativeIds.add(iid);
+  }
+  return { products: ownedProducts, subsystems: ownedSubsystems, initiativeIds };
 }
 
 /** Collect all unique Initiative ids building a Subsystem or any of its recursive descendants. */
@@ -458,9 +549,12 @@ const L1_GAP_X = 148;
 const L1_GAP_Y = 112;
 const L1_MAP_W = 3 * L1_CARD_W + 2 * L1_GAP_X; // 1286
 
-export function layoutProductDiagram(product: ProductNode, data: SchematicData, plan: Plan) {
-  const headerH = 108;
-  const startY = headerH + 30;
+export function layoutProductDiagram(product: ProductNode, data: SchematicData, plan: Plan, measuredHeaderH?: number) {
+  const missionText = product.mission || product.tagline || "";
+  const estLines = Math.max(1, Math.ceil(missionText.length / 86));
+  const fallbackH = 90 + estLines * 21;
+  const headerH = measuredHeaderH && measuredHeaderH > 0 ? measuredHeaderH : fallbackH;
+  const startY = headerH + 40;
   const topSubs = product.subsystemIds.map((id) => data.subsystemsById[id]).filter((s): s is SubsystemNode => Boolean(s));
   const cols = topSubs.length <= 2 ? Math.max(1, topSubs.length) : 3;
 
@@ -523,13 +617,15 @@ export interface CircuitInitBox {
   dependsOn: string[];
 }
 
-export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: SchematicData, plan: Plan) {
+export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: SchematicData, plan: Plan, measuredHeaderH?: number) {
   const siblingFlowsIn = data.flows.filter((f) => f.to === subsystem.id && data.subsystemsById[f.from]?.parentId === subsystem.parentId);
   const siblingFlowsOut = data.flows.filter((f) => f.from === subsystem.id && data.subsystemsById[f.to]?.parentId === subsystem.parentId);
   const hasSiblingFlows = siblingFlowsIn.length > 0 || siblingFlowsOut.length > 0;
-  const headerH = hasSiblingFlows ? 124 : 92;
+  const estLines = Math.max(1, Math.ceil((subsystem.summary || "").length / 86));
+  const fallbackH = (hasSiblingFlows ? 108 : 76) + estLines * 20;
+  const headerH = measuredHeaderH && measuredHeaderH > 0 ? measuredHeaderH : fallbackH;
 
-  const boardY = headerH + 28;
+  const boardY = headerH + 38;
   const padX = 28;
   const padTop = 34;
   const icW = 296;
@@ -561,7 +657,7 @@ export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: Schematic
   const maxCol = icBoxes.reduce((m, b) => Math.max(m, b.col), 2);
   const maxRow = icBoxes.reduce((m, b) => Math.max(m, b.row), 1);
   const boardW = Math.max(1240, padX * 2 + (maxCol + 1) * icW + maxCol * gapX);
-  const boardH = icBoxes.length > 0 ? padTop + (maxRow + 1) * icH + maxRow * gapY + 28 : 140;
+  const boardH = icBoxes.length > 0 ? padTop + (maxRow + 1) * icH + maxRow * gapY + 28 : 96;
 
   const childIdSet = new Set(children.map((c) => c.id));
   const childFlows = data.flows.filter((f) => childIdSet.has(f.from) && childIdSet.has(f.to));
@@ -594,10 +690,23 @@ export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: Schematic
     columns[c]!.push(card);
   }
 
-  const initW = 304;
-  const initH = 104;
+  const stateOrder = (s: Card["state"]) => (s === "block" ? 0 : s === "prog" ? 1 : s === "idle" ? 2 : 3);
+  for (const colItems of columns) {
+    colItems.sort((a, b) => {
+      const pa = priorityRank(cardPriority(a));
+      const pb = priorityRank(cardPriority(b));
+      if (pa !== pb) return pa - pb;
+      const sa = stateOrder(a.state);
+      const sb = stateOrder(b.state);
+      if (sa !== sb) return sa - sb;
+      return a.title.localeCompare(b.title);
+    });
+  }
+
+  const initW = 312;
+  const initH = 124;
   const initGapX = 96;
-  const initGapY = 18;
+  const initGapY = 20;
   const initStartY = initBoardY + 30;
 
   const initBoxes: CircuitInitBox[] = [];
@@ -677,7 +786,7 @@ export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: Schematic
   });
 
   const worldW = Math.max(boardW, maxInitRight);
-  const initBoardH = initBoxes.length > 0 ? Math.max(150, maxInitBottom - initBoardY + 20) : 112;
+  const initBoardH = initBoxes.length > 0 ? Math.max(150, maxInitBottom - initBoardY + 20) : 96;
   const worldH = initBoardY + initBoardH;
 
   return {
