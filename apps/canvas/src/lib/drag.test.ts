@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPlan, type RawNode } from "./plan.ts";
-import { canReverseDep, computeSequenceDrop, previewCurve, validateDepLink } from "./drag.ts";
+import { buildPlan, milestoneTrack, milestoneTrackParent, type RawNode } from "./plan.ts";
+import { goalMap } from "./map.ts";
+import {
+  canReverseDep,
+  computeMilestoneDrop,
+  computeMilestoneDropSlots,
+  computeSequenceDrop,
+  effectiveTrackOf,
+  previewCurve,
+  validateDepLink,
+  wouldCreateTrackCycle,
+} from "./drag.ts";
 import { patchPlan } from "./optimistic.ts";
 
 const node = (ref_id: string, properties: Record<string, unknown> = {}): RawNode => ({
@@ -118,10 +128,53 @@ test("computeSequenceDrop updates stage column and relative feature order cleanl
   assert.equal(sameStep.ok, true);
   if (sameStep.ok) assert.deepEqual(sameStep.updates, []);
 
-  // Different milestone rejected
+  // Cross-milestone drop before a feature moves the feature and sets sequence
   const crossMs = computeSequenceDrop(plan, "f1", { kind: "feature", targetId: "f4", position: "before" });
-  assert.equal(crossMs.ok, false);
-  if (!crossMs.ok) assert.equal(crossMs.reason, "different_milestone");
+  assert.equal(crossMs.ok, true);
+  if (crossMs.ok) {
+    assert.equal(crossMs.moveToGroupId, "m2");
+    assert.deepEqual(crossMs.updates, []); // f1 is already seq 1
+  }
+
+  // Cross-milestone drop after an unsequenced feature moves and sequences both
+  const crossMsAfter = computeSequenceDrop(plan, "f1", { kind: "feature", targetId: "f5", position: "after" });
+  assert.equal(crossMsAfter.ok, true);
+  if (crossMsAfter.ok) {
+    assert.equal(crossMsAfter.moveToGroupId, "m2");
+    assert.deepEqual(crossMsAfter.updates, [
+      { refId: "f5", sequence: 1 },
+      { refId: "f1", sequence: 2 },
+    ]);
+  }
+
+  // Cross-milestone drop directly onto a milestone card/plot moves the feature
+  const ontoMs = computeSequenceDrop(plan, "f1", { kind: "milestone", groupId: "m2" });
+  assert.equal(ontoMs.ok, true);
+  if (ontoMs.ok) {
+    assert.equal(ontoMs.moveToGroupId, "m2");
+    assert.deepEqual(ontoMs.updates, []);
+  }
+
+  // Dropping onto its own milestone card is a no-op
+  const ontoSameMs = computeSequenceDrop(plan, "f1", { kind: "milestone", groupId: "m1" });
+  assert.equal(ontoSameMs.ok, true);
+  if (ontoSameMs.ok) {
+    assert.equal(ontoSameMs.moveToGroupId, undefined);
+    assert.deepEqual(ontoSameMs.updates, []);
+  }
+
+  // Cross-milestone stage drop moves feature and sets step
+  const crossStage = computeSequenceDrop(plan, "f4", { kind: "stage", groupId: "m1", step: 2 });
+  assert.equal(crossStage.ok, true);
+  if (crossStage.ok) {
+    assert.equal(crossStage.moveToGroupId, "m1");
+    assert.deepEqual(crossStage.updates, [{ refId: "f4", sequence: 2 }]);
+  }
+
+  // Cross-initiative feature move is rejected
+  const diffInitFeat = computeSequenceDrop(plan, "f1", { kind: "milestone", groupId: "m3" });
+  assert.equal(diffInitFeat.ok, false);
+  if (!diffInitFeat.ok) assert.equal(diffInitFeat.reason, "different_initiative");
 
   // Drop before Step 1 shifts target to Step 2
   const beforeFirst = computeSequenceDrop(plan, "f3", { kind: "feature", targetId: "f1", position: "before" });
@@ -171,4 +224,161 @@ test("patchPlan optimistically adds a feature under a live milestone", () => {
 
   // Non-group parent returns null
   assert.equal(patchPlan(plan, { op: "add", kind: "feature", parent: "g1", text: "Bad" }), null);
+});
+
+function trackFixturePlan() {
+  return buildPlan(
+    {
+      goal: [
+        node("g1", { name: "Alpha", status: "active" }),
+        node("g2", { name: "Beta", status: "planned" }),
+      ],
+      group: [
+        node("m1", { name: "Foundation", status: "done", sequence: 1 }),
+        node("m2", { name: "Core API", status: "active", sequence: 2 }),
+        node("m3", { name: "Launch", status: "planned", sequence: 3 }),
+        node("m_ios1", { name: "iOS Shell", status: "active", sequence: 4, track: "iOS", track_parent: "m2" }),
+        node("m_ios2", { name: "iOS Polish", status: "planned", sequence: 5, track: "iOS", track_parent: "m2" }),
+        node("m_web1", { name: "Web App", status: "planned", sequence: 6, track: "Web", track_parent: "m2" }),
+        node("m_nested", { name: "iOS Beta", status: "planned", sequence: 7, track: "Beta", track_parent: "m_ios1" }),
+        node("m_other", { name: "Other Init M1", status: "planned", sequence: 1 }),
+      ],
+      work: [],
+    },
+    [
+      { source: "g1", target: "m1", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m2", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m3", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m_ios1", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m_ios2", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m_web1", edge_type: "HAS_MILESTONE" },
+      { source: "g1", target: "m_nested", edge_type: "HAS_MILESTONE" },
+      { source: "g2", target: "m_other", edge_type: "HAS_MILESTONE" },
+    ],
+  );
+}
+
+test("computeMilestoneDrop reorders milestones along the trunk cleanly", () => {
+  const plan = trackFixturePlan();
+
+  // Move Launch (m3) before Foundation (m1) -> [m3, m1, m2] => seq 1, 2, 3
+  const beforeFirst = computeMilestoneDrop(plan, "m3", { kind: "milestone", targetId: "m1", position: "before" });
+  assert.equal(beforeFirst.ok, true);
+  if (beforeFirst.ok) {
+    assert.equal(beforeFirst.trackChanged, false);
+    assert.deepEqual(beforeFirst.updates, [
+      { refId: "m3", sequence: 1 },
+      { refId: "m1", sequence: 2 },
+      { refId: "m2", sequence: 3 },
+    ]);
+  }
+
+  // Dropping m2 after m1 is already in position -> no-op
+  const noOp = computeMilestoneDrop(plan, "m2", { kind: "milestone", targetId: "m1", position: "after" });
+  assert.equal(noOp.ok, true);
+  if (noOp.ok) {
+    assert.deepEqual(noOp.updates, []);
+    assert.equal(noOp.trackChanged, false);
+  }
+});
+
+test("computeMilestoneDrop reorders milestones along a parallel track preserving base sequence", () => {
+  const plan = trackFixturePlan();
+
+  // Move m_ios2 before m_ios1 -> [m_ios2(4), m_ios1(5)]
+  const res = computeMilestoneDrop(plan, "m_ios2", { kind: "milestone", targetId: "m_ios1", position: "before" });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.trackChanged, false);
+    assert.deepEqual(res.updates, [
+      { refId: "m_ios2", sequence: 4 },
+      { refId: "m_ios1", sequence: 5 },
+    ]);
+  }
+});
+
+test("computeMilestoneDrop moves milestones between trunk and parallel tracks", () => {
+  const plan = trackFixturePlan();
+
+  // Move trunk milestone m3 onto the iOS track (end)
+  const toIos = computeMilestoneDrop(plan, "m3", { kind: "track_end", goalId: "g1", track: "iOS", trackParent: "m2" });
+  assert.equal(toIos.ok, true);
+  if (toIos.ok) {
+    assert.equal(toIos.trackChanged, true);
+    assert.deepEqual(toIos.updates, [
+      { refId: "m3", sequence: 6, track: "iOS", trackParent: "m2" },
+    ]);
+  }
+
+  // Move parallel track milestone m_ios2 onto trunk (after m1 -> [m1(1), m_ios2(2), m2(3), m3(4)])
+  const toTrunk = computeMilestoneDrop(plan, "m_ios2", { kind: "milestone", targetId: "m1", position: "after" });
+  assert.equal(toTrunk.ok, true);
+  if (toTrunk.ok) {
+    assert.equal(toTrunk.trackChanged, true);
+    assert.deepEqual(toTrunk.updates, [
+      { refId: "m_ios2", sequence: 2, track: "", trackParent: "" },
+      { refId: "m2", sequence: 3 },
+      { refId: "m3", sequence: 4 },
+    ]);
+  }
+
+  // Move m_ios2 onto Web track before m_web1 -> [m_ios2(6), m_web1(7)]
+  const toWeb = computeMilestoneDrop(plan, "m_ios2", { kind: "milestone", targetId: "m_web1", position: "before" });
+  assert.equal(toWeb.ok, true);
+  if (toWeb.ok) {
+    assert.equal(toWeb.trackChanged, true);
+    assert.deepEqual(toWeb.updates, [
+      { refId: "m_ios2", sequence: 6, track: "Web" }, // trackParent already "m2"
+      { refId: "m_web1", sequence: 7 },
+    ]);
+  }
+});
+
+test("computeMilestoneDrop prevents track_parent cycles and cross-initiative drops", () => {
+  const plan = trackFixturePlan();
+
+  // Direct cycle: m2 cannot move onto a track branching from m2 (iOS)
+  assert.equal(wouldCreateTrackCycle(plan, "g1", "m2", "m2"), true);
+  const direct = computeMilestoneDrop(plan, "m2", { kind: "milestone", targetId: "m_ios1", position: "after" });
+  assert.equal(direct.ok, false);
+  if (!direct.ok) assert.equal(direct.reason, "cycle");
+
+  // Transitive cycle: m2 cannot move onto Beta track which branches from m_ios1 (which branches from m2)
+  assert.equal(wouldCreateTrackCycle(plan, "g1", "m2", "m_ios1"), true);
+  const trans = computeMilestoneDrop(plan, "m2", { kind: "milestone", targetId: "m_nested", position: "before" });
+  assert.equal(trans.ok, false);
+  if (!trans.ok) assert.equal(trans.reason, "cycle");
+
+  // Cross-initiative drop rejected
+  const diffInit = computeMilestoneDrop(plan, "m1", { kind: "milestone", targetId: "m_other", position: "after" });
+  assert.equal(diffInit.ok, false);
+  if (!diffInit.ok) assert.equal(diffInit.reason, "different_initiative");
+});
+
+test("computeMilestoneDropSlots produces gap and end slots for every track and flags invalid cycle tracks", () => {
+  const plan = trackFixturePlan();
+  const layout = goalMap(plan, "g1");
+
+  // Dragging m2: iOS, Web, and Beta tracks branch from m2 (or descendants) -> marked valid: false
+  const slotsForM2 = computeMilestoneDropSlots(plan, "g1", layout, "m2");
+  assert.ok(slotsForM2.length > 0);
+  const trunkSlots = slotsForM2.filter((s) => s.track === "" && s.trackParent === "");
+  const iosSlots = slotsForM2.filter((s) => s.track === "iOS");
+  assert.ok(trunkSlots.every((s) => s.valid === true));
+  assert.ok(iosSlots.length > 0 && iosSlots.every((s) => s.valid === false));
+
+  // Dragging m3: all tracks are valid targets
+  const slotsForM3 = computeMilestoneDropSlots(plan, "g1", layout, "m3");
+  assert.ok(slotsForM3.every((s) => s.valid === true));
+});
+
+test("patchPlan clears milestone track and track_parent when edited to empty string", () => {
+  const plan = trackFixturePlan();
+  assert.deepEqual(effectiveTrackOf(plan, "g1", "m_ios2"), { track: "iOS", trackParent: "m2" });
+
+  const p1 = patchPlan(plan, { op: "edit", ref_id: "m_ios2", field: "track", value: "" })!;
+  const p2 = patchPlan(p1, { op: "edit", ref_id: "m_ios2", field: "track_parent", value: "" })!;
+  assert.equal(milestoneTrack(p2.cards["m_ios2"]), "");
+  assert.equal(milestoneTrackParent(p2.cards["m_ios2"]), "");
+  assert.deepEqual(effectiveTrackOf(p2, "g1", "m_ios2"), { track: "", trackParent: "" });
 });

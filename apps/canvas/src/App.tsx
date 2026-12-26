@@ -38,7 +38,21 @@ import { buildPersonIndex, initiativeContributors, milestoneContributors, type C
 import { formatInitiativeRunning } from "./lib/duration";
 import { ContributorStack } from "./components/ContributorStack";
 import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot, type TrackEdgeLabel } from "./lib/map";
-import { canReverseDep, computeSequenceDrop, previewCurve, validateDepLink, type DepDropCheck, type DepPort, type SeqDropResult, type SeqDropTarget } from "./lib/drag";
+import {
+  canReverseDep,
+  computeMilestoneDrop,
+  computeMilestoneDropSlots,
+  computeSequenceDrop,
+  previewCurve,
+  validateDepLink,
+  type DepDropCheck,
+  type DepPort,
+  type MilestoneDropResult,
+  type MilestoneDropSlot,
+  type MilestoneDropTarget,
+  type SeqDropResult,
+  type SeqDropTarget,
+} from "./lib/drag";
 import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
 import { BrainstormView } from "./components/BrainstormView";
@@ -1665,7 +1679,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     target: SeqDropTarget | null;
     result: SeqDropResult | null;
   } | null>(null);
+  const [msDrag, setMsDrag] = useState<{
+    milestoneId: string;
+    goalId: string;
+    pointerClient: { x: number; y: number };
+    target: MilestoneDropTarget | null;
+    result: MilestoneDropResult | null;
+    slotId: string | null;
+    slots: MilestoneDropSlot[];
+  } | null>(null);
   const suppressTileClick = useRef(false);
+  const suppressCardClick = useRef(false);
 
   const clientToWorld = (clientX: number, clientY: number): Spot | null => {
     const d = desk.current;
@@ -1788,6 +1812,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             groupId: stageEl.dataset["seqStageGroup"],
             step: Number(stageEl.dataset["seqStageStep"]),
           };
+        } else {
+          const msEl = els.find((el) => (el as HTMLElement).dataset?.["milestoneId"]) as HTMLElement | undefined;
+          if (msEl?.dataset["milestoneId"]) {
+            target = { kind: "milestone", groupId: msEl.dataset["milestoneId"] };
+          } else {
+            const plotEl = els.find((el) => (el as HTMLElement).dataset?.["dropPlotGroup"]) as HTMLElement | undefined;
+            if (plotEl?.dataset["dropPlotGroup"]) {
+              target = { kind: "milestone", groupId: plotEl.dataset["dropPlotGroup"] };
+            }
+          }
         }
       }
       const result = target ? computeSequenceDrop(plan, featureId, target) : null;
@@ -1802,10 +1836,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       });
     };
 
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        end(false);
+      }
+    };
+
     const end = (commit: boolean) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
       setSeqDrag(null);
       if (moved) {
         window.setTimeout(() => {
@@ -1814,9 +1856,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       }
       if (!commit || !moved || !latestTarget || !latestResult) return;
       if (latestResult.ok) {
-        if (latestResult.updates.length > 0) {
+        const moveTo = latestResult.moveToGroupId;
+        const updates = latestResult.updates;
+        if (moveTo || updates.length > 0) {
           void (async () => {
-            for (const u of latestResult!.updates) {
+            if (moveTo) {
+              const destTitle = plan.cards[moveTo]?.title ?? "milestone";
+              const movedOk = await act(moveFeatureRequest(featureId, moveTo), `Moving "${card.title}" to "${destTitle}"`);
+              if (!movedOk) return;
+            }
+            for (const u of updates) {
               const targetCard = plan.cards[u.refId];
               if (!targetCard) continue;
               await act(editRequest(PLAN, targetCard, { sequence: String(u.sequence) }), `Setting "${targetCard.title}" to Step ${u.sequence}`);
@@ -1832,6 +1881,141 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+  };
+
+  const startMsDrag = (e: ReactPointerEvent<HTMLButtonElement>, milestoneId: string) => {
+    if (e.button !== 0 || !plan || !layout || !goal) return;
+    const card = plan.cards[milestoneId];
+    if (!card || card.pencil || card.role !== "group" || milestoneId.startsWith("__pending_")) return;
+    if (plan.parent[milestoneId] !== goal) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    let latestTarget: MilestoneDropTarget | null = null;
+    let latestResult: MilestoneDropResult | null = null;
+    let slots: MilestoneDropSlot[] = [];
+
+    const move = (ev: PointerEvent) => {
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        moved = true;
+        suppressCardClick.current = true;
+        takeControl();
+        setCtx(null);
+        setMenu(null);
+        setPickedArc(null);
+        slots = computeMilestoneDropSlots(plan, goal, layout, milestoneId);
+      }
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      let target: MilestoneDropTarget | null = null;
+      let slotId: string | null = null;
+
+      const msEl = els.find((el) => {
+        const mid = (el as HTMLElement).dataset?.["milestoneId"];
+        return mid && mid !== milestoneId;
+      }) as HTMLElement | undefined;
+      if (msEl?.dataset["milestoneId"]) {
+        const rect = msEl.getBoundingClientRect();
+        const position: "before" | "after" = ev.clientX - rect.left < rect.width / 2 ? "before" : "after";
+        target = { kind: "milestone", targetId: msEl.dataset["milestoneId"], position };
+      } else {
+        const slotEl = els.find((el) => (el as HTMLElement).dataset?.["msSlotId"]) as HTMLElement | undefined;
+        if (slotEl?.dataset["msSlotId"]) {
+          slotId = slotEl.dataset["msSlotId"];
+          const tr = slotEl.dataset["msSlotTrack"] ?? "";
+          const tp = slotEl.dataset["msSlotParent"] ?? "";
+          const isEnd = slotEl.dataset["msSlotEnd"] === "1";
+          const idx = Number(slotEl.dataset["msSlotIndex"] ?? "0");
+          target = isEnd
+            ? { kind: "track_end", goalId: goal, track: tr, trackParent: tp }
+            : { kind: "track_slot", goalId: goal, track: tr, trackParent: tp, index: idx };
+        } else {
+          const trackLabelEl = els.find((el) => (el as HTMLElement).dataset?.["trackDropTrack"] !== undefined) as HTMLElement | undefined;
+          if (trackLabelEl) {
+            target = {
+              kind: "track_slot",
+              goalId: goal,
+              track: trackLabelEl.dataset["trackDropTrack"] ?? "",
+              trackParent: trackLabelEl.dataset["trackDropParent"] ?? "",
+              index: 0,
+            };
+          } else {
+            const trackEndEl = els.find((el) => (el as HTMLElement).dataset?.["trackEndTrack"] !== undefined) as HTMLElement | undefined;
+            if (trackEndEl) {
+              target = {
+                kind: "track_end",
+                goalId: goal,
+                track: trackEndEl.dataset["trackEndTrack"] ?? "",
+                trackParent: trackEndEl.dataset["trackEndParent"] ?? "",
+              };
+            }
+          }
+        }
+      }
+
+      const result = target ? computeMilestoneDrop(plan, milestoneId, target) : null;
+      latestTarget = target;
+      latestResult = result;
+      setMsDrag({
+        milestoneId,
+        goalId: goal,
+        pointerClient: { x: ev.clientX, y: ev.clientY },
+        target,
+        result,
+        slotId,
+        slots,
+      });
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        end(false);
+      }
+    };
+
+    const end = (commit: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      setMsDrag(null);
+      if (moved) {
+        window.setTimeout(() => {
+          suppressCardClick.current = false;
+        }, 0);
+      }
+      if (!commit || !moved || !latestTarget || !latestResult) return;
+      if (latestResult.ok) {
+        const updates = latestResult.updates;
+        if (updates.length > 0) {
+          void (async () => {
+            for (const u of updates) {
+              const targetCard = plan.cards[u.refId];
+              if (!targetCard) continue;
+              if (u.track !== undefined) {
+                await act(editRequest(PLAN, targetCard, { track: u.track }), `Updating "${targetCard.title}" track`);
+              }
+              if (u.trackParent !== undefined) {
+                await act(editRequest(PLAN, targetCard, { track_parent: u.trackParent }), `Updating "${targetCard.title}" track branch`);
+              }
+              if (u.sequence !== undefined) {
+                await act(editRequest(PLAN, targetCard, { sequence: String(u.sequence) }), `Reordering "${targetCard.title}"`);
+              }
+            }
+          })();
+        }
+      } else if (latestResult.reason !== "self") {
+        toast.error(latestResult.message, { duration: 4000 });
+      }
+    };
+    const onUp = () => end(true);
+    const onCancel = () => end(false);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
   };
   // Next: step through what needs the viewer on this board — the open questions on a goal's map,
   // the goals that have any on the map of them all.
@@ -2787,7 +2971,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   return (
     <CanvasRefsContext.Provider value={canvasRefsApi}>
     <div
-      className={`sb${present ? " sb-present" : ""}${!goal && plan ? " sb-home" : ""}`}
+      className={`sb${present ? " sb-present" : ""}${!goal && plan ? " sb-home" : ""}${seqDrag || msDrag ? " sb-reordering" : ""}`}
       ref={desk}
       onPointerDown={onDown}
       onDoubleClick={onDeskDoubleClick}
@@ -2909,9 +3093,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             {layout.rings.map((r, i) => (
               <div key={i} className="sb-ring" style={{ left: -r.rx, top: -r.ry, width: r.rx * 2, height: r.ry * 2 }} />
             ))}
-            {layout.plots.map((p, i) => (
-              <div key={i} className={`sb-plot sb-plot-${p.state}${p.miniRoad ? " sb-plot-mini" : ""}`} style={{ left: p.x, top: p.y, width: p.w, height: p.h }} />
-            ))}
+            {layout.plots.map((p, i) => {
+              const isOtherMsPlot = !!seqDrag && !!p.groupId && p.groupId !== seqDrag.groupId && plan.cards[p.groupId]?.role === "group";
+              const isPlotHover = isOtherMsPlot && seqDrag!.target?.kind === "milestone" && seqDrag!.target.groupId === p.groupId;
+              return (
+                <div
+                  key={i}
+                  data-drop-plot-group={p.groupId && plan.cards[p.groupId]?.role === "group" ? p.groupId : undefined}
+                  className={`sb-plot sb-plot-${p.state}${p.miniRoad ? " sb-plot-mini" : ""}${isOtherMsPlot ? " sb-plot-drop-target" : ""}${isPlotHover ? " sb-plot-drop-on" : ""}`}
+                  style={{ left: p.x, top: p.y, width: p.w, height: p.h }}
+                />
+              );
+            })}
             {layout.stageLabels.map((l, i) => (
               <div key={i} className="sb-stage-label" style={{ left: l.x, top: l.y, width: l.w }}>
                 {l.text}
@@ -2929,12 +3122,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             </svg>
             {layout.trackLabels.map((tl) => {
               const isEditing = editingTrack?.label.id === tl.id;
+              const isTrackDrop = !!msDrag && !isEditing;
+              const isTrackHover =
+                isTrackDrop &&
+                msDrag!.target?.kind === "track_slot" &&
+                msDrag!.slotId === null &&
+                msDrag!.target.track === tl.track &&
+                msDrag!.target.trackParent === tl.parentId;
               return (
                 <div
                   key={tl.id}
-                  className={`sb-track-label${isEditing ? " sb-track-label-editing" : ""}`}
+                  className={`sb-track-label${isEditing ? " sb-track-label-editing" : ""}${isTrackDrop ? " sb-track-label-drop" : ""}${isTrackHover ? (msDrag!.result?.ok ? " sb-track-label-drop-on" : " sb-track-label-drop-bad") : ""}`}
                   data-testid="ic-track-label"
                   data-track-name={tl.text}
+                  data-track-drop-track={tl.track}
+                  data-track-drop-parent={tl.parentId}
                   style={{ left: tl.x, top: tl.y }}
                   onPointerDown={(ev) => ev.stopPropagation()}
                   onClick={(ev) => ev.stopPropagation()}
@@ -2981,6 +3183,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 type="button"
                 data-id={ta.id}
                 data-testid="ic-add-track-milestone-node"
+                data-track-end-track={ta.track}
+                data-track-end-parent={ta.parentId}
                 className="sb-add-ms-node"
                 style={{ left: ta.x, top: ta.y, width: ta.w, height: ta.h }}
                 title={ta.track ? `Add a milestone to "${ta.track}"` : "Add a milestone to this track"}
@@ -2989,28 +3193,30 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 + Add milestone
               </button>
             ))}
-            {seqDrag && (() => {
-              const plot = layout.plots.find((p) => p.groupId === seqDrag.groupId);
-              if (!plot) return null;
-              const stages = layout.stageLabels.filter((l) => l.groupId === seqDrag.groupId && typeof l.step === "number");
+            {seqDrag && layout.plots.map((plot) => {
+              if (!plot.groupId || plan.cards[plot.groupId]?.role !== "group") return null;
+              const gid = plot.groupId;
+              const stages = layout.stageLabels.filter((l) => l.groupId === gid && typeof l.step === "number");
+              const isOwn = gid === seqDrag.groupId;
+              if (!isOwn && stages.length === 0) return null;
               const nextStep = stages.length > 0 ? Math.max(...stages.map((l) => l.step!)) + 1 : 2;
               return (
-                <>
+                <div key={`stage-drops-${gid}`} className="sb-stage-drop-group">
                   {stages.map((l) => {
-                    const active = seqDrag.target?.kind === "stage" && seqDrag.target.groupId === seqDrag.groupId && seqDrag.target.step === l.step;
+                    const active = seqDrag.target?.kind === "stage" && seqDrag.target.groupId === gid && seqDrag.target.step === l.step;
                     return (
                       <div
-                        key={`drop-${l.groupId}-${l.step}`}
+                        key={`drop-${gid}-${l.step}`}
                         className={`sb-stage-drop${active ? " sb-stage-drop-on" : ""}`}
-                        data-seq-stage-group={seqDrag.groupId}
+                        data-seq-stage-group={gid}
                         data-seq-stage-step={l.step}
                         style={{ left: l.x - 6, top: plot.y + 6, width: l.w + 12, height: plot.h - 12 }}
                       />
                     );
                   })}
                   <div
-                    className={`sb-stage-drop sb-stage-drop-new${seqDrag.target?.kind === "stage" && seqDrag.target.groupId === seqDrag.groupId && seqDrag.target.step === nextStep ? " sb-stage-drop-on" : ""}`}
-                    data-seq-stage-group={seqDrag.groupId}
+                    className={`sb-stage-drop sb-stage-drop-new${seqDrag.target?.kind === "stage" && seqDrag.target.groupId === gid && seqDrag.target.step === nextStep ? " sb-stage-drop-on" : ""}`}
+                    data-seq-stage-group={gid}
                     data-seq-stage-step={nextStep}
                     style={{
                       left: plot.x + plot.w + 10,
@@ -3021,9 +3227,29 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   >
                     <span>+ Step {nextStep}</span>
                   </div>
-                </>
+                </div>
               );
-            })()}
+            })}
+            {msDrag && msDrag.slots.map((slot) => {
+              const active = msDrag.slotId === slot.id;
+              const cls = `sb-ms-slot${slot.isEnd ? " sb-ms-slot-end" : ""}${active ? (slot.valid ? " sb-ms-slot-on" : " sb-ms-slot-bad") : ""}${!slot.valid ? " sb-ms-slot-disabled" : ""}`;
+              return (
+                <div
+                  key={slot.id}
+                  className={cls}
+                  data-testid={slot.isEnd ? "ic-ms-drop-end" : "ic-ms-drop-gap"}
+                  data-ms-slot-id={slot.id}
+                  data-ms-slot-track={slot.track}
+                  data-ms-slot-parent={slot.trackParent}
+                  data-ms-slot-index={slot.index}
+                  data-ms-slot-end={slot.isEnd ? "1" : "0"}
+                  style={{ left: slot.x, top: slot.y, width: slot.w, height: slot.h }}
+                >
+                  <span className="sb-ms-slot-bar" aria-hidden="true" />
+                  {slot.isEnd && <span className="sb-ms-slot-label">{active && slot.valid ? "Drop here" : "End"}</span>}
+                </div>
+              );
+            })}
             {(layout.depArcs.length > 0 || depDrag) && (
               <svg className="sb-deps" aria-hidden={!layout.depArcs.length}>
                 <defs>
@@ -3118,6 +3344,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     type="button"
                     data-id={id}
                     data-testid="ic-add-milestone-node"
+                    data-track-end-track=""
+                    data-track-end-parent=""
                     className="sb-add-ms-node"
                     style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
                     title="Add a milestone to this initiative"
@@ -3361,17 +3589,35 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => brainstormSummary(b!, q).open).length;
               const cardContributors = !c.pencil && (c.role === "goal" || c.role === "group") ? (contributorsByCard[id] ?? []) : [];
               const hasAddBtn = c.role === "group" && !!goal && !c.pencil;
+              const canDragMs = c.role === "group" && !!goal && !c.pencil && !id.startsWith("__pending_");
+              const isMsDragging = msDrag?.milestoneId === id;
+              const isMsHover = msDrag?.target?.kind === "milestone" && msDrag.target.targetId === id;
+              const msDropCls = isMsHover
+                ? msDrag!.result?.ok
+                  ? msDrag!.target!.kind === "milestone" && msDrag!.target!.position === "before"
+                    ? " sb-ms-drop-before"
+                    : " sb-ms-drop-after"
+                  : " sb-drop-invalid"
+                : "";
+              const isFeatAcceptMs = canDragMs && !!seqDrag && seqDrag.groupId !== id;
+              const isFeatDropOnMs = isFeatAcceptMs && seqDrag!.target?.kind === "milestone" && seqDrag!.target.groupId === id;
               const useHost = hasAddBtn || cardContributors.length > 0;
               const cardBtn = (
                 <button
                   key={useHost ? undefined : id}
                   type="button"
                   data-id={id}
-                  className={`sb-card sb-${c.role} sb-s-${c.state}${dropped}${draft}${faded}${busy}${pencil}${on}${useHost ? " sb-card-in-host" : ""}`}
+                  data-milestone-id={canDragMs ? id : undefined}
+                  className={`sb-card sb-${c.role} sb-s-${c.state}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
                   style={useHost ? undefined : { left: s.x, top: s.y }}
                   aria-pressed={id === goal ? sheet : undefined}
+                  onPointerDown={canDragMs ? (e) => startMsDrag(e, id) : undefined}
                   // On its own map, the initiative opens why it exists: its brief, stories and requirements.
-                  onClick={() => (id === goal && why ? toggleWhy() : (takeControl(), setPicked(id)))}
+                  onClick={() => {
+                    if (suppressCardClick.current) return;
+                    if (id === goal && why) toggleWhy();
+                    else (takeControl(), setPicked(id));
+                  }}
                   // On the home map an initiative opens on a second press: the first shows what it is.
                   onDoubleClick={() => c.role === "goal" && !goal && !c.pencil && (takeControl(), open(id))}
                 >
@@ -4692,14 +4938,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         );
       })()}
       {seqDrag && plan && (() => {
-        const title = plan.cards[seqDrag.featureId]?.title ?? "Feature";
-        let label = `Reorder "${title}" — drop on a step or sibling`;
+        const card = plan.cards[seqDrag.featureId];
+        const title = card?.title ?? "Feature";
+        const hasSeq = card && typeof card.props["sequence"] === "number" && Number.isFinite(card.props["sequence"]);
+        let label = "Drop on a step, sibling, or another milestone";
         let bad = false;
         let ok = false;
         if (seqDrag.result) {
           if (seqDrag.result.ok) {
-            label = `${title}: ${seqDrag.result.label}`;
-            ok = seqDrag.result.updates.length > 0;
+            label = seqDrag.result.label;
+            ok = Boolean(seqDrag.result.moveToGroupId) || seqDrag.result.updates.length > 0;
           } else {
             label = seqDrag.result.message;
             bad = seqDrag.result.reason !== "self";
@@ -4707,11 +4955,60 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         }
         return (
           <div
-            className={`sb-drag-pill${bad ? " sb-drag-pill-bad" : ok ? " sb-drag-pill-ok" : ""}`}
-            data-testid="ic-drag-pill"
+            className="sb-drag-ghost-wrap"
+            data-testid="ic-drag-ghost"
             style={{ left: seqDrag.pointerClient.x + 14, top: seqDrag.pointerClient.y + 14 }}
           >
-            {label}
+            <div className={`sb-drag-ghost sb-drag-ghost-tile sb-s-${card?.state ?? "idle"}`}>
+              <span className="sb-tile-row">
+                {hasSeq && <span className="sb-step-num">{card.seq}</span>}
+                <span className="sb-drag-ghost-title">{title}</span>
+              </span>
+            </div>
+            <div
+              className={`sb-drag-badge${bad ? " sb-drag-pill-bad" : ok ? " sb-drag-pill-ok" : ""}`}
+              data-testid="ic-drag-pill"
+            >
+              {label}
+            </div>
+          </div>
+        );
+      })()}
+      {msDrag && plan && (() => {
+        const card = plan.cards[msDrag.milestoneId];
+        const title = card?.title ?? "Milestone";
+        const featCount = (plan.kids[msDrag.milestoneId] ?? []).filter((k) => plan.cards[k]?.role === "work" && !plan.cards[k]?.pencil).length;
+        let label = "Drop before/after a milestone or onto another track";
+        let bad = false;
+        let ok = false;
+        if (msDrag.result) {
+          if (msDrag.result.ok) {
+            label = msDrag.result.label;
+            ok = msDrag.result.updates.length > 0;
+          } else {
+            label = msDrag.result.message;
+            bad = msDrag.result.reason !== "self";
+          }
+        }
+        return (
+          <div
+            className="sb-drag-ghost-wrap"
+            data-testid="ic-ms-drag-ghost"
+            style={{ left: msDrag.pointerClient.x + 14, top: msDrag.pointerClient.y + 14 }}
+          >
+            <div className={`sb-drag-ghost sb-drag-ghost-card sb-s-${card?.state ?? "idle"}`}>
+              <span className="sb-meta">
+                <i className={`sb-dot sb-s-${card?.state ?? "idle"}`} />
+                {featCount > 0 ? `${featCount} feature${featCount === 1 ? "" : "s"}` : "Milestone"}
+              </span>
+              <span className="sb-drag-ghost-title">{title}</span>
+            </div>
+            <div
+              className={`sb-drag-badge${bad ? " sb-drag-pill-bad" : ok ? " sb-drag-pill-ok" : ""}`}
+              data-testid="ic-drag-pill"
+            >
+              {label}
+            </div>
           </div>
         );
       })()}

@@ -1521,7 +1521,7 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   border: 1.5px dashed color-mix(in srgb, var(--sb-prog) 45%, transparent);
   border-radius: 12px;
   background: color-mix(in srgb, var(--sb-prog) 5%, transparent);
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
   z-index: 1;
 }
 .sb-stage-drop-new {
@@ -1532,7 +1532,202 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 }
 .sb-stage-drop-on {
   border-color: var(--sb-prog);
-  background: color-mix(in srgb, var(--sb-prog) 16%, transparent);
+  border-style: solid;
+  background: color-mix(in srgb, var(--sb-prog) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-prog) 35%, transparent);
+}
+
+/* Structured Miro-like drag-and-drop for milestones & features */
+.sb.sb-reordering,
+.sb.sb-reordering * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.sb-card.sb-card-draggable {
+  cursor: grab;
+}
+.sb-tile-host .sb-tile {
+  cursor: grab;
+}
+.sb-card.sb-card-dragging {
+  opacity: 0.42;
+  border-style: dashed;
+  box-shadow: none;
+}
+
+/* Milestone insertion bars (before / after) */
+.sb-card.sb-ms-drop-before {
+  box-shadow: -5px 0 0 0 var(--sb-prog), 0 0 0 1.5px color-mix(in srgb, var(--sb-prog) 45%, transparent), var(--sb-shadow);
+}
+.sb-card.sb-ms-drop-after {
+  box-shadow: 5px 0 0 0 var(--sb-prog), 0 0 0 1.5px color-mix(in srgb, var(--sb-prog) 45%, transparent), var(--sb-shadow);
+}
+.sb-card.sb-drop-invalid {
+  outline: 2.5px solid var(--sb-block);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--sb-block) 10%, var(--sb-paper));
+}
+
+/* Milestone cards & plots accepting a dragged feature from another milestone */
+.sb-card.sb-ms-accept-feature {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--sb-prog) 55%, var(--sb-line));
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease, transform 0.12s ease;
+}
+.sb-card.sb-ms-drop-feature-on {
+  border-style: solid;
+  border-color: var(--sb-prog);
+  background: color-mix(in srgb, var(--sb-prog) 12%, var(--sb-paper));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-prog) 25%, transparent), var(--sb-shadow);
+  transform: scale(1.02);
+}
+.sb-plot.sb-plot-drop-target {
+  pointer-events: auto;
+  border: 1.5px dashed color-mix(in srgb, var(--sb-prog) 42%, transparent);
+  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+}
+.sb-plot.sb-plot-drop-on {
+  border-style: solid;
+  border-color: var(--sb-prog);
+  background: color-mix(in srgb, var(--sb-prog) 11%, var(--sb-paper));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-prog) 20%, transparent);
+}
+
+/* Track label drop targets during milestone drag */
+.sb-track-label.sb-track-label-drop .sb-track-label-btn {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--sb-prog) 55%, var(--sb-line));
+}
+.sb-track-label.sb-track-label-drop-on .sb-track-label-btn {
+  border-style: solid;
+  border-color: var(--sb-prog);
+  background: color-mix(in srgb, var(--sb-prog) 16%, var(--sb-paper));
+  color: var(--sb-prog);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-prog) 22%, transparent);
+}
+.sb-track-label.sb-track-label-drop-bad .sb-track-label-btn {
+  border-style: solid;
+  border-color: var(--sb-block);
+  background: color-mix(in srgb, var(--sb-block) 12%, var(--sb-paper));
+  color: var(--sb-block);
+}
+
+/* Road gap & track-end drop slots during milestone drag */
+.sb-ms-slot {
+  position: absolute;
+  z-index: 4;
+  border-radius: 12px;
+  border: 1.5px dashed color-mix(in srgb, var(--sb-prog) 40%, transparent);
+  background: color-mix(in srgb, var(--sb-prog) 5%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
+}
+.sb-ms-slot-bar {
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sb-prog) 45%, transparent);
+  transition: height 0.12s ease, background-color 0.12s ease, width 0.12s ease;
+}
+.sb-ms-slot-label {
+  font: 600 11.5px/1 ui-sans-serif, system-ui, sans-serif;
+  color: color-mix(in srgb, var(--sb-prog) 75%, var(--sb-muted));
+}
+.sb-ms-slot-on {
+  border-style: solid;
+  border-color: var(--sb-prog);
+  background: color-mix(in srgb, var(--sb-prog) 16%, var(--sb-paper));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-prog) 22%, transparent);
+  transform: scale(1.04);
+}
+.sb-ms-slot-on .sb-ms-slot-bar {
+  width: 4px;
+  height: 52px;
+  background: var(--sb-prog);
+}
+.sb-ms-slot-on .sb-ms-slot-label {
+  color: var(--sb-prog);
+}
+.sb-ms-slot-disabled {
+  border-color: color-mix(in srgb, var(--sb-block) 30%, transparent);
+  background: color-mix(in srgb, var(--sb-block) 4%, transparent);
+  opacity: 0.5;
+}
+.sb-ms-slot-disabled .sb-ms-slot-bar {
+  background: color-mix(in srgb, var(--sb-block) 35%, transparent);
+}
+.sb-ms-slot-bad {
+  border-style: solid;
+  border-color: var(--sb-block);
+  background: color-mix(in srgb, var(--sb-block) 14%, var(--sb-paper));
+  opacity: 1;
+}
+.sb-ms-slot-bad .sb-ms-slot-bar {
+  background: var(--sb-block);
+}
+
+/* Floating Miro-like drag ghost preview + action badge */
+.sb-drag-ghost-wrap {
+  position: fixed;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.sb-drag-ghost {
+  border-radius: 12px;
+  border: 1.5px solid var(--sb-prog);
+  background: var(--sb-paper);
+  color: var(--sb-ink);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+  transform: rotate(-1.4deg);
+  max-width: 228px;
+}
+.sb-drag-ghost-tile {
+  padding: 8px 11px;
+  min-width: 148px;
+}
+.sb-drag-ghost-card {
+  padding: 10px 13px;
+  min-width: 184px;
+  display: grid;
+  gap: 4px;
+}
+.sb-drag-ghost-title {
+  font: 600 12.5px/1.3 ui-sans-serif, system-ui, sans-serif;
+  color: var(--sb-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sb-drag-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sb-line);
+  background: var(--sb-paper);
+  color: var(--sb-ink);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
+  font: 500 11.5px/1.3 ui-sans-serif, system-ui, sans-serif;
+  max-width: 300px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-drag-badge.sb-drag-pill-ok {
+  border-color: var(--sb-prog);
+  background: color-mix(in srgb, var(--sb-prog) 14%, var(--sb-paper));
+  color: var(--sb-ink);
+}
+.sb-drag-badge.sb-drag-pill-bad {
+  border-color: var(--sb-block);
+  background: color-mix(in srgb, var(--sb-block) 12%, var(--sb-paper));
+  color: var(--sb-block);
 }
 
 .sb-create-pop {

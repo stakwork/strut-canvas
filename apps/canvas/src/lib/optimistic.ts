@@ -171,6 +171,10 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
         if (!Number.isFinite(n) || (c.role === "work" && (!Number.isInteger(n) || n < 1))) return null;
         next = { ...c, seq: n, props: { ...c.props, sequence: n } };
       }
+    } else if ((input.field === "track" || input.field === "track_parent") && !input.value.trim()) {
+      const props = { ...c.props };
+      delete props[input.field];
+      next = { ...c, props };
     } else {
       const props = { ...c.props, [input.field]: input.value };
       next = { ...c, props, ...(input.field === "name" && input.value ? { title: input.value } : {}) };
