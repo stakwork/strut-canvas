@@ -380,18 +380,118 @@ export function openingGoals(plan: Plan, most = 5, isTest?: (c: Card) => boolean
 /** One write through the `ops` workflow: the run's input. */
 export type OpsInput = Record<string, string>;
 
+/** Maximum number of parallel tracks allowed to branch from one source milestone. */
+export const MAX_PARALLEL_TRACKS = 25;
+
+/** One parallel track branching from a parent milestone (or initiative when parentId is ""). */
+export interface ParallelTrackSummary {
+  name: string;
+  parentId: string;
+  milestones: Card[];
+}
+
+/** The track name on a milestone, or "" when on the default single road. */
+export function milestoneTrack(card: Card | undefined): string {
+  if (!card || card.role !== "group") return "";
+  return typeof card.props["track"] === "string" ? card.props["track"].trim() : "";
+}
+
+/** The parent milestone ref_id a milestone's track branches from, or "" when none. */
+export function milestoneTrackParent(card: Card | undefined): string {
+  if (!card || card.role !== "group") return "";
+  return typeof card.props["track_parent"] === "string" ? card.props["track_parent"].trim() : "";
+}
+
+/** Existing parallel tracks branching from `parentMilestoneId` under `initiativeId`, in milestone order. */
+export function parallelTracksFrom(plan: Plan, initiativeId: string, parentMilestoneId: string): ParallelTrackSummary[] {
+  const groupIds = (plan.kids[initiativeId] ?? []).filter((id) => plan.cards[id]?.role === "group");
+  const groupSet = new Set(groupIds);
+  const parentByTrackName = new Map<string, string>();
+  for (const id of groupIds) {
+    const c = plan.cards[id]!;
+    const tr = milestoneTrack(c);
+    const tp = milestoneTrackParent(c);
+    if (tr && tp && groupSet.has(tp) && tp !== id && !parentByTrackName.has(tr)) {
+      parentByTrackName.set(tr, tp);
+    }
+  }
+  const byTrack = new Map<string, Card[]>();
+  for (const id of groupIds) {
+    const c = plan.cards[id]!;
+    const tr = milestoneTrack(c);
+    let tp = milestoneTrackParent(c);
+    if (tp && (!groupSet.has(tp) || tp === id)) tp = "";
+    if (!tp && tr && parentByTrackName.has(tr)) tp = parentByTrackName.get(tr)!;
+    if (!tr && !tp) continue;
+    if (tp !== parentMilestoneId) continue;
+    const key = tr || c.title;
+    let list = byTrack.get(key);
+    if (!list) {
+      list = [];
+      byTrack.set(key, list);
+    }
+    list.push(c);
+  }
+  return [...byTrack.entries()].map(([name, milestones]) => ({
+    name,
+    parentId: parentMilestoneId,
+    milestones,
+  }));
+}
+
 /** A new card of `role` (under `under`, unless it is a goal): what `ops` `add` is given. */
 export function addRequest(roles: Roles, role: Role, title: string, under?: Card): OpsInput {
   return { op: "add", kind: roles.make[role].kind, text: title, ...(under ? { parent: under.id } : {}) };
 }
 
+/** Add a milestone, optionally on a named parallel track branching from a parent milestone. */
+export function addMilestoneRequest(
+  roles: Roles,
+  title: string,
+  initiative: Card,
+  opts?: { afterId?: string; track?: string; trackParent?: string },
+): OpsInput {
+  const track = opts?.track?.trim() || "";
+  const trackParent = opts?.trackParent?.trim() || "";
+  const value = track || trackParent ? JSON.stringify({ ...(track ? { track } : {}), ...(trackParent ? { track_parent: trackParent } : {}) }) : undefined;
+  return {
+    op: "add",
+    kind: roles.make.group.kind,
+    text: title,
+    parent: initiative.id,
+    ...(opts?.afterId ? { target: opts.afterId } : {}),
+    ...(value ? { value } : {}),
+  };
+}
+
+/** Rename a milestone track across every milestone in that track under `initiativeId`. */
+export function renameTrackRequest(initiativeId: string, oldTrack: string, newTrack: string, trackParent?: string): OpsInput {
+  return {
+    op: "rename_track",
+    ref_id: initiativeId,
+    field: oldTrack,
+    value: newTrack,
+    ...(trackParent ? { target: trackParent } : {}),
+  };
+}
+
 /** A person's change to one of a card's facts, as the `ops` call that makes it. */
-export type Fact = { name: string } | { status: string } | { description: string } | { due: string } | { sequence: string } | { blocked: boolean; reason?: string };
+export type Fact =
+  | { name: string }
+  | { status: string }
+  | { description: string }
+  | { due: string }
+  | { sequence: string }
+  | { track: string }
+  | { track_parent: string }
+  | { blocked: boolean; reason?: string };
 
 export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
   if ("name" in fact) return { op: "edit", ref_id: card.id, field: "name", value: fact.name };
   if ("description" in fact) return { op: "edit", ref_id: card.id, field: roles.description, value: fact.description };
   if ("sequence" in fact) return { op: "edit", ref_id: card.id, field: "sequence", value: fact.sequence };
+  if ("track" in fact) return { op: "edit", ref_id: card.id, field: "track", value: fact.track };
+  if ("track_parent" in fact) return { op: "edit", ref_id: card.id, field: "track_parent", value: fact.track_parent };
   if ("due" in fact) {
     const field = roles.due[card.role];
     if (!field) throw new Error(`A ${card.role} has no date to set`);

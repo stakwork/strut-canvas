@@ -37,6 +37,15 @@ export default defineStep({
         personName: z.string().nullable(),
       })
       .nullable(),
+    people: z.array(
+      z.object({
+        personId: z.string(),
+        name: z.string(),
+        actor: z.string(),
+        altNames: z.array(z.string()),
+        imageUrl: z.string().nullable(),
+      }),
+    ),
   }),
   async run(_cfg, ctx: any) {
     const actor = typeof ctx?.actor === "string" ? ctx.actor.trim() : "";
@@ -126,6 +135,37 @@ export default defineStep({
       viewer = { actor, personId, personName };
     }
 
-    return { flows, owners, viewer };
+    let people: Array<{
+      personId: string;
+      name: string;
+      actor: string;
+      altNames: string[];
+      imageUrl: string | null;
+    }> = [];
+    try {
+      const res = (await call(ctx, "graph/query", {
+        cypher:
+          "MATCH (p:Person) " +
+          "WHERE p.removed_at IS NULL " +
+          "RETURN p.ref_id AS personId, p.name AS name, p.actor AS actor, p.alt_names AS altNames, p.image_url AS imageUrl",
+        maxRows: 500,
+      })) as { rows?: Array<Record<string, unknown>> } | null;
+      const rows = Array.isArray(res?.rows) ? res!.rows : [];
+      people = rows
+        .filter((r) => typeof r["personId"] === "string")
+        .map((r) => ({
+          personId: String(r["personId"]),
+          name: typeof r["name"] === "string" ? r["name"].trim() : "",
+          actor: typeof r["actor"] === "string" ? r["actor"].trim() : "",
+          altNames: Array.isArray(r["altNames"])
+            ? r["altNames"].filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+            : [],
+          imageUrl: typeof r["imageUrl"] === "string" && r["imageUrl"].trim() ? r["imageUrl"].trim() : null,
+        }));
+    } catch {
+      people = [];
+    }
+
+    return { flows, owners, viewer, people };
   },
 });

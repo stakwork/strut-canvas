@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --test src/lib/plan.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPlan, lastActivity, openingGoals, timeOf, type RawEdge, type RawNode } from "./plan.ts";
+import { buildPlan, lastActivity, MAX_PARALLEL_TRACKS, openingGoals, parallelTracksFrom, timeOf, type RawEdge, type RawNode } from "./plan.ts";
 import { CARD_W, homeMap, toEdge } from "./map.ts";
 
 const DAY = 86_400_000;
@@ -72,4 +72,33 @@ test("features: sequence first, then started/done before pending", () => {
     [{ source: "g", target: "ms", edge_type: "HAS_MILESTONE" }, ...["a-pending", "b-done", "c-prog", "d-seq2", "e-seq1"].map((t) => ({ source: "ms", target: t, edge_type: "HAS_FEATURE" }))],
   );
   assert.deepEqual(p.kids["ms"], ["e-seq1", "d-seq2", "b-done", "c-prog", "a-pending"]);
+});
+
+test("parallelTracksFrom groups branching tracks by parent milestone and enforces 25-track cap constant", () => {
+  assert.equal(MAX_PARALLEL_TRACKS, 25);
+  const ms = (id: string, name: string, extra: Record<string, unknown> = {}): RawNode => ({
+    ref_id: id,
+    name,
+    properties: { name, status: "planned", ...extra },
+  });
+  const p = buildPlan(
+    {
+      goal: [goal("g", "Glimmer", "ACTIVE", T0)],
+      group: [
+        ms("m1", "M1", { sequence: 1 }),
+        ms("m2", "M2", { sequence: 2, track: "Concept management", track_parent: "m1" }),
+        ms("m3", "M3", { sequence: 3, track: "Concept management" }),
+        ms("m4", "M4", { sequence: 4, track: "Concept retrieval", track_parent: "m1" }),
+      ],
+      work: [],
+    },
+    ["m1", "m2", "m3", "m4"].map((t) => ({ source: "g", target: t, edge_type: "HAS_MILESTONE" })),
+  );
+  const tracks = parallelTracksFrom(p, "g", "m1");
+  assert.equal(tracks.length, 2);
+  assert.equal(tracks[0]!.name, "Concept management");
+  assert.deepEqual(tracks[0]!.milestones.map((m) => m.id), ["m2", "m3"]);
+  assert.equal(tracks[1]!.name, "Concept retrieval");
+  assert.deepEqual(tracks[1]!.milestones.map((m) => m.id), ["m4"]);
+  assert.deepEqual(parallelTracksFrom(p, "g", "m2"), []);
 });

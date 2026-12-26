@@ -24,6 +24,14 @@ export interface ViewerIdentity {
   personName: string | null;
 }
 
+export interface PersonProfile {
+  personId: string;
+  name: string;
+  actor: string;
+  altNames: string[];
+  imageUrl: string | null;
+}
+
 export function cardPriority(card: Card | undefined | null): InitiativePriority | null {
   const raw = card?.props?.["priority"];
   if (typeof raw !== "string") return null;
@@ -98,6 +106,8 @@ export interface SchematicData {
   owners: OwnerEdge[];
   /** Signed-in viewer identity resolved on the server. */
   viewer: ViewerIdentity | null;
+  /** Known Person nodes from the graph (name, actor, altNames, imageUrl). */
+  people: PersonProfile[];
 }
 
 function propStr(n: RawNode, key: string): string {
@@ -134,6 +144,7 @@ export function buildSchematic(
   liveInitIds: ReadonlySet<string>,
   owners: OwnerEdge[] = [],
   viewer: ViewerIdentity | null = null,
+  people: PersonProfile[] = [],
 ): SchematicData {
   const productsById: Record<string, ProductNode> = {};
   const products: ProductNode[] = [];
@@ -310,6 +321,7 @@ export function buildSchematic(
     initDepsByInit,
     owners,
     viewer,
+    people,
   };
 }
 

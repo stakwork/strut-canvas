@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Crosshair, Minus, Plus, Search } from "lucide-react";
 import type { Card, Plan, State } from "../lib/plan";
+import type { Contributor } from "../lib/contributors";
+import { ContributorStack } from "./ContributorStack";
 import {
   cardPriority,
   layoutProductDiagram,
@@ -57,6 +59,7 @@ export function SchematicView({
   target,
   schematic,
   plan,
+  contributorsByGoal,
   onHome,
   onSelectProduct,
   onSelectSubsystem,
@@ -68,6 +71,7 @@ export function SchematicView({
   target: SchematicTarget;
   schematic: SchematicData;
   plan: Plan;
+  contributorsByGoal?: Record<string, readonly Contributor[]>;
   onHome: () => void;
   onSelectProduct: (productId: string) => void;
   onSelectSubsystem: (subsystemId: string, highlightId?: string) => void;
@@ -84,6 +88,7 @@ export function SchematicView({
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{ sx: number; sy: number; cx: number; cy: number; moved: boolean } | null>(null);
   const [hoveredInitId, setHoveredInitId] = useState<string | null>(null);
+  const [openCsInitId, setOpenCsInitId] = useState<string | null>(null);
 
   const product: ProductNode | null = useMemo(() => {
     if (target.kind === "product") return schematic.productsById[target.id] ?? null;
@@ -711,51 +716,66 @@ export function SchematicView({
                     .map((sid) => schematic.subsystemsById[sid]?.ref)
                     .filter(Boolean);
                   const prio = cardPriority(card);
+                  const contribs = contributorsByGoal?.[card.id] ?? [];
                   return (
-                    <button
+                    <div
                       key={card.id}
-                      type="button"
-                      className={`sc-init-node is-${card.state}`}
-                      data-testid={`ic-schematic-init-${card.id}`}
+                      className={`sc-init-host${openCsInitId === card.id ? " is-cs-open" : ""}`}
                       style={{ left: x, top: y, width: w, height: h }}
-                      onMouseEnter={() => setHoveredInitId(card.id)}
-                      onMouseLeave={() => setHoveredInitId((cur) => (cur === card.id ? null : cur))}
-                      onClick={() =>
-                        onOpenInitiative(card.id, {
-                          kind: "subsystem",
-                          id: subsystem.id,
-                          label: subsystem.name,
-                        })
-                      }
                     >
-                      <div className="sc-ic-head">
-                        <span className="sc-meta">
-                          {prio && (
-                            <span
-                              className={`sc-prio-badge is-${prio}`}
-                              data-testid={`ic-prio-badge-${prio}`}
-                            >
-                              {prio.toUpperCase()}
-                            </span>
+                      <button
+                        type="button"
+                        className={`sc-init-node is-${card.state}`}
+                        data-testid={`ic-schematic-init-${card.id}`}
+                        style={{ left: 0, top: 0, width: "100%", height: "100%" }}
+                        onMouseEnter={() => setHoveredInitId(card.id)}
+                        onMouseLeave={() => setHoveredInitId((cur) => (cur === card.id ? null : cur))}
+                        onClick={() =>
+                          onOpenInitiative(card.id, {
+                            kind: "subsystem",
+                            id: subsystem.id,
+                            label: subsystem.name,
+                          })
+                        }
+                      >
+                        <div className="sc-ic-head">
+                          <span className="sc-meta">
+                            {prio && (
+                              <span
+                                className={`sc-prio-badge is-${prio}`}
+                                data-testid={`ic-prio-badge-${prio}`}
+                              >
+                                {prio.toUpperCase()}
+                              </span>
+                            )}
+                            <span className={`sc-dot ${cardStateDot(card.state)}`} />
+                            <span>{cardStateLabel(card)}</span>
+                          </span>
+                          {targetRefs.length > 0 && (
+                            <span className="sc-target-pill">→ {targetRefs.join(", ")}</span>
                           )}
-                          <span className={`sc-dot ${cardStateDot(card.state)}`} />
-                          <span>{cardStateLabel(card)}</span>
-                        </span>
-                        {targetRefs.length > 0 && (
-                          <span className="sc-target-pill">→ {targetRefs.join(", ")}</span>
-                        )}
-                      </div>
-                      <div className="sc-init-title">{card.title}</div>
-                      <div className="sc-init-foot">
-                        <span>
-                          {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
-                          {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
-                        </span>
-                        <span className="sc-area-open">
-                          OPEN <ArrowRight size={11} />
-                        </span>
-                      </div>
-                    </button>
+                        </div>
+                        <div className="sc-init-title">{card.title}</div>
+                        <div className="sc-init-foot">
+                          <span>
+                            {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
+                            {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
+                          </span>
+                          <span className="sc-area-open">
+                            OPEN <ArrowRight size={11} />
+                          </span>
+                        </div>
+                      </button>
+                      {contribs.length > 0 && (
+                        <ContributorStack
+                          contributors={contribs}
+                          placement="corner"
+                          size="sm"
+                          cardId={card.id}
+                          onOpenChange={(isOpen) => setOpenCsInitId((cur) => (isOpen ? card.id : cur === card.id ? null : cur))}
+                        />
+                      )}
+                    </div>
                   );
                 })
               )}

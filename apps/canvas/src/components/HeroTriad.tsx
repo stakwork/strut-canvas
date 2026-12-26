@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { heroTriadReasonLine, type PriorityInitiative } from "../lib/priority";
+import type { Contributor } from "../lib/contributors";
+import { ContributorStack } from "./ContributorStack";
 
 export interface HeroTriadProps {
   items: readonly PriorityInitiative[];
   inset: number;
+  contributorsByGoal?: Record<string, readonly Contributor[]>;
   onOpenInitiative: (goalId: string) => void;
   onOpenQuestion: (questionId: string) => void;
   onDismissQuestion?: (questionId: string) => void;
@@ -15,6 +18,7 @@ export interface HeroTriadProps {
 export function HeroTriad({
   items,
   inset,
+  contributorsByGoal,
   onOpenInitiative,
   onOpenQuestion,
   onDismissQuestion,
@@ -77,7 +81,17 @@ export function HeroTriad({
                   <span className={`ht-st-${activeHero.statusTone}`}>{activeHero.statusLabel}</span>
                 </span>
               </div>
-              <span className="ht-rank-tag ht-rank-primary">In Focus</span>
+              <div className="ht-hero-top-right">
+                {contributorsByGoal?.[activeHero.id]?.length ? (
+                  <ContributorStack
+                    contributors={contributorsByGoal[activeHero.id]!}
+                    placement="inline"
+                    size="md"
+                    cardId={activeHero.id}
+                  />
+                ) : null}
+                <span className="ht-rank-tag ht-rank-primary">In Focus</span>
+              </div>
             </div>
             <h2 className="ht-hero-title">{activeHero.title}</h2>
             <p className="ht-hero-rationale">{activeHero.contextText}</p>
@@ -158,13 +172,23 @@ export function HeroTriad({
                   }
                 }}
               >
-                <div className="ht-mini-head">
-                  {item.priority && (
-                    <span className={`sc-prio-badge is-${item.priority}`}>
-                      {item.priority.toUpperCase()}
-                    </span>
-                  )}
-                  <h3 className="ht-mini-title">{item.title}</h3>
+                <div className="ht-mini-top">
+                  <div className="ht-mini-head">
+                    {item.priority && (
+                      <span className={`sc-prio-badge is-${item.priority}`}>
+                        {item.priority.toUpperCase()}
+                      </span>
+                    )}
+                    <h3 className="ht-mini-title">{item.title}</h3>
+                  </div>
+                  {contributorsByGoal?.[item.id]?.length ? (
+                    <ContributorStack
+                      contributors={contributorsByGoal[item.id]!}
+                      placement="inline"
+                      size="sm"
+                      cardId={item.id}
+                    />
+                  ) : null}
                 </div>
                 <button
                   type="button"

@@ -49,6 +49,7 @@ export type ContextMenuActionId =
   | "open-brainstorm-pill"
   | "add-milestone"
   | "add-next-milestone"
+  | "add-parallel-track"
   | "add-feature"
   | "add-dependent-feature"
   | "add-prerequisite-feature"
@@ -252,6 +253,7 @@ export function buildContextMenuSpec(
           [
             { id: "add-feature", label: "Add feature" },
             { id: "add-next-milestone", label: "Add next milestone" },
+            { id: "add-parallel-track", label: "Parallel tracks…" },
           ],
           [{ id: "change-status", label: "Change status", submenu: "status" }],
           [
@@ -273,6 +275,7 @@ export function buildContextMenuSpec(
             ...(onHomeMap ? [{ id: "open-map" as const, label: "Open its map" }] : []),
             { id: "start-brainstorm", label: "Start brainstorm", highlight: true },
             { id: "add-milestone", label: "Add milestone" },
+            { id: "add-parallel-track", label: "Parallel tracks…" },
           ],
           [{ id: "change-status", label: "Change status", submenu: "status" }],
           [
@@ -328,6 +331,7 @@ export function buildContextMenuSpec(
           [{ id: "start-brainstorm", label: "Start brainstorm", highlight: true }],
           [
             { id: "add-milestone", label: "Add milestone" },
+            { id: "add-parallel-track", label: "Parallel tracks…" },
             ...(hasMilestones ? [{ id: "add-feature" as const, label: "Add feature" }] : []),
           ],
           [

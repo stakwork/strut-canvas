@@ -26,14 +26,18 @@ import "./board.css";
 import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
-import { addDepRequest, addRequest, editRequest, goalOf, isWaiting, milestoneTag, moveFeatureRequest, PLAN, mapGoals, openingGoals, progress, removeDepRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { ParallelTracksModal } from "./components/ParallelTracksModal";
+import { addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
 import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, removeActiveBrainstorm, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
-import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot } from "./lib/map";
+import { buildPersonIndex, initiativeContributors, milestoneContributors, type Contributor } from "./lib/contributors";
+import { formatInitiativeRunning } from "./lib/duration";
+import { ContributorStack } from "./components/ContributorStack";
+import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot, type TrackEdgeLabel } from "./lib/map";
 import { canReverseDep, computeSequenceDrop, previewCurve, validateDepLink, type DepDropCheck, type DepPort, type SeqDropResult, type SeqDropTarget } from "./lib/drag";
 import { JamieDock, newSession } from "./components/Jamie";
 import { WhySheet, type Trace } from "./components/WhySheet";
@@ -121,11 +125,12 @@ function metaOf(plan: Plan, c: Card): string {
   if (c.role === "goal") return `${ROLE_WORD.goal}${c.state === "block" ? " · blocked" : c.status ? ` · ${c.status.replace(/_/g, " ")}` : ""}${done}`;
   if (c.role === "work") {
     const seq = typeof c.props["sequence"] === "number" ? ` · Step ${c.seq}` : "";
-    const stateText = isWaiting(plan, c.id) ? "Waiting" : STATE_WORD[c.state];
+    const stateText = c.status === "dropped" ? "Dropped" : isWaiting(plan, c.id) ? "Waiting" : STATE_WORD[c.state];
     return `${ROLE_WORD.work}${seq} · ${stateText}`;
   }
   const msNum = c.role === "group" && Number.isFinite(c.seq) && c.seq < Number.MAX_SAFE_INTEGER ? `M${c.seq} · ` : "";
-  return `${msNum}${ROLE_WORD[c.role]} · ${STATE_WORD[c.state]}${done}`;
+  const stateText = c.status === "dropped" ? "Dropped" : STATE_WORD[c.state];
+  return `${msNum}${ROLE_WORD[c.role]} · ${stateText}${done}`;
 }
 
 /** A failure anywhere on the canvas says what it was, on the desk, instead of leaving a blank page. */
@@ -641,6 +646,33 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     return resolveRecentInitiatives(recentIds, valid);
   }, [plan, recentIds]);
   const work = useWork(base, goal, revs.plan).data;
+  const personIndex = useMemo(
+    () => buildPersonIndex(schematic?.people, authorDir),
+    [schematic?.people, authorDir],
+  );
+  const contributorsByCard = useMemo(() => {
+    const out: Record<string, Contributor[]> = {};
+    if (!plan) return out;
+    const ctx = {
+      people: schematic?.people,
+      authorDir,
+      brainstorms: b,
+      why,
+      jobsByRef: work?.jobs_by_ref,
+    };
+    for (const c of Object.values(plan.cards)) {
+      if (c.pencil) continue;
+      if (c.role === "goal") {
+        const list = initiativeContributors(plan, c.id, ctx, personIndex);
+        if (list.length) out[c.id] = list;
+      } else if (c.role === "group") {
+        const list = milestoneContributors(plan, c.id, ctx, personIndex);
+        if (list.length) out[c.id] = list;
+      }
+    }
+    return out;
+  }, [plan, schematic?.people, authorDir, b, why, work?.jobs_by_ref, personIndex]);
+  const [openContributorCard, setOpenContributorCard] = useState<string | null>(null);
   const curatedArtifactsByCard = useMemo(() => {
     const out: Record<string, CardArtifact[]> = {};
     if (!work?.artifacts_by_ref) return out;
@@ -1197,6 +1229,61 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     if (d) await act({ op: "edit", ref_id: id, field: PLAN.description, value: d }, "Saving the description");
     setWhere(id);
     setPicked(id);
+  };
+  /** Inline rename state for a parallel track label placed over a branching road edge. */
+  const [editingTrack, setEditingTrack] = useState<{ label: TrackEdgeLabel; draft: string } | null>(null);
+  /** Parent initiative or milestone id for the parallel tracks modal (view existing tracks + add new tracks). */
+  const [tracksModalParentId, setTracksModalParentId] = useState<string | null>(null);
+  const openCreateParallelTrack = (parentCard: Card) => {
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setPickedArc(null);
+    setTracksModalParentId(parentCard.id);
+  };
+  const submitCreateParallelTrack = async (parentCard: Card, trackName: string, milestoneName: string): Promise<boolean> => {
+    if (!plan) return false;
+    const isGoal = parentCard.role === "goal";
+    const initId = isGoal ? parentCard.id : (plan.parent[parentCard.id] ?? goal);
+    const initCard = initId ? plan.cards[initId] : undefined;
+    if (!initCard || initCard.pencil) return false;
+    const trackParentKey = isGoal ? "" : parentCard.id;
+    const existing = parallelTracksFrom(plan, initCard.id, trackParentKey);
+    if (existing.length >= MAX_PARALLEL_TRACKS) return false;
+    const out = await act(
+      addMilestoneRequest(PLAN, milestoneName, initCard, {
+        track: trackName,
+        ...(trackParentKey ? { trackParent: trackParentKey } : {}),
+      }),
+      `Adding track "${trackName}"`,
+    );
+    const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    if (id) setPicked(id);
+    return Boolean(out);
+  };
+  const addMilestoneOnTrack = async (track: string, parentId: string) => {
+    if (!plan || !goal) return;
+    const initCard = plan.cards[goal];
+    if (!initCard || initCard.pencil) return;
+    takeControl();
+    setCtx(null);
+    const out = await act(
+      addMilestoneRequest(PLAN, "New milestone", initCard, { track, trackParent: parentId }),
+      track ? `Adding milestone to "${track}"` : "Adding milestone",
+    );
+    const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    if (id) setPicked(id);
+  };
+  const commitTrackRename = async () => {
+    if (!editingTrack) return;
+    const { label, draft } = editingTrack;
+    const next = draft.trim();
+    setEditingTrack(null);
+    if (!next || next === label.track) return;
+    await act(
+      renameTrackRequest(label.goalId, label.track, next, label.parentId || undefined),
+      `Renaming track to "${next}"`,
+    );
   };
   /** Add a new milestone right after `afterMilestone` in sequence. */
   const addNextMilestone = async (afterMilestone: Card) => {
@@ -2720,6 +2807,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         <HeroTriad
           items={topThree}
           inset={inset}
+          contributorsByGoal={contributorsByCard}
           onOpenInitiative={(id) => {
             takeControl();
             setMenu(null);
@@ -2836,9 +2924,71 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             ))}
             <svg className="sb-roads" aria-hidden="true">
               {layout.roads.map((r, i) => (
-                <path key={i} className={`sb-road-${r.kind}`} d={`M${r.a.x},${r.a.y} L${r.b.x},${r.b.y}`} />
+                <path key={i} className={`sb-road-${r.kind}`} d={r.d ?? `M${r.a.x},${r.a.y} L${r.b.x},${r.b.y}`} />
               ))}
             </svg>
+            {layout.trackLabels.map((tl) => {
+              const isEditing = editingTrack?.label.id === tl.id;
+              return (
+                <div
+                  key={tl.id}
+                  className={`sb-track-label${isEditing ? " sb-track-label-editing" : ""}`}
+                  data-testid="ic-track-label"
+                  data-track-name={tl.text}
+                  style={{ left: tl.x, top: tl.y }}
+                  onPointerDown={(ev) => ev.stopPropagation()}
+                  onClick={(ev) => ev.stopPropagation()}
+                >
+                  {isEditing ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      className="sb-track-label-input"
+                      aria-label="Track name"
+                      value={editingTrack.draft}
+                      onChange={(e) => setEditingTrack((prev) => (prev ? { ...prev, draft: e.target.value } : null))}
+                      onBlur={() => void commitTrackRename()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitTrackRename();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingTrack(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="sb-track-label-btn"
+                      title="Click to rename track"
+                      onClick={() => {
+                        takeControl();
+                        setEditingTrack({ label: tl, draft: tl.track });
+                      }}
+                    >
+                      {tl.text || "Name track"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {goal && plan.cards[goal] && !plan.cards[goal]!.pencil && layout.trackAddSpots.map((ta) => (
+              <button
+                key={ta.id}
+                type="button"
+                data-id={ta.id}
+                data-testid="ic-add-track-milestone-node"
+                className="sb-add-ms-node"
+                style={{ left: ta.x, top: ta.y, width: ta.w, height: ta.h }}
+                title={ta.track ? `Add a milestone to "${ta.track}"` : "Add a milestone to this track"}
+                onClick={() => void addMilestoneOnTrack(ta.track, ta.parentId)}
+              >
+                + Add milestone
+              </button>
+            ))}
             {seqDrag && (() => {
               const plot = layout.plots.find((p) => p.groupId === seqDrag.groupId);
               if (!plot) return null;
@@ -2993,11 +3143,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 const hasSeq = typeof c.props["sequence"] === "number" && Number.isFinite(c.props["sequence"]);
                 const crossPrereqs = (plan.deps[id] ?? []).filter((p) => plan.parent[p] !== plan.parent[id]);
                 const isMini = s.w !== undefined;
+                const isDropped = c.status === "dropped";
                 const stateSummary = c.pencil
                   ? "proposed"
-                  : waiting
-                    ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
-                    : STATE_WORD[c.state];
+                  : isDropped
+                    ? "Dropped"
+                    : waiting
+                      ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
+                      : STATE_WORD[c.state];
                 const fromBsIds = b?.producedBy?.[id] ?? [];
                 const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${fromBsIds.length ? " · From brainstorm" : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
                 const isDepSource = depDrag?.sourceId === id;
@@ -3017,7 +3170,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     : " sb-drop-invalid"
                   : "";
                 const tileClass =
-                  `sb-tile sb-tile-in-host sb-s-${c.state}${waiting ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}` +
+                  `sb-tile sb-tile-in-host sb-s-${c.state}${isDropped ? " sb-dropped" : ""}${waiting && !isDropped ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}` +
                   `${isDepSource ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${depDropCls}${seqDropCls}${busy}${pencil}${on}`;
                 const tileBody = (
                   <>
@@ -3202,16 +3355,20 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   </div>
                 );
               }
-              const draft = c.role === "goal" && c.state === "idle" ? " sb-draft" : "";
+              const dropped = c.status === "dropped" ? " sb-dropped" : "";
+              const draft = c.role === "goal" && c.state === "idle" && !dropped ? " sb-draft" : "";
               const faded = layout.faded.includes(id) ? " sb-faded" : "";
               const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => brainstormSummary(b!, q).open).length;
+              const cardContributors = !c.pencil && (c.role === "goal" || c.role === "group") ? (contributorsByCard[id] ?? []) : [];
+              const hasAddBtn = c.role === "group" && !!goal && !c.pencil;
+              const useHost = hasAddBtn || cardContributors.length > 0;
               const cardBtn = (
                 <button
-                  key={c.role === "group" && goal && !c.pencil ? undefined : id}
+                  key={useHost ? undefined : id}
                   type="button"
                   data-id={id}
-                  className={`sb-card sb-${c.role} sb-s-${c.state}${draft}${faded}${busy}${pencil}${on}${c.role === "group" && goal && !c.pencil ? " sb-card-in-host" : ""}`}
-                  style={c.role === "group" && goal && !c.pencil ? undefined : { left: s.x, top: s.y }}
+                  className={`sb-card sb-${c.role} sb-s-${c.state}${dropped}${draft}${faded}${busy}${pencil}${on}${useHost ? " sb-card-in-host" : ""}`}
+                  style={useHost ? undefined : { left: s.x, top: s.y }}
                   aria-pressed={id === goal ? sheet : undefined}
                   // On its own map, the initiative opens why it exists: its brief, stories and requirements.
                   onClick={() => (id === goal && why ? toggleWhy() : (takeControl(), setPicked(id)))}
@@ -3271,25 +3428,48 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       ))}
                     </span>
                   )}
+                  {c.role === "goal" && !c.pencil && (() => {
+                    const running = formatInitiativeRunning(c);
+                    return running ? (
+                      <span className="sb-running" data-testid="ic-initiative-running" title={running.title}>
+                        {running.label}
+                      </span>
+                    ) : null;
+                  })()}
                 </button>
               );
-              if (c.role === "group" && goal && !c.pencil) {
+              if (useHost) {
                 return (
-                  <div key={id} className="sb-card-host" style={{ left: s.x, top: s.y }}>
+                  <div
+                    key={id}
+                    className={`sb-card-host${cardContributors.length > 0 ? " has-contributors" : ""}${openContributorCard === id ? " is-cs-open" : ""}`}
+                    style={{ left: s.x, top: s.y }}
+                  >
                     {cardBtn}
-                    <button
-                      type="button"
-                      className="sb-ms-add"
-                      data-testid="ic-milestone-add-feature"
-                      aria-label={`Add feature to ${c.title}`}
-                      title={`Add feature to ${c.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openCreateFeature(id, { x: e.clientX, y: e.clientY });
-                      }}
-                    >
-                      +
-                    </button>
+                    {cardContributors.length > 0 && (
+                      <ContributorStack
+                        contributors={cardContributors}
+                        placement="corner"
+                        size="md"
+                        cardId={id}
+                        onOpenChange={(isOpen) => setOpenContributorCard((cur) => (isOpen ? id : cur === id ? null : cur))}
+                      />
+                    )}
+                    {hasAddBtn && (
+                      <button
+                        type="button"
+                        className="sb-ms-add"
+                        data-testid="ic-milestone-add-feature"
+                        aria-label={`Add feature to ${c.title}`}
+                        title={`Add feature to ${c.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCreateFeature(id, { x: e.clientX, y: e.clientY });
+                        }}
+                      >
+                        +
+                      </button>
+                    )}
                   </div>
                 );
               }
@@ -3924,6 +4104,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           }}
           fromCall={<FromCall id={pickedCard.id} />}
           onAddChild={(role, parent) => void addCard(role, parent)}
+          onAddParallelTrack={(ms) => openCreateParallelTrack(ms)}
           onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
           onDismissQuestion={(qid) => void dismissQuestion(qid)}
           onUndismissQuestion={(qid) => void undismissQuestion(qid)}
@@ -3960,6 +4141,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           target={schematicView}
           schematic={schematic}
           plan={plan}
+          contributorsByGoal={contributorsByCard}
           onHome={() => {
             setSchematicView(null);
             setSchematicReturn(null);
@@ -4033,6 +4215,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 return;
               case "add-next-milestone":
                 if (target.kind === "milestone") void addNextMilestone(target.card);
+                return;
+              case "add-parallel-track":
+                if (target.kind === "milestone" || target.kind === "initiative") openCreateParallelTrack(target.card);
+                else if (target.kind === "initiative-bg") openCreateParallelTrack(target.initiative);
                 return;
               case "add-feature":
                 if (target.kind === "milestone") openCreateFeature(target.card.id, pt);
@@ -4406,6 +4592,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           </div>
         </div>
       )}
+      {tracksModalParentId && plan && (() => {
+        const parentCard = plan.cards[tracksModalParentId];
+        if (!parentCard) return null;
+        const isGoal = parentCard.role === "goal";
+        const initId = isGoal ? parentCard.id : (plan.parent[parentCard.id] ?? goal);
+        const trackParentKey = isGoal ? "" : parentCard.id;
+        const existingTracks = initId ? parallelTracksFrom(plan, initId, trackParentKey) : [];
+        return (
+          <ParallelTracksModal
+            parentCard={parentCard}
+            tracks={existingTracks}
+            onAddTrack={(trackName, milestoneName) => submitCreateParallelTrack(parentCard, trackName, milestoneName)}
+            onSelectTrack={(milestoneId) => {
+              takeControl();
+              setPicked(milestoneId);
+              if (layout?.spots[milestoneId]) show(milestoneId);
+            }}
+            onClose={() => setTracksModalParentId(null)}
+          />
+        );
+      })()}
       {pickedArc && plan && (() => {
         const fromCard = plan.cards[pickedArc.from];
         const toCard = plan.cards[pickedArc.to];

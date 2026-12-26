@@ -584,6 +584,7 @@ export function CardDetailsPanel({
   onPreviewArtifact,
   fromCall,
   onAddChild,
+  onAddParallelTrack,
   onStartBrainstorm,
   onDismissQuestion,
   onUndismissQuestion,
@@ -628,6 +629,7 @@ export function CardDetailsPanel({
   onPreviewArtifact?: (artifact: CardArtifact) => void;
   fromCall?: ReactNode;
   onAddChild?: (role: "group" | "work", parent: Card) => void;
+  onAddParallelTrack?: (milestone: Card) => void;
   onStartBrainstorm: (card: Card) => void;
   onDismissQuestion?: (questionId: string) => void;
   onUndismissQuestion?: (questionId: string) => void;
@@ -645,6 +647,8 @@ export function CardDetailsPanel({
   const storedSeq = typeof card.props["sequence"] === "number" && Number.isFinite(card.props["sequence"]) ? String(card.props["sequence"]) : "";
   const [seqDraft, setSeqDraft] = useState(storedSeq);
   const [seqErr, setSeqErr] = useState<string | null>(null);
+  const storedTrack = typeof card.props["track"] === "string" ? card.props["track"].trim() : "";
+  const [trackDraft, setTrackDraft] = useState(storedTrack);
   const [internalTab, setInternalTab] = useState<DetailsTabId>(controlledTab ?? "overview");
   const [menuOpen, setMenuOpen] = useState(false);
   const [internalShowArch, setInternalShowArch] = useState(controlledShowArch ?? false);
@@ -668,7 +672,8 @@ export function CardDetailsPanel({
     setBusySuggest(false);
     setSeqDraft(storedSeq);
     setSeqErr(null);
-  }, [card.id, card.props, storedSeq]);
+    setTrackDraft(storedTrack);
+  }, [card.id, card.props, storedSeq, storedTrack]);
 
   useEffect(() => {
     if (prevCardIdRef.current === card.id) return;
@@ -865,6 +870,11 @@ export function CardDetailsPanel({
                     + Feature
                   </button>
                 )}
+                {(card.role === "group" || card.role === "goal") && onAddParallelTrack && (
+                  <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onAddParallelTrack(card); }}>
+                    Parallel tracks…
+                  </button>
+                )}
                 <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onStartBrainstorm(card); }}>
                   Start brainstorm
                 </button>
@@ -946,6 +956,38 @@ export function CardDetailsPanel({
                   ×
                 </button>
               )}
+            </label>
+          )}
+
+          {card.role === "group" && (
+            <label className="sb-da-chip sb-da-track" title="Track name (shown over the edge from the parent milestone)">
+              <span>Track</span>
+              <input
+                type="text"
+                className="sb-da-track-input"
+                aria-label="Track name"
+                data-testid="ic-milestone-track"
+                placeholder="Main road"
+                value={trackDraft}
+                onChange={(e) => setTrackDraft(e.target.value)}
+                onBlur={() => {
+                  const next = trackDraft.trim();
+                  if (next !== storedTrack) void write({ track: next }, { track: next }, next ? `Naming track "${next}"` : "Clearing track");
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const next = trackDraft.trim();
+                    if (next !== storedTrack) void write({ track: next }, { track: next }, next ? `Naming track "${next}"` : "Clearing track");
+                    (e.target as HTMLInputElement).blur();
+                  }
+                  if (e.key === "Escape") {
+                    setTrackDraft(storedTrack);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+              />
             </label>
           )}
 

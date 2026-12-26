@@ -37,6 +37,66 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
       parent: { ...plan.parent, [tempId]: parent.id },
     };
   }
+  if (input.op === "add" && input.kind === "milestone" && input.parent && input.text?.trim()) {
+    const parent = plan.cards[input.parent];
+    if (!parent || parent.pencil || parent.role !== "goal") return null;
+    const title = input.text.trim();
+    const baseId = `__pending_milestone_${parent.id}_${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32)}`;
+    let tempId = baseId;
+    let suffix = 1;
+    while (plan.cards[tempId]) tempId = `${baseId}_${++suffix}`;
+    const extra: Record<string, unknown> = {};
+    if (input.value) {
+      try {
+        const parsed = JSON.parse(input.value);
+        if (parsed && typeof parsed === "object") {
+          if (typeof parsed.track === "string" && parsed.track.trim()) extra["track"] = parsed.track.trim();
+          if (typeof parsed.track_parent === "string" && parsed.track_parent.trim()) extra["track_parent"] = parsed.track_parent.trim();
+        }
+      } catch {
+        // Ignore non-JSON value.
+      }
+    }
+    const nextCard: Card = {
+      id: tempId,
+      role: "group",
+      title,
+      state: "idle",
+      status: "planned",
+      seq: Number.MAX_SAFE_INTEGER,
+      at: Date.now(),
+      by: "person",
+      props: { name: title, status: "planned", ...extra },
+    };
+    return {
+      ...plan,
+      cards: { ...plan.cards, [tempId]: nextCard },
+      kids: { ...plan.kids, [parent.id]: [...(plan.kids[parent.id] ?? []), tempId] },
+      parent: { ...plan.parent, [tempId]: parent.id },
+    };
+  }
+  if (input.op === "rename_track" && input.ref_id) {
+    const oldTrack = (input.field ?? "").trim();
+    const newTrack = (input.value ?? "").trim();
+    const parentRef = (input.target ?? "").trim();
+    const msIds = (plan.kids[input.ref_id] ?? []).filter((id) => plan.cards[id]?.role === "group");
+    let changed = false;
+    const cards = { ...plan.cards };
+    for (const id of msIds) {
+      const m = cards[id]!;
+      if (m.pencil) continue;
+      const mTrack = typeof m.props["track"] === "string" ? m.props["track"].trim() : "";
+      const mParent = typeof m.props["track_parent"] === "string" ? m.props["track_parent"].trim() : "";
+      if (mTrack === oldTrack && mParent === parentRef) {
+        const props = { ...m.props };
+        if (newTrack) props["track"] = newTrack;
+        else delete props["track"];
+        cards[id] = { ...m, props };
+        changed = true;
+      }
+    }
+    return changed ? { ...plan, cards } : null;
+  }
   const c = input.ref_id ? plan.cards[input.ref_id] : undefined;
   if (!c || c.pencil) return null;
   if (input.op === "remove") {

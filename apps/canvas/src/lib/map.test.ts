@@ -274,3 +274,30 @@ test("contextual + Milestone node is placed beside an empty initiative", () => {
   assert.ok(layout.spots[ADD_MILESTONE_SPOT]);
   assert.ok(layout.spots[ADD_MILESTONE_SPOT]!.x > layout.spots["g"]!.x);
 });
+
+test("parallel tracks place an add-milestone box at the end of each track line", () => {
+  const ms = (id: string, sequence: number, extra: Record<string, unknown> = {}): RawNode => ({
+    ref_id: id,
+    name: id,
+    properties: { name: id, status: "planned", sequence, ...extra },
+  });
+  const p = buildPlan(
+    {
+      goal: [goal("g")],
+      group: [
+        ms("m1", 1),
+        ms("m2", 2, { track: "Alpha", track_parent: "m1" }),
+        ms("m3", 3, { track: "Alpha", track_parent: "m1" }),
+        ms("m4", 4, { track: "Beta", track_parent: "m1" }),
+      ],
+      work: [],
+    },
+    ["m1", "m2", "m3", "m4"].map((t) => ({ source: "g", target: t, edge_type: "HAS_MILESTONE" })),
+  );
+  const layout = goalMap(p, "g");
+  assert.equal(layout.trackAddSpots.length, 2);
+  const alphaAdd = layout.trackAddSpots.find((t) => t.track === "Alpha")!;
+  const betaAdd = layout.trackAddSpots.find((t) => t.track === "Beta")!;
+  assert.ok(alphaAdd && alphaAdd.x > layout.spots["m3"]!.x, "Alpha add-milestone box sits after M3");
+  assert.ok(betaAdd && betaAdd.x > layout.spots["m4"]!.x, "Beta add-milestone box sits after M4");
+});

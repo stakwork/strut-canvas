@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { buildPlan, PLAN, withPencils, type OpsInput, type Plan, type RawEdge, type RawNode, type Role, type Roles } from "./plan";
 import { buildBrainstorms, BRAINSTORM, EFFECT, undismissQuestionRequest, type BrainstormRoles, type Brainstorms } from "./brainstorm";
 import { buildWhy, WHY, type Why, type WhyRoles } from "./why";
-import { buildSchematic, type FlowMetaRow, type OwnerEdge, type SchematicData, type ViewerIdentity } from "./schematic";
+import { buildSchematic, type FlowMetaRow, type OwnerEdge, type PersonProfile, type SchematicData, type ViewerIdentity } from "./schematic";
 import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
@@ -184,19 +184,22 @@ export async function readSchematic(client: StrutClient, plan: Plan): Promise<Sc
   const [products, subsystems] = await Promise.all([findAll(client, "Product"), findAll(client, "Subsystem")]);
   const liveInitIds = new Set(plan.goals.filter((g) => !plan.cards[g]?.pencil));
   const own = [...products.nodes, ...subsystems.nodes].map((n) => n.ref_id);
+  const metaPromise = client
+    .run<{ flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null; people?: PersonProfile[] }>("stadeum/canvas/schematic-flows", {})
+    .then((r) => (r && typeof r === "object" ? r : {}))
+    .catch(() => ({} as { flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null; people?: PersonProfile[] }));
   if (!own.length) {
-    return buildSchematic([], [], [], [], liveInitIds);
+    const metaRes = await metaPromise;
+    return buildSchematic([], [], [], [], liveInitIds, Array.isArray(metaRes.owners) ? metaRes.owners : [], metaRes.viewer ?? null, Array.isArray(metaRes.people) ? metaRes.people : []);
   }
   const [edgeRes, metaRes] = await Promise.all([
     edgesOf(client, own, [...liveInitIds]),
-    client
-      .run<{ flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null }>("stadeum/canvas/schematic-flows", {})
-      .then((r) => (r && typeof r === "object" ? r : {}))
-      .catch(() => ({} as { flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null })),
+    metaPromise,
   ]);
   const flowMeta = Array.isArray(metaRes.flows) ? metaRes.flows : [];
   const owners = Array.isArray(metaRes.owners) ? metaRes.owners : [];
   const viewer = metaRes.viewer ?? null;
+  const people = Array.isArray(metaRes.people) ? metaRes.people : [];
   // Also include DEPENDS_ON edges among initiatives if any are present in the plan
   const initDepsEdges: RawEdge[] = [];
   if (liveInitIds.size > 1) {
@@ -205,7 +208,7 @@ export async function readSchematic(client: StrutClient, plan: Plan): Promise<Sc
       if (e.edge_type === "DEPENDS_ON") initDepsEdges.push(e);
     }
   }
-  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds, owners, viewer);
+  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds, owners, viewer, people);
 }
 
 /** Products and recursive Subsystems wired via CONTAINS, FLOWS_TO, BUILDS, HAS_INITIATIVE, and DEPENDS_ON. */

@@ -10,7 +10,7 @@
 // Pure.
 import { asksIn, brainstormSummary, type AnchorHint, type Brainstorms } from "./brainstorm";
 import type { CardArtifact } from "./artifacts";
-import type { Plan, State } from "./plan";
+import { milestoneTrack, milestoneTrackParent, type Plan, type State } from "./plan";
 
 export interface Spot {
   x: number;
@@ -19,11 +19,36 @@ export interface Spot {
   w?: number;
   h?: number;
 }
+export interface TrackEdgeLabel {
+  id: string;
+  /** Displayed label text (empty track renders as "Name track" placeholder in UI when untitled). */
+  text: string;
+  /** World center point over the branching edge. */
+  x: number;
+  y: number;
+  /** Initiative id. */
+  goalId: string;
+  /** Parent milestone id, or "" if branching directly from the initiative. */
+  parentId: string;
+  /** Stored track name on the milestones of this track. */
+  track: string;
+  /** First milestone id in this track. */
+  firstMilestoneId: string;
+}
+export interface TrackAddSpot extends Spot {
+  id: string;
+  w: number;
+  h: number;
+  track: string;
+  parentId: string;
+}
 export interface Road {
   a: Spot;
   b: Spot;
   /** The state of the card the road leads to; "stem" joins a group to its plot. */
   kind: State | "stem";
+  /** Optional custom SVG path `d` (used for smooth curved parallel-track branches). */
+  d?: string;
 }
 export interface Plot extends Spot {
   w: number;
@@ -138,6 +163,10 @@ export interface MapLayout {
   artifactPills: ArtifactPillSpot[];
   /** Compact "+N more" overflow chips when an Initiative or Milestone holds more than MAX_ARTIFACT_PILLS_PER_ANCHOR deliverables. */
   artifactOverflowPills: ArtifactOverflowSpot[];
+  /** Track name labels placed over branching edges from parent milestones. */
+  trackLabels: TrackEdgeLabel[];
+  /** Per-track "+ Milestone" buttons at the end of parallel milestone tracks. */
+  trackAddSpots: TrackAddSpot[];
 }
 
 /** A goal or group card's width, a work tile's size, and the minimum road span between two groups. */
@@ -180,6 +209,8 @@ const empty = (): MapLayout => ({
   lineageArcs: [],
   artifactPills: [],
   artifactOverflowPills: [],
+  trackLabels: [],
+  trackAddSpots: [],
 });
 
 /** Half a goal card's height on the home map, about. */
@@ -449,10 +480,57 @@ function effectiveAnchorFor(plan: Plan, b: Brainstorms, goal: string, rootId: st
   return { anchorId: goal, preferredFeatureId: null };
 }
 
-/** One goal's map: the goal at the gate, its groups along the road, each group's work in a plot above or below
- *  (as a left-to-right mini-road DAG when features carry dependencies or sequence, else a 2-column grid),
- *  dynamically spaced along the road so wider plots never overlap, plus inline collapsed brainstorm pills
- *  anchored beside their cards/plots and curved lineage arcs to produced features/milestones. */
+const BRANCH_GAP = 280;
+const LANE_GAP = 72;
+
+function buildStopPlan(plan: Plan, id: string, up: boolean): StopPlan {
+  const work = (plan.kids[id] ?? []).filter((k) => plan.cards[k]!.role === "work");
+  if (!work.length) {
+    return { id, work, up, miniRoad: false, columns: [], colOf: {}, plotW: 0, plotH: 0, tileH: TILE_H, colHeights: [], innerH: 0 };
+  }
+  const { miniRoad, columns, colOf } = miniRoadColumns(plan, work);
+  if (miniRoad) {
+    const colHeights = columns.map((col) => col.length * MINI_TILE_H + Math.max(0, col.length - 1) * MINI_ROW_GAP);
+    const innerH = Math.max(MINI_TILE_H, ...colHeights);
+    const innerW = columns.length * MINI_TILE_W + Math.max(0, columns.length - 1) * MINI_COL_GAP;
+    return {
+      id,
+      work,
+      up,
+      miniRoad: true,
+      columns,
+      colOf,
+      plotW: innerW + MINI_PAD_X * 2,
+      plotH: innerH + MINI_PAD_TOP + MINI_PAD_BOTTOM,
+      tileH: MINI_TILE_H,
+      colHeights,
+      innerH,
+    };
+  }
+  const inPlot = new Set(work);
+  const hasCrossPrereq = work.some((f) => (plan.deps[f] ?? []).some((p) => !inPlot.has(p)));
+  const tileH = hasCrossPrereq ? MINI_TILE_H : TILE_H;
+  const rows = Math.ceil(work.length / 2);
+  const h = rows * (tileH + GAP) - GAP;
+  return {
+    id,
+    work,
+    up,
+    miniRoad: false,
+    columns: [],
+    colOf: {},
+    plotW: 2 * TILE_W + GAP + 28,
+    plotH: h + 28,
+    tileH,
+    colHeights: [],
+    innerH: h,
+  };
+}
+
+/** One goal's map: the goal at the gate, its groups along the road (or branching into named parallel tracks),
+ *  each group's work in a plot above or below (as a left-to-right mini-road DAG when features carry dependencies
+ *  or sequence, else a 2-column grid), dynamically spaced along the road so wider plots never overlap, plus
+ *  inline collapsed brainstorm pills anchored beside their cards/plots and curved lineage arcs to produced features/milestones. */
 export function goalMap(
   plan: Plan,
   goal: string,
@@ -463,105 +541,26 @@ export function goalMap(
   if (!plan.cards[goal]) return out;
   const all = plan.kids[goal] ?? [];
   const groups = all.filter((k) => plan.cards[k]!.role === "group");
-  // A goal whose work hangs straight off it is its own single stop.
-  const stops = groups.length ? groups : [goal];
+  const groupSet = new Set(groups);
 
-  // Pass 1: compute each stop's plot layout and dimensions before placing milestones along the road.
-  const stopPlans: StopPlan[] = stops.map((m, i) => {
-    const work = (plan.kids[m] ?? []).filter((k) => plan.cards[k]!.role === "work");
-    const up = i % 2 === 1;
-    if (!work.length) {
-      return { id: m, work, up, miniRoad: false, columns: [], colOf: {}, plotW: 0, plotH: 0, tileH: TILE_H, colHeights: [], innerH: 0 };
-    }
-    const { miniRoad, columns, colOf } = miniRoadColumns(plan, work);
-    if (miniRoad) {
-      const colHeights = columns.map((col) => col.length * MINI_TILE_H + Math.max(0, col.length - 1) * MINI_ROW_GAP);
-      const innerH = Math.max(MINI_TILE_H, ...colHeights);
-      const innerW = columns.length * MINI_TILE_W + Math.max(0, columns.length - 1) * MINI_COL_GAP;
-      return {
-        id: m,
-        work,
-        up,
-        miniRoad: true,
-        columns,
-        colOf,
-        plotW: innerW + MINI_PAD_X * 2,
-        plotH: innerH + MINI_PAD_TOP + MINI_PAD_BOTTOM,
-        tileH: MINI_TILE_H,
-        colHeights,
-        innerH,
-      };
-    }
-    // Classic 2-column grid (unchanged geometry for unsequenced milestones without dependencies).
-    const inPlot = new Set(work);
-    const hasCrossPrereq = work.some((f) => (plan.deps[f] ?? []).some((p) => !inPlot.has(p)));
-    const tileH = hasCrossPrereq ? MINI_TILE_H : TILE_H;
-    const rows = Math.ceil(work.length / 2);
-    const h = rows * (tileH + GAP) - GAP;
-    return {
-      id: m,
-      work,
-      up,
-      miniRoad: false,
-      columns: [],
-      colOf: {},
-      plotW: 2 * TILE_W + GAP + 28,
-      plotH: h + 28,
-      tileH,
-      colHeights: [],
-      innerH: h,
-    };
+  // Detect whether this initiative uses named/branched parallel milestone tracks.
+  const hasTracks = groups.some((id) => {
+    const c = plan.cards[id];
+    const tp = milestoneTrackParent(c);
+    return !!milestoneTrack(c) || (!!tp && groupSet.has(tp));
   });
 
-  // Pass 2: compute horizontal center `cx` for each stop so no same-side plots or milestone cards overlap.
-  const centers: number[] = [];
-  let prevCx: number | null = null;
-  let lastRightAbove: number | null = null;
-  let lastRightBelow: number | null = null;
-  const gateEdge = groups.length ? -82 : -Infinity;
-
-  for (let i = 0; i < stopPlans.length; i++) {
-    const sp = stopPlans[i]!;
-    const minByGate = sp.plotW > 0 && Number.isFinite(gateEdge) ? Math.ceil(gateEdge + sp.plotW / 2) : GROUP_W / 2;
-    let cx: number;
-    if (prevCx === null) {
-      cx = Math.max(GROUP_W / 2, minByGate);
-    } else {
-      const minByRoad = prevCx + SPAN;
-      const prevSameRight = sp.up ? lastRightAbove : lastRightBelow;
-      const minBySameSide = sp.plotW > 0 && prevSameRight !== null ? Math.ceil(prevSameRight + PLOT_GAP + sp.plotW / 2) : -Infinity;
-      cx = Math.max(minByRoad, minBySameSide, minByGate);
-    }
-    centers.push(cx);
-    prevCx = cx;
-    if (sp.plotW > 0) {
-      if (sp.up) lastRightAbove = cx + sp.plotW / 2;
-      else lastRightBelow = cx + sp.plotW / 2;
-    }
-  }
-
-  // Pass 3: place gate, milestone cards, roads, plots, tiles, and stage headers.
-  let prev: Spot | null = null;
-  if (groups.length) {
-    out.spots[goal] = { x: -(CARD_W + 116), y: -56 };
-    prev = { x: -116, y: 0 };
-  }
-
+  // Helper to place a stop's plot, stem, tiles, and stage headers around centerline `laneY`.
   const colByFeature = new Map<string, number>();
   const plotByStop = new Map<string, Plot>();
   const stopById = new Map<string, StopPlan>();
+  const allStopPlans: StopPlan[] = [];
+  const roadCorridors: Rect[] = [];
 
-  stopPlans.forEach((sp, i) => {
-    stopById.set(sp.id, sp);
-    const cx = centers[i]!;
-    const x = Math.round(cx - GROUP_W / 2);
-    out.spots[sp.id] = { x, y: -44 };
-    if (prev) out.roads.push({ a: prev, b: { x, y: 0 }, kind: plan.cards[sp.id]!.state });
-    prev = { x: x + GROUP_W, y: 0 };
+  const placeStopPlot = (sp: StopPlan, cx: number, laneY: number) => {
     if (!sp.work.length) return;
-
     const plotX = Math.round(cx - sp.plotW / 2);
-    const plotY = sp.up ? -90 - sp.plotH : 96;
+    const plotY = sp.up ? laneY - 90 - sp.plotH : laneY + 96;
     const plot: Plot = {
       x: plotX,
       y: plotY,
@@ -574,7 +573,7 @@ export function goalMap(
     out.plots.push(plot);
     plotByStop.set(sp.id, plot);
     out.roads.push({
-      a: { x: Math.round(cx), y: sp.up ? -44 : 60 },
+      a: { x: Math.round(cx), y: sp.up ? laneY - 44 : laneY + 60 },
       b: { x: Math.round(cx), y: sp.up ? plotY + sp.plotH : plotY },
       kind: "stem",
     });
@@ -607,10 +606,282 @@ export function goalMap(
         };
       });
     }
-  });
+  };
+
+  let prev: Spot | null = null;
+  const centers: number[] = [];
+  const stops = groups.length ? groups : [goal];
+
+  if (!hasTracks) {
+    // Classic single-road layout (unchanged geometry).
+    const stopPlans: StopPlan[] = stops.map((m, i) => buildStopPlan(plan, m, i % 2 === 1));
+    allStopPlans.push(...stopPlans);
+
+    let prevCx: number | null = null;
+    let lastRightAbove: number | null = null;
+    let lastRightBelow: number | null = null;
+    const gateEdge = groups.length ? -82 : -Infinity;
+
+    for (let i = 0; i < stopPlans.length; i++) {
+      const sp = stopPlans[i]!;
+      const minByGate = sp.plotW > 0 && Number.isFinite(gateEdge) ? Math.ceil(gateEdge + sp.plotW / 2) : GROUP_W / 2;
+      let cx: number;
+      if (prevCx === null) {
+        cx = Math.max(GROUP_W / 2, minByGate);
+      } else {
+        const minByRoad = prevCx + SPAN;
+        const prevSameRight = sp.up ? lastRightAbove : lastRightBelow;
+        const minBySameSide = sp.plotW > 0 && prevSameRight !== null ? Math.ceil(prevSameRight + PLOT_GAP + sp.plotW / 2) : -Infinity;
+        cx = Math.max(minByRoad, minBySameSide, minByGate);
+      }
+      centers.push(cx);
+      prevCx = cx;
+      if (sp.plotW > 0) {
+        if (sp.up) lastRightAbove = cx + sp.plotW / 2;
+        else lastRightBelow = cx + sp.plotW / 2;
+      }
+    }
+
+    if (groups.length) {
+      out.spots[goal] = { x: -(CARD_W + 116), y: -56 };
+      prev = { x: -116, y: 0 };
+    }
+
+    stopPlans.forEach((sp, i) => {
+      stopById.set(sp.id, sp);
+      const cx = centers[i]!;
+      const x = Math.round(cx - GROUP_W / 2);
+      out.spots[sp.id] = { x, y: -44 };
+      if (prev) out.roads.push({ a: prev, b: { x, y: 0 }, kind: plan.cards[sp.id]!.state });
+      prev = { x: x + GROUP_W, y: 0 };
+      placeStopPlot(sp, cx, 0);
+    });
+  } else {
+    // Parallel milestone tracks layout.
+    // 1. Resolve each milestone's effective track and track_parent.
+    const parentByTrackName = new Map<string, string>();
+    for (const id of groups) {
+      const c = plan.cards[id]!;
+      const tr = milestoneTrack(c);
+      const tp = milestoneTrackParent(c);
+      if (tr && tp && groupSet.has(tp) && tp !== id && !parentByTrackName.has(tr)) {
+        parentByTrackName.set(tr, tp);
+      }
+    }
+
+    const trunkIds: string[] = [];
+    const trackedByParent = new Map<string, Map<string, string[]>>();
+    for (const id of groups) {
+      const c = plan.cards[id]!;
+      const tr = milestoneTrack(c);
+      let tp = milestoneTrackParent(c);
+      if (tp && (!groupSet.has(tp) || tp === id)) tp = "";
+      if (!tp && tr && parentByTrackName.has(tr)) tp = parentByTrackName.get(tr)!;
+      if (!tr && !tp) {
+        trunkIds.push(id);
+      } else {
+        const parentKey = tp; // "" = branches from initiative gate
+        let byTrack = trackedByParent.get(parentKey);
+        if (!byTrack) {
+          byTrack = new Map();
+          trackedByParent.set(parentKey, byTrack);
+        }
+        let list = byTrack.get(tr);
+        if (!list) {
+          list = [];
+          byTrack.set(tr, list);
+        }
+        list.push(id);
+      }
+    }
+
+    // Place the initiative gate card at the left.
+    out.spots[goal] = { x: -(CARD_W + 116), y: -56 };
+    let trunkPrev: Spot = { x: -116, y: 0 };
+
+    // 2. Place trunk milestones along y = 0.
+    const trunkPlans: StopPlan[] = trunkIds.map((m, i) => buildStopPlan(plan, m, i % 2 === 1));
+    allStopPlans.push(...trunkPlans);
+    let prevCx: number | null = null;
+    let lastRightAbove: number | null = null;
+    let lastRightBelow: number | null = null;
+    const gateEdge = -82;
+    for (let i = 0; i < trunkPlans.length; i++) {
+      const sp = trunkPlans[i]!;
+      const minByGate = sp.plotW > 0 ? Math.ceil(gateEdge + sp.plotW / 2) : GROUP_W / 2;
+      let cx: number;
+      if (prevCx === null) {
+        cx = Math.max(GROUP_W / 2, minByGate);
+      } else {
+        const minByRoad = prevCx + SPAN;
+        const prevSameRight = sp.up ? lastRightAbove : lastRightBelow;
+        const minBySameSide = sp.plotW > 0 && prevSameRight !== null ? Math.ceil(prevSameRight + PLOT_GAP + sp.plotW / 2) : -Infinity;
+        cx = Math.max(minByRoad, minBySameSide, minByGate);
+      }
+      centers.push(cx);
+      prevCx = cx;
+      if (sp.plotW > 0) {
+        if (sp.up) lastRightAbove = cx + sp.plotW / 2;
+        else lastRightBelow = cx + sp.plotW / 2;
+      }
+      stopById.set(sp.id, sp);
+      const x = Math.round(cx - GROUP_W / 2);
+      out.spots[sp.id] = { x, y: -44 };
+      out.roads.push({ a: trunkPrev, b: { x, y: 0 }, kind: plan.cards[sp.id]!.state });
+      trunkPrev = { x: x + GROUP_W, y: 0 };
+      placeStopPlot(sp, cx, 0);
+    }
+
+    // Track centerline Y for every placed milestone so nested tracks also work.
+    const laneYOf = new Map<string, number>();
+    for (const id of trunkIds) laneYOf.set(id, 0);
+
+    // 3. Place branching tracks in BFS order from "" (initiative) and trunk milestones.
+    const placedParents = new Set<string>();
+    const queue: string[] = ["", ...trunkIds];
+
+    while (queue.length) {
+      const parentKey = queue.shift()!;
+      if (placedParents.has(parentKey)) continue;
+      placedParents.add(parentKey);
+      const byTrack = trackedByParent.get(parentKey);
+      if (!byTrack || !byTrack.size) continue;
+
+      const parentSpot = parentKey ? out.spots[parentKey] : null;
+      const parentRight = parentSpot ? parentSpot.x + GROUP_W : -116;
+      const parentY = parentKey ? (laneYOf.get(parentKey) ?? 0) : 0;
+      const parentPlot = parentKey ? plotByStop.get(parentKey) : undefined;
+
+      const entries = [...byTrack.entries()];
+      const trackInfos = entries.map(([trackName, msIds], trackIdx) => {
+        const preferUp = entries.length >= 2 ? trackIdx === 0 : false;
+        const plans = msIds.map((id, i) => buildStopPlan(plan, id, entries.length >= 2 ? preferUp : i % 2 === 1));
+        const above = Math.max(44, ...plans.map((sp) => (sp.up && sp.plotH > 0 ? 90 + sp.plotH : 44)));
+        const below = Math.max(60, ...plans.map((sp) => (!sp.up && sp.plotH > 0 ? 96 + sp.plotH : 60)));
+        return { trackName, msIds, plans, above, below };
+      });
+
+      const totalH = trackInfos.reduce((sum, t) => sum + t.above + t.below, 0) + Math.max(0, trackInfos.length - 1) * LANE_GAP;
+      const trunkBottom =
+        !parentKey && trunkPlans.length > 0
+          ? Math.max(60, ...trunkPlans.map((sp) => (!sp.up && sp.plotH > 0 ? 96 + sp.plotH : 60)))
+          : null;
+      let cursorY = trunkBottom !== null ? trunkBottom + LANE_GAP : parentY - totalH / 2;
+      const laneYs = trackInfos.map((t) => {
+        const y = Math.round(cursorY + t.above);
+        cursorY += t.above + t.below + LANE_GAP;
+        return y;
+      });
+
+      // Keep all sibling tracks aligned at the same starting X, clear of any overlapping parent plot.
+      let startX = parentRight + BRANCH_GAP;
+      if (parentPlot) {
+        const pTop = parentPlot.y - 20;
+        const pBot = parentPlot.y + parentPlot.h + 20;
+        const anyOverlapsParentPlot = trackInfos.some((t, idx) => {
+          const ly = laneYs[idx]!;
+          const tTop = ly - t.above;
+          const tBot = ly + t.below;
+          return tTop < pBot && tBot > pTop;
+        });
+        if (anyOverlapsParentPlot) {
+          startX = Math.max(startX, parentPlot.x + parentPlot.w + PLOT_GAP);
+        }
+      }
+
+      trackInfos.forEach((t, trackIdx) => {
+        const laneY = laneYs[trackIdx]!;
+        let trackPrevCx: number | null = null;
+        let trackLastRightAbove: number | null = null;
+        let trackLastRightBelow: number | null = null;
+        let trackPrevSpot: Spot = { x: parentRight, y: parentY };
+        let firstX = startX;
+
+        t.plans.forEach((sp, i) => {
+          allStopPlans.push(sp);
+          stopById.set(sp.id, sp);
+          let cx: number;
+          if (trackPrevCx === null) {
+            const minByFirstPlot = sp.plotW > 0 ? Math.ceil(startX - GROUP_W / 2 + sp.plotW / 2) : startX + GROUP_W / 2;
+            cx = Math.max(startX + GROUP_W / 2, minByFirstPlot);
+            firstX = Math.round(cx - GROUP_W / 2);
+          } else {
+            const minByRoad = trackPrevCx + SPAN;
+            const prevSameRight = sp.up ? trackLastRightAbove : trackLastRightBelow;
+            const minBySameSide = sp.plotW > 0 && prevSameRight !== null ? Math.ceil(prevSameRight + PLOT_GAP + sp.plotW / 2) : -Infinity;
+            cx = Math.max(minByRoad, minBySameSide);
+          }
+          trackPrevCx = cx;
+          if (sp.plotW > 0) {
+            if (sp.up) trackLastRightAbove = cx + sp.plotW / 2;
+            else trackLastRightBelow = cx + sp.plotW / 2;
+          }
+          const x = Math.round(cx - GROUP_W / 2);
+          out.spots[sp.id] = { x, y: laneY - 44 };
+          laneYOf.set(sp.id, laneY);
+          queue.push(sp.id);
+
+          if (i === 0) {
+            // Smooth cubic Bezier branch from parent milestone (or initiative) to first milestone on track.
+            const a = trackPrevSpot;
+            const b = { x, y: laneY };
+            const mx = Math.round((a.x + b.x) / 2);
+            const d = `M${a.x},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x},${b.y}`;
+            out.roads.push({ a, b, kind: plan.cards[sp.id]!.state, d });
+            // Place track label over the branching edge at t = 0.62 so sibling labels never collide.
+            const tv = 0.62;
+            const uv = 1 - tv;
+            const lx = Math.round(uv * uv * uv * a.x + 3 * uv * uv * tv * mx + 3 * uv * tv * tv * mx + tv * tv * tv * b.x);
+            const ly = Math.round(uv * uv * uv * a.y + 3 * uv * uv * tv * a.y + 3 * uv * tv * tv * b.y + tv * tv * tv * b.y);
+            out.trackLabels.push({
+              id: `track:${parentKey || goal}:${t.trackName || sp.id}`,
+              text: t.trackName,
+              x: lx,
+              y: ly,
+              goalId: goal,
+              parentId: parentKey,
+              track: t.trackName,
+              firstMilestoneId: sp.id,
+            });
+          } else {
+            out.roads.push({ a: trackPrevSpot, b: { x, y: laneY }, kind: plan.cards[sp.id]!.state });
+          }
+
+          trackPrevSpot = { x: x + GROUP_W, y: laneY };
+          placeStopPlot(sp, cx, laneY);
+        });
+
+        // Per-track "+ Milestone" button at the end of the track (if this track's last milestone doesn't itself branch).
+        const lastId = t.msIds[t.msIds.length - 1]!;
+        if (!trackedByParent.has(lastId)) {
+          const addX = Math.round(trackPrevSpot.x + 96);
+          const addId = `${ADD_MILESTONE_SPOT}:${parentKey || goal}:${t.trackName || lastId}`;
+          out.trackAddSpots.push({
+            id: addId,
+            x: addX,
+            y: laneY - 26,
+            w: 164,
+            h: 52,
+            track: t.trackName,
+            parentId: parentKey,
+          });
+          out.roads.push({ a: trackPrevSpot, b: { x: addX, y: laneY }, kind: "idle" });
+          roadCorridors.push({ x: firstX - BRANCH_GAP, y: laneY - 50, w: addX + 164 - (firstX - BRANCH_GAP), h: 112 });
+        } else {
+          roadCorridors.push({ x: firstX - BRANCH_GAP, y: laneY - 50, w: trackPrevSpot.x - (firstX - BRANCH_GAP), h: 112 });
+        }
+      });
+    }
+
+    // If trunk ends without branching, keep a classic "+ Milestone" at the end of trunk.
+    const lastTrunk = trunkIds[trunkIds.length - 1];
+    if (lastTrunk && !trackedByParent.has(lastTrunk)) {
+      prev = trunkPrev;
+    }
+  }
 
   // Pass 4: build directional dependency arrows (prerequisite -> dependent) among placed features.
-  for (const sp of stopPlans) {
+  for (const sp of allStopPlans) {
     for (const toId of sp.work) {
       const toSpot = out.spots[toId];
       if (!toSpot) continue;
@@ -698,6 +969,13 @@ export function goalMap(
       const roadLeft = -(CARD_W + 116);
       const roadRight = (out.spots[ADD_MILESTONE_SPOT]?.x ?? centers[centers.length - 1]! + GROUP_W / 2) + 156;
       occupied.push({ x: roadLeft, y: -50, w: roadRight - roadLeft, h: 112 });
+    }
+    for (const rc of roadCorridors) occupied.push(rc);
+    for (const tl of out.trackLabels) {
+      occupied.push({ x: tl.x - 100, y: tl.y - 18, w: 200, h: 36 });
+    }
+    for (const ta of out.trackAddSpots) {
+      occupied.push({ x: ta.x, y: ta.y, w: ta.w, h: ta.h });
     }
   };
   const fits = (r: Rect, pad = 10) => !occupied.some((o) => overlaps(r, o, pad));
@@ -1028,6 +1306,8 @@ export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: numbe
     ...layout.overflowPills.map((p) => p.x),
     ...layout.artifactPills.map((p) => p.x),
     ...layout.artifactOverflowPills.map((p) => p.x),
+    ...layout.trackAddSpots.map((p) => p.x),
+    ...layout.trackLabels.map((l) => l.x - 90),
   ];
   const y0s = [
     ...spots.map((s) => s.y),
@@ -1036,6 +1316,8 @@ export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: numbe
     ...layout.overflowPills.map((p) => p.y),
     ...layout.artifactPills.map((p) => p.y),
     ...layout.artifactOverflowPills.map((p) => p.y),
+    ...layout.trackAddSpots.map((p) => p.y),
+    ...layout.trackLabels.map((l) => l.y - 18),
   ];
   const x1s = [
     ...spots.map((s) => s.x + (s.w ?? CARD_W)),
@@ -1044,6 +1326,8 @@ export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: numbe
     ...layout.overflowPills.map((p) => p.x + p.w),
     ...layout.artifactPills.map((p) => p.x + p.w),
     ...layout.artifactOverflowPills.map((p) => p.x + p.w),
+    ...layout.trackAddSpots.map((p) => p.x + p.w),
+    ...layout.trackLabels.map((l) => l.x + 90),
   ];
   const y1s = [
     ...spots.map((s) => s.y + (s.h ?? 130)),
@@ -1052,6 +1336,8 @@ export function boundsOf(layout: MapLayout): { x0: number; y0: number; x1: numbe
     ...layout.overflowPills.map((p) => p.y + p.h),
     ...layout.artifactPills.map((p) => p.y + p.h),
     ...layout.artifactOverflowPills.map((p) => p.y + p.h),
+    ...layout.trackAddSpots.map((p) => p.y + p.h),
+    ...layout.trackLabels.map((l) => l.y + 18),
   ];
   return {
     x0: Math.min(...x0s),
