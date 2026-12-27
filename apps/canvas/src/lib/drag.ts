@@ -41,12 +41,139 @@ export function validateDepLink(plan: Plan, sourceId: string, targetId: string, 
  *  can be reversed to `dependentId -> prereqId` without creating a cycle. */
 export function canReverseDep(plan: Plan, prereqId: string, dependentId: string): boolean {
   if (prereqId === dependentId) return false;
+  const withoutOld = planWithoutDep(plan, prereqId, dependentId);
+  return !wouldCreateCycle(withoutOld, prereqId, dependentId);
+}
+
+/** Return a shallow copy of `plan` with the single dependency edge `dependentId -[:DEPENDS_ON]-> prereqId` removed. */
+function planWithoutDep(plan: Plan, prereqId: string, dependentId: string): Plan {
   const nextDeps: Record<string, string[]> = { ...plan.deps };
   const pruned = (plan.deps[dependentId] ?? []).filter((x) => x !== prereqId);
   if (pruned.length) nextDeps[dependentId] = pruned;
   else delete nextDeps[dependentId];
-  const withoutOld: Plan = { ...plan, deps: nextDeps };
-  return !wouldCreateCycle(withoutOld, prereqId, dependentId);
+  const nextBlocks: Record<string, string[]> = { ...plan.blocks };
+  const prunedBlocks = (plan.blocks[prereqId] ?? []).filter((x) => x !== dependentId);
+  if (prunedBlocks.length) nextBlocks[prereqId] = prunedBlocks;
+  else delete nextBlocks[prereqId];
+  return { ...plan, deps: nextDeps, blocks: nextBlocks };
+}
+
+export type ArcEndpoint = "from" | "to";
+
+export type ArcReassignCheck =
+  | {
+      ok: true;
+      unchanged: boolean;
+      oldPrereqId: string;
+      oldDependentId: string;
+      newPrereqId: string;
+      newDependentId: string;
+      cross: boolean;
+    }
+  | {
+      ok: false;
+      reason: "invalid" | "self" | "different_initiative" | "duplicate" | "cycle";
+      message: string;
+    };
+
+/** Validate dragging one endpoint (`from` = prerequisite tail, `to` = dependent arrowhead) of an existing
+ *  dependency connector (`oldFromId -> oldToId`) onto `targetId`. Checks duplicates and cycles against
+ *  the graph with the old edge removed so valid reassignments aren't falsely blocked by the old edge. */
+export function validateArcReassign(
+  plan: Plan,
+  oldFromId: string,
+  oldToId: string,
+  endpoint: ArcEndpoint,
+  targetId: string,
+): ArcReassignCheck {
+  const newPrereqId = endpoint === "from" ? targetId : oldFromId;
+  const newDependentId = endpoint === "to" ? targetId : oldToId;
+  const depCard = plan.cards[newDependentId];
+  const preCard = plan.cards[newPrereqId];
+  if (
+    !depCard ||
+    !preCard ||
+    depCard.pencil ||
+    preCard.pencil ||
+    newDependentId.startsWith("__pending_") ||
+    newPrereqId.startsWith("__pending_") ||
+    depCard.role !== "work" ||
+    preCard.role !== "work"
+  ) {
+    return { ok: false, reason: "invalid", message: "Drop on a feature card" };
+  }
+  if (newPrereqId === oldFromId && newDependentId === oldToId) {
+    return {
+      ok: true,
+      unchanged: true,
+      oldPrereqId: oldFromId,
+      oldDependentId: oldToId,
+      newPrereqId,
+      newDependentId,
+      cross: plan.parent[newDependentId] !== plan.parent[newPrereqId],
+    };
+  }
+  if (newDependentId === newPrereqId) {
+    return { ok: false, reason: "self", message: "A feature cannot depend on itself" };
+  }
+  const initA = goalOf(plan, newDependentId);
+  const initB = goalOf(plan, newPrereqId);
+  if (!initA || !initB || initA !== initB) {
+    return { ok: false, reason: "different_initiative", message: "Features must belong to the same initiative" };
+  }
+  const withoutOld = planWithoutDep(plan, oldFromId, oldToId);
+  if ((withoutOld.deps[newDependentId] ?? []).includes(newPrereqId)) {
+    return { ok: false, reason: "duplicate", message: "Already linked" };
+  }
+  if (wouldCreateCycle(withoutOld, newDependentId, newPrereqId)) {
+    return { ok: false, reason: "cycle", message: "Would create a circular dependency" };
+  }
+  return {
+    ok: true,
+    unchanged: false,
+    oldPrereqId: oldFromId,
+    oldDependentId: oldToId,
+    newPrereqId,
+    newDependentId,
+    cross: plan.parent[newDependentId] !== plan.parent[newPrereqId],
+  };
+}
+
+/** Return the set of live feature card IDs that are eligible new targets when dragging `endpoint`
+ *  of an existing dependency connector (`oldFromId -> oldToId`). Excludes the original endpoint,
+ *  the fixed endpoint, duplicates, cross-initiative cards, and cycle-inducing targets. */
+export function eligibleArcTargets(
+  plan: Plan,
+  oldFromId: string,
+  oldToId: string,
+  endpoint: ArcEndpoint,
+): Set<string> {
+  const fixedId = endpoint === "from" ? oldToId : oldFromId;
+  const initId = goalOf(plan, fixedId);
+  const eligible = new Set<string>();
+  if (!initId) return eligible;
+  for (const [id, card] of Object.entries(plan.cards)) {
+    if (card.role !== "work" || card.pencil || id.startsWith("__pending_")) continue;
+    if (goalOf(plan, id) !== initId) continue;
+    const check = validateArcReassign(plan, oldFromId, oldToId, endpoint, id);
+    if (check.ok && !check.unchanged) eligible.add(id);
+  }
+  return eligible;
+}
+
+/** Return the set of live feature card IDs that are eligible drop targets when dragging a new
+ *  dependency from `sourceId`'s `port`. */
+export function eligibleDepTargets(plan: Plan, sourceId: string, port: DepPort): Set<string> {
+  const initId = goalOf(plan, sourceId);
+  const eligible = new Set<string>();
+  if (!initId) return eligible;
+  for (const [id, card] of Object.entries(plan.cards)) {
+    if (card.role !== "work" || card.pencil || id.startsWith("__pending_")) continue;
+    if (goalOf(plan, id) !== initId) continue;
+    const check = validateDepLink(plan, sourceId, id, port);
+    if (check.ok) eligible.add(id);
+  }
+  return eligible;
 }
 
 export type SeqDropTarget =

@@ -8,7 +8,10 @@ import {
   computeMilestoneDropSlots,
   computeSequenceDrop,
   effectiveTrackOf,
+  eligibleArcTargets,
+  eligibleDepTargets,
   previewCurve,
+  validateArcReassign,
   validateDepLink,
   wouldCreateTrackCycle,
 } from "./drag.ts";
@@ -382,3 +385,130 @@ test("patchPlan clears milestone track and track_parent when edited to empty str
   assert.equal(milestoneTrackParent(p2.cards["m_ios2"]), "");
   assert.deepEqual(effectiveTrackOf(p2, "g1", "m_ios2"), { track: "", trackParent: "" });
 });
+
+test("validateArcReassign allows reassigning either endpoint to a new eligible feature", () => {
+  const plan = fixturePlan();
+  // Existing arc: f1 -> f2 (f2 depends on f1).
+  // Dragging `to` endpoint from f2 to f4 (cross-milestone): f4 now depends on f1.
+  const moveTo = validateArcReassign(plan, "f1", "f2", "to", "f4");
+  assert.deepEqual(moveTo, {
+    ok: true,
+    unchanged: false,
+    oldPrereqId: "f1",
+    oldDependentId: "f2",
+    newPrereqId: "f1",
+    newDependentId: "f4",
+    cross: true,
+  });
+
+  // Dragging `from` endpoint from f1 to f4 (cross-milestone): f2 now depends on f4.
+  const moveFrom = validateArcReassign(plan, "f1", "f2", "from", "f4");
+  assert.deepEqual(moveFrom, {
+    ok: true,
+    unchanged: false,
+    oldPrereqId: "f1",
+    oldDependentId: "f2",
+    newPrereqId: "f4",
+    newDependentId: "f2",
+    cross: true,
+  });
+
+  // Dropping back onto the original endpoint is a clean no-op (unchanged: true).
+  const sameTo = validateArcReassign(plan, "f1", "f2", "to", "f2");
+  assert.equal(sameTo.ok, true);
+  if (sameTo.ok) assert.equal(sameTo.unchanged, true);
+
+  const sameFrom = validateArcReassign(plan, "f1", "f2", "from", "f1");
+  assert.equal(sameFrom.ok, true);
+  if (sameFrom.ok) assert.equal(sameFrom.unchanged, true);
+});
+
+test("validateArcReassign rejects self, cross-initiative, duplicate, invalid, and cyclic reassignments", () => {
+  const plan = fixturePlan();
+  // Self-dependency: dragging `to` of f1 -> f2 onto f1, or `from` onto f2.
+  const selfTo = validateArcReassign(plan, "f1", "f2", "to", "f1");
+  assert.equal(selfTo.ok, false);
+  if (!selfTo.ok) assert.equal(selfTo.reason, "self");
+
+  const selfFrom = validateArcReassign(plan, "f1", "f2", "from", "f2");
+  assert.equal(selfFrom.ok, false);
+  if (!selfFrom.ok) assert.equal(selfFrom.reason, "self");
+
+  // Cross-initiative target rejected.
+  const diffInit = validateArcReassign(plan, "f1", "f2", "to", "f_other");
+  assert.equal(diffInit.ok, false);
+  if (!diffInit.ok) assert.equal(diffInit.reason, "different_initiative");
+
+  // Non-feature (milestone) target rejected.
+  const nonWork = validateArcReassign(plan, "f1", "f2", "to", "m2");
+  assert.equal(nonWork.ok, false);
+  if (!nonWork.ok) assert.equal(nonWork.reason, "invalid");
+
+  // Cycle: f3 depends on f2, so dragging `from` of f1 -> f2 onto f3 would make f2 depend on f3 (cycle f2 <-> f3).
+  const cycle = validateArcReassign(plan, "f1", "f2", "from", "f3");
+  assert.equal(cycle.ok, false);
+  if (!cycle.ok) assert.equal(cycle.reason, "cycle");
+
+  // Duplicate: add f4 -> f2, then try dragging `from` of f1 -> f2 onto f4.
+  const withExtra = patchPlan(plan, { op: "add_dep", ref_id: "f2", target: "f4" })!;
+  const dup = validateArcReassign(withExtra, "f1", "f2", "from", "f4");
+  assert.equal(dup.ok, false);
+  if (!dup.ok) assert.equal(dup.reason, "duplicate");
+});
+
+test("validateArcReassign evaluates cycles with the old edge removed", () => {
+  // Chain: f1 -> f2 -> f3 (f2 depends on f1, f3 depends on f2).
+  // Reassigning f2 -> f3's `to` endpoint onto f1 would be f2 -> f1, which still cycles with f1 -> f2 -> rejected.
+  const plan = fixturePlan();
+  const stillCyclic = validateArcReassign(plan, "f2", "f3", "to", "f1");
+  assert.equal(stillCyclic.ok, false);
+  if (!stillCyclic.ok) assert.equal(stillCyclic.reason, "cycle");
+
+  // Reassigning f1 -> f2's `to` endpoint onto f3 creates f1 -> f3 (removing f1 -> f2): valid!
+  const validBypass = validateArcReassign(plan, "f1", "f2", "to", "f3");
+  assert.equal(validBypass.ok, true);
+  if (validBypass.ok) {
+    assert.equal(validBypass.unchanged, false);
+    assert.equal(validBypass.newPrereqId, "f1");
+    assert.equal(validBypass.newDependentId, "f3");
+  }
+});
+
+test("eligibleArcTargets and eligibleDepTargets return exact valid target sets", () => {
+  const plan = fixturePlan();
+  // Arc f1 -> f2 in g1 (features in g1: f1, f2, f3, f4, f5, f6; f_other is in g2).
+  // Dragging `from` (prerequisite) of f1 -> f2:
+  // - f1 is unchanged (excluded)
+  // - f2 is self (excluded)
+  // - f3 would cycle with f2 -> f3 (excluded)
+  // - f4, f5, f6 are eligible!
+  const fromTargets = eligibleArcTargets(plan, "f1", "f2", "from");
+  assert.deepEqual([...fromTargets].sort(), ["f4", "f5", "f6"]);
+
+  // Dragging `to` (dependent) of f1 -> f2:
+  // - f1 is self (excluded)
+  // - f2 is unchanged (excluded)
+  // - f3, f4, f5, f6 are eligible!
+  const toTargets = eligibleArcTargets(plan, "f1", "f2", "to");
+  assert.deepEqual([...toTargets].sort(), ["f3", "f4", "f5", "f6"]);
+
+  // New dep from f2's `out` port (f2 -> target):
+  // - f1 would cycle (f2 already depends on f1)
+  // - f2 is self
+  // - f3 is duplicate (f3 already depends on f2)
+  // - f4, f5, f6 are eligible!
+  const outTargets = eligibleDepTargets(plan, "f2", "out");
+  assert.deepEqual([...outTargets].sort(), ["f4", "f5", "f6"]);
+});
+
+test("patchPlan cleanly applies remove_dep followed by add_dep for connector reassignment", () => {
+  const plan = fixturePlan();
+  // Reassign f1 -> f2 to f1 -> f4
+  const afterRemove = patchPlan(plan, { op: "remove_dep", ref_id: "f2", target: "f1" })!;
+  assert.equal((afterRemove.deps["f2"] ?? []).includes("f1"), false);
+  const afterAdd = patchPlan(afterRemove, { op: "add_dep", ref_id: "f4", target: "f1" })!;
+  assert.deepEqual(afterAdd.deps["f4"], ["f1"]);
+  assert.deepEqual(afterAdd.blocks["f1"], ["f4"]);
+  assert.equal((afterAdd.deps["f2"] ?? []).includes("f1"), false);
+});
+

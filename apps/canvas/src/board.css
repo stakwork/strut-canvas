@@ -1188,6 +1188,71 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 .sb-dep-cross-block, .sb-dep-cross-wait { stroke: var(--sb-block); }
 .sb-dep-cross-done { stroke: var(--sb-done); }
 .sb-dep-lit { stroke-width: 2.5; opacity: 1; }
+.sb-dep-selected-halo {
+  fill: none;
+  stroke: var(--sb-prog);
+  stroke-width: 8.5px;
+  stroke-linecap: round;
+  opacity: 0.2;
+  pointer-events: none;
+}
+.sb-dep-selected {
+  stroke: var(--sb-prog) !important;
+  stroke-width: 2.8px !important;
+  stroke-dasharray: none !important;
+  opacity: 1 !important;
+}
+.sb-dep-reconnecting {
+  opacity: 0.24 !important;
+  stroke-dasharray: 4 4 !important;
+}
+.sb-deps-overlay {
+  z-index: 6;
+}
+.sb-dep-handle {
+  pointer-events: all;
+  cursor: grab;
+}
+.sb-dep-handle:active {
+  cursor: grabbing;
+}
+.sb-dep-handle-hit {
+  fill: transparent;
+  stroke: none;
+}
+.sb-dep-handle-ring {
+  fill: color-mix(in srgb, var(--sb-prog) 18%, transparent);
+  stroke: none;
+  transition: r 0.14s ease, opacity 0.14s ease;
+}
+.sb-dep-handle-dot {
+  fill: var(--sb-paper);
+  stroke: var(--sb-prog);
+  stroke-width: 2.5px;
+  transition: fill 0.14s ease, stroke-width 0.14s ease;
+}
+.sb-dep-handle:hover .sb-dep-handle-dot {
+  fill: var(--sb-prog);
+  stroke-width: 3px;
+}
+.sb-dep-handle:hover .sb-dep-handle-ring {
+  fill: color-mix(in srgb, var(--sb-prog) 30%, transparent);
+}
+.sb-dep-handle-anchor {
+  fill: var(--sb-prog);
+  stroke: var(--sb-paper);
+  stroke-width: 2px;
+  pointer-events: none;
+}
+.sb-dep-handle-live {
+  fill: var(--sb-prog);
+  stroke: var(--sb-paper);
+  stroke-width: 2.5px;
+  pointer-events: none;
+}
+.sb-dep-handle-live-bad {
+  fill: var(--sb-block);
+}
 .sb-arr-done { fill: var(--sb-done); }
 .sb-arr-prog { fill: var(--sb-prog); }
 .sb-arr-block { fill: var(--sb-block); }
@@ -1406,6 +1471,11 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 .sb-tile.sb-tile-dragging {
   opacity: 0.45;
   border-style: dashed;
+}
+.sb-tile.sb-drop-eligible {
+  outline: 1.5px dashed color-mix(in srgb, var(--sb-prog) 68%, transparent);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--sb-prog) 5%, var(--sb-paper));
 }
 .sb-tile.sb-drop-valid {
   outline: 2.5px solid var(--sb-prog);
@@ -1821,6 +1891,11 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   font-size: 12px;
   line-height: 1.35;
   color: var(--sb-ink);
+}
+.sb-arc-hint {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--sb-muted);
 }
 .sb-arc-actions {
   display: flex;

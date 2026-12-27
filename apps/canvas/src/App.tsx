@@ -43,8 +43,13 @@ import {
   computeMilestoneDrop,
   computeMilestoneDropSlots,
   computeSequenceDrop,
+  eligibleArcTargets,
+  eligibleDepTargets,
   previewCurve,
+  validateArcReassign,
   validateDepLink,
+  type ArcEndpoint,
+  type ArcReassignCheck,
   type DepDropCheck,
   type DepPort,
   type MilestoneDropResult,
@@ -1090,7 +1095,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
       e.preventDefault();
       takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
@@ -1102,7 +1107,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Double-clicking bare canvas background refits the current view cleanly.
   const onDeskDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ic-palette, .ht-stage")) return;
+    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ic-palette, .ht-stage")) return;
     takeControl();
     fit(true);
   };
@@ -1110,7 +1115,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
     const d = e.currentTarget;
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
@@ -1155,7 +1160,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
     const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
     if (inBrainstorm) {
       if (!id || !b?.asks[id]) return;
@@ -1646,11 +1651,25 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     };
   }, [creatingFeature]);
 
-  // Interactive dependency arc popover (click an arc to remove or reverse it).
+  // Interactive dependency arc selection (click an arc to highlight it, drag either endpoint to reassign, or reverse/remove it).
   const [pickedArc, setPickedArc] = useState<{ from: string; to: string; x: number; y: number } | null>(null);
+  const [arcDrag, setArcDrag] = useState<{
+    from: string;
+    to: string;
+    endpoint: ArcEndpoint;
+    fixedWorld: Spot;
+    pointerWorld: Spot;
+    pointerClient: { x: number; y: number };
+    hoverTargetId: string | null;
+    check: ArcReassignCheck | null;
+    eligibleIds: Set<string>;
+  } | null>(null);
   useEffect(() => {
     if (!pickedArc) return;
-    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".sb-arc-pop") && setPickedArc(null);
+    const away = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest(".sb-arc-pop, .sb-dep-handle, .sb-dep-hit")) return;
+      setPickedArc(null);
+    };
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") setPickedArc(null);
     };
@@ -1671,6 +1690,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     pointerClient: { x: number; y: number };
     hoverTargetId: string | null;
     check: DepDropCheck | null;
+    eligibleIds: Set<string>;
   } | null>(null);
   const [seqDrag, setSeqDrag] = useState<{
     featureId: string;
@@ -1716,6 +1736,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     let latestTargetId: string | null = null;
     let latestCheck: DepDropCheck | null = null;
 
+    const eligibleIds = eligibleDepTargets(plan, sourceId, port);
     setDepDrag({
       sourceId,
       port,
@@ -1724,6 +1745,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       pointerClient: { x: e.clientX, y: e.clientY },
       hoverTargetId: null,
       check: null,
+      eligibleIds,
     });
 
     const move = (ev: PointerEvent) => {
@@ -1749,6 +1771,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         pointerClient: { x: ev.clientX, y: ev.clientY },
         hoverTargetId: targetId,
         check,
+        eligibleIds,
       });
     };
 
@@ -1771,6 +1794,110 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+  };
+
+  const startArcEndpointDrag = (
+    e: ReactPointerEvent<SVGGElement>,
+    arc: { from: string; to: string; a: Spot; b: Spot },
+    endpoint: ArcEndpoint,
+  ) => {
+    if (e.button !== 0 || !plan || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    const fixedWorld: Spot = endpoint === "from" ? arc.b : arc.a;
+    const startHandleWorld: Spot = endpoint === "from" ? arc.a : arc.b;
+    const initialWorld = clientToWorld(e.clientX, e.clientY) ?? startHandleWorld;
+    const eligibleIds = eligibleArcTargets(plan, arc.from, arc.to, endpoint);
+    let latestTargetId: string | null = null;
+    let latestCheck: ArcReassignCheck | null = null;
+
+    setArcDrag({
+      from: arc.from,
+      to: arc.to,
+      endpoint,
+      fixedWorld,
+      pointerWorld: initialWorld,
+      pointerClient: { x: e.clientX, y: e.clientY },
+      hoverTargetId: null,
+      check: null,
+      eligibleIds,
+    });
+
+    const move = (ev: PointerEvent) => {
+      const pw = clientToWorld(ev.clientX, ev.clientY) ?? startHandleWorld;
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      const hitEl = els.find((el) => (el as HTMLElement).dataset?.["workId"]) as HTMLElement | undefined;
+      const targetId = hitEl?.dataset["workId"] ?? null;
+      const check = targetId ? validateArcReassign(plan, arc.from, arc.to, endpoint, targetId) : null;
+      latestTargetId = targetId;
+      latestCheck = check;
+      let endWorld = pw;
+      if (targetId && check?.ok && layout.spots[targetId]) {
+        const ts = layout.spots[targetId]!;
+        const tw = ts.w ?? TILE_W;
+        const th = ts.h ?? TILE_H;
+        endWorld = { x: endpoint === "from" ? ts.x + tw : ts.x, y: ts.y + th / 2 };
+      }
+      setArcDrag({
+        from: arc.from,
+        to: arc.to,
+        endpoint,
+        fixedWorld,
+        pointerWorld: endWorld,
+        pointerClient: { x: ev.clientX, y: ev.clientY },
+        hoverTargetId: targetId,
+        check,
+        eligibleIds,
+      });
+    };
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") end(false);
+    };
+
+    const end = (commit: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey);
+      setArcDrag(null);
+      if (!commit || !latestTargetId || !latestCheck) return;
+      if (latestCheck.ok) {
+        if (latestCheck.unchanged) return;
+        const { oldPrereqId, oldDependentId, newPrereqId, newDependentId } = latestCheck;
+        const preTitle = plan.cards[newPrereqId]?.title ?? "feature";
+        const depTitle = plan.cards[newDependentId]?.title ?? "feature";
+        setPickedArc(null);
+        void (async () => {
+          const removed = await act(
+            removeDepRequest(oldDependentId, oldPrereqId),
+            `Reassigning link to "${preTitle}" → "${depTitle}"`,
+          );
+          if (!removed) return;
+          const added = await act(
+            addDepRequest(newDependentId, newPrereqId),
+            `Linking "${preTitle}" → "${depTitle}"`,
+          );
+          if (!added) {
+            await act(
+              addDepRequest(oldDependentId, oldPrereqId),
+              "Restoring previous dependency link",
+            );
+          }
+        })();
+      } else {
+        toast.error(latestCheck.message, { duration: 4000 });
+      }
+    };
+    const onUp = () => end(true);
+    const onCancel = () => end(false);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
   };
 
   const startSeqDrag = (e: ReactPointerEvent<HTMLButtonElement>, featureId: string) => {
@@ -2638,6 +2765,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       miniRoadPlots: layout?.plots.filter((p) => p.miniRoad).length ?? 0,
       depArcs: layout?.depArcs.length ?? 0,
       crossArcs: layout?.depArcs.filter((a) => a.cross).length ?? 0,
+      pickedArc: pickedArc ? { from: pickedArc.from, to: pickedArc.to } : null,
+      arcDrag: arcDrag
+        ? {
+            from: arcDrag.from,
+            to: arcDrag.to,
+            endpoint: arcDrag.endpoint,
+            hoverTargetId: arcDrag.hoverTargetId,
+            eligibleCount: arcDrag.eligibleIds.size,
+          }
+        : null,
       brainstormPills: layout?.brainstormPills.length ?? 0,
       overflowPills: layout?.overflowPills.length ?? 0,
       artifactPills: layout?.artifactPills.length ?? 0,
@@ -2971,7 +3108,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   return (
     <CanvasRefsContext.Provider value={canvasRefsApi}>
     <div
-      className={`sb${present ? " sb-present" : ""}${!goal && plan ? " sb-home" : ""}${seqDrag || msDrag ? " sb-reordering" : ""}`}
+      className={`sb${present ? " sb-present" : ""}${!goal && plan ? " sb-home" : ""}${seqDrag || msDrag || arcDrag ? " sb-reordering" : ""}`}
       ref={desk}
       onPointerDown={onDown}
       onDoubleClick={onDeskDoubleClick}
@@ -3250,7 +3387,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 </div>
               );
             })}
-            {(layout.depArcs.length > 0 || depDrag) && (
+            {layout.depArcs.length > 0 && (
               <svg className="sb-deps" aria-hidden={!layout.depArcs.length}>
                 <defs>
                   {(["done", "prog", "block", "idle"] as const).map((k) => (
@@ -3258,28 +3395,38 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       <path className={`sb-arr-${k}`} d="M0,1 L7,4 L0,7 Z" />
                     </marker>
                   ))}
-                  <marker id="sb-arr-preview-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                  <marker id="sb-arr-selected" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto">
                     <path className="sb-arr-prog" d="M0,1 L7,4 L0,7 Z" />
-                  </marker>
-                  <marker id="sb-arr-preview-bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-                    <path className="sb-arr-block" d="M0,1 L7,4 L0,7 Z" />
                   </marker>
                 </defs>
                 {layout.depArcs.map((a) => {
                   const isPickedArc = pickedArc?.from === a.from && pickedArc?.to === a.to;
-                  const focused = isPickedArc || hovered === a.from || hovered === a.to || picked === a.from || picked === a.to;
+                  const isReconnecting = arcDrag?.from === a.from && arcDrag?.to === a.to;
+                  const focused = isPickedArc || isReconnecting || hovered === a.from || hovered === a.to || picked === a.from || picked === a.to;
                   if (a.cross && !showCrossArcs && !focused) return null;
                   const crossKind = a.kind === "done" ? "done" : "block";
-                  const cls = a.cross
+                  const baseCls = a.cross
                     ? `sb-dep sb-dep-cross sb-dep-cross-${crossKind}${focused ? " sb-dep-lit" : ""}`
                     : `sb-dep sb-dep-${a.kind}${focused ? " sb-dep-lit" : ""}`;
-                  const marker = a.cross ? `url(#sb-arr-${crossKind})` : `url(#sb-arr-${a.kind})`;
+                  const cls = `${baseCls}${isPickedArc && !isReconnecting ? " sb-dep-selected" : ""}${isReconnecting ? " sb-dep-reconnecting" : ""}`;
+                  const marker =
+                    isPickedArc && !isReconnecting
+                      ? "url(#sb-arr-selected)"
+                      : a.cross
+                        ? `url(#sb-arr-${crossKind})`
+                        : `url(#sb-arr-${a.kind})`;
                   return (
                     <g key={a.id}>
+                      {isPickedArc && !isReconnecting && <path className="sb-dep-selected-halo" d={a.d} />}
                       <path className={cls} d={a.d} markerEnd={marker} />
                       <path
                         className="sb-dep-hit"
                         d={a.d}
+                        data-testid={`ic-dep-arc-${a.from}-${a.to}`}
+                        data-arc-from={a.from}
+                        data-arc-to={a.to}
+                        data-arc-selected={isPickedArc ? "1" : "0"}
+                        onPointerDown={(ev) => ev.stopPropagation()}
                         onClick={(ev) => {
                           ev.stopPropagation();
                           const r = desk.current?.getBoundingClientRect();
@@ -3291,25 +3438,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                             from: a.from,
                             to: a.to,
                             x: Math.min(ev.clientX - r.left, r.width - 260),
-                            y: Math.min(ev.clientY - r.top, r.height - 140),
+                            y: Math.min(ev.clientY - r.top, r.height - 160),
                           });
                         }}
                       />
                     </g>
                   );
                 })}
-                {depDrag && (() => {
-                  const invalid = depDrag.check !== null && !depDrag.check.ok;
-                  const a = depDrag.port === "out" ? depDrag.startWorld : depDrag.pointerWorld;
-                  const b = depDrag.port === "out" ? depDrag.pointerWorld : depDrag.startWorld;
-                  return (
-                    <path
-                      className={`sb-dep-preview${invalid ? " sb-dep-preview-bad" : ""}`}
-                      d={previewCurve(a, b)}
-                      markerEnd={invalid ? "url(#sb-arr-preview-bad)" : "url(#sb-arr-preview-ok)"}
-                    />
-                  );
-                })()}
               </svg>
             )}
             {layout.lineageArcs.length > 0 && (
@@ -3388,6 +3523,19 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     ? " sb-drop-valid"
                     : " sb-drop-invalid"
                   : "";
+                const isArcFixed =
+                  !!arcDrag && ((arcDrag.endpoint === "from" && arcDrag.to === id) || (arcDrag.endpoint === "to" && arcDrag.from === id));
+                const isArcHover = !!arcDrag && arcDrag.hoverTargetId === id;
+                const arcDropCls = isArcHover
+                  ? arcDrag!.check?.ok
+                    ? arcDrag!.check.unchanged
+                      ? ""
+                      : " sb-drop-valid"
+                    : " sb-drop-invalid"
+                  : "";
+                const activeEligible = arcDrag?.eligibleIds ?? depDrag?.eligibleIds ?? null;
+                const isEligibleTarget = !!activeEligible && activeEligible.has(id);
+                const eligibleCls = !isDepHover && !isArcHover && isEligibleTarget ? " sb-drop-eligible" : "";
                 const isSeqDragging = seqDrag?.featureId === id;
                 const isSeqHover = seqDrag?.target?.kind === "feature" && seqDrag.target.targetId === id;
                 const seqDropCls = isSeqHover
@@ -3399,7 +3547,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   : "";
                 const tileClass =
                   `sb-tile sb-tile-in-host sb-s-${c.state}${isDropped ? " sb-dropped" : ""}${waiting && !isDropped ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}` +
-                  `${isDepSource ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${depDropCls}${seqDropCls}${busy}${pencil}${on}`;
+                  `${isDepSource || isArcFixed ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${eligibleCls}${depDropCls}${arcDropCls}${seqDropCls}${busy}${pencil}${on}`;
                 const tileBody = (
                   <>
                     <span className="sb-tile-row">
@@ -3457,8 +3605,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 return (
                   <div
                     key={id}
-                    className={`sb-tile-host${depDrag ? " sb-tile-host-linking" : ""}`}
+                    className={`sb-tile-host${depDrag || arcDrag ? " sb-tile-host-linking" : ""}`}
                     data-work-id={id}
+                    data-eligible-target={isEligibleTarget ? "1" : undefined}
                     style={{ left: s.x, top: s.y, width: s.w ?? TILE_W, height: s.h ?? TILE_H }}
                     onMouseEnter={() => setHovered(id)}
                     onMouseLeave={() => setHovered((h) => (h === id ? null : h))}
@@ -3721,6 +3870,95 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               }
               return cardBtn;
             })}
+            {(() => {
+              const selectedArc = pickedArc
+                ? layout.depArcs.find((a) => a.from === pickedArc.from && a.to === pickedArc.to) ?? null
+                : null;
+              if (!selectedArc && !depDrag && !arcDrag) return null;
+              return (
+                <svg className="sb-deps sb-deps-overlay">
+                  <defs>
+                    <marker id="sb-arr-preview-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                      <path className="sb-arr-prog" d="M0,1 L7,4 L0,7 Z" />
+                    </marker>
+                    <marker id="sb-arr-preview-bad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                      <path className="sb-arr-block" d="M0,1 L7,4 L0,7 Z" />
+                    </marker>
+                  </defs>
+                  {selectedArc && !arcDrag && !depDrag && (
+                    <>
+                      <g
+                        className="sb-dep-handle"
+                        data-testid="ic-arc-handle-from"
+                        data-arc-endpoint="from"
+                        role="button"
+                        aria-label="Drag to reassign prerequisite"
+                        onPointerDown={(ev) => startArcEndpointDrag(ev, selectedArc, "from")}
+                      >
+                        <title>Drag to reassign prerequisite</title>
+                        <circle className="sb-dep-handle-hit" cx={selectedArc.a.x} cy={selectedArc.a.y} r={13} />
+                        <circle className="sb-dep-handle-ring" cx={selectedArc.a.x} cy={selectedArc.a.y} r={9.5} />
+                        <circle className="sb-dep-handle-dot" cx={selectedArc.a.x} cy={selectedArc.a.y} r={6} />
+                      </g>
+                      <g
+                        className="sb-dep-handle"
+                        data-testid="ic-arc-handle-to"
+                        data-arc-endpoint="to"
+                        role="button"
+                        aria-label="Drag to reassign dependent"
+                        onPointerDown={(ev) => startArcEndpointDrag(ev, selectedArc, "to")}
+                      >
+                        <title>Drag to reassign dependent</title>
+                        <circle className="sb-dep-handle-hit" cx={selectedArc.b.x} cy={selectedArc.b.y} r={13} />
+                        <circle className="sb-dep-handle-ring" cx={selectedArc.b.x} cy={selectedArc.b.y} r={9.5} />
+                        <circle className="sb-dep-handle-dot" cx={selectedArc.b.x} cy={selectedArc.b.y} r={6} />
+                      </g>
+                    </>
+                  )}
+                  {depDrag && (() => {
+                    const invalid = depDrag.check !== null && !depDrag.check.ok;
+                    const a = depDrag.port === "out" ? depDrag.startWorld : depDrag.pointerWorld;
+                    const b = depDrag.port === "out" ? depDrag.pointerWorld : depDrag.startWorld;
+                    return (
+                      <>
+                        <path
+                          className={`sb-dep-preview${invalid ? " sb-dep-preview-bad" : ""}`}
+                          d={previewCurve(a, b)}
+                          markerEnd={invalid ? "url(#sb-arr-preview-bad)" : "url(#sb-arr-preview-ok)"}
+                        />
+                        <circle
+                          className={`sb-dep-handle-live${invalid ? " sb-dep-handle-live-bad" : ""}`}
+                          cx={depDrag.pointerWorld.x}
+                          cy={depDrag.pointerWorld.y}
+                          r={5.5}
+                        />
+                      </>
+                    );
+                  })()}
+                  {arcDrag && (() => {
+                    const invalid = arcDrag.check !== null && !arcDrag.check.ok;
+                    const a = arcDrag.endpoint === "from" ? arcDrag.pointerWorld : arcDrag.fixedWorld;
+                    const b = arcDrag.endpoint === "from" ? arcDrag.fixedWorld : arcDrag.pointerWorld;
+                    return (
+                      <>
+                        <path
+                          className={`sb-dep-preview${invalid ? " sb-dep-preview-bad" : ""}`}
+                          d={previewCurve(a, b)}
+                          markerEnd={invalid ? "url(#sb-arr-preview-bad)" : "url(#sb-arr-preview-ok)"}
+                        />
+                        <circle className="sb-dep-handle-anchor" cx={arcDrag.fixedWorld.x} cy={arcDrag.fixedWorld.y} r={4.5} />
+                        <circle
+                          className={`sb-dep-handle-live${invalid ? " sb-dep-handle-live-bad" : ""}`}
+                          cx={arcDrag.pointerWorld.x}
+                          cy={arcDrag.pointerWorld.y}
+                          r={6}
+                        />
+                      </>
+                    );
+                  })()}
+                </svg>
+              );
+            })()}
             {b && layout.brainstormPills.map((pill) => {
               const ask = b.asks[pill.id];
               if (!ask) return null;
@@ -4859,7 +5097,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           />
         );
       })()}
-      {pickedArc && plan && (() => {
+      {pickedArc && !arcDrag && plan && (() => {
         const fromCard = plan.cards[pickedArc.from];
         const toCard = plan.cards[pickedArc.to];
         if (!fromCard || !toCard) return null;
@@ -4876,6 +5114,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               <span aria-hidden="true"> → </span>
               <strong>{toCard.title}</strong>
             </div>
+            <div className="sb-arc-hint">Drag either endpoint handle to reassign</div>
             <div className="sb-arc-actions">
               {reversible && (
                 <button
@@ -4907,6 +5146,38 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 Remove link
               </button>
             </div>
+          </div>
+        );
+      })()}
+      {arcDrag && plan && (() => {
+        let label =
+          arcDrag.endpoint === "from"
+            ? "Drop on a highlighted feature to reassign prerequisite"
+            : "Drop on a highlighted feature to reassign dependent";
+        let bad = false;
+        let ok = false;
+        if (arcDrag.check) {
+          if (arcDrag.check.ok) {
+            if (arcDrag.check.unchanged) {
+              label = "Keep current connection";
+            } else {
+              const pre = plan.cards[arcDrag.check.newPrereqId]?.title ?? "Prerequisite";
+              const dep = plan.cards[arcDrag.check.newDependentId]?.title ?? "Dependent";
+              label = `Reassign: ${pre} → ${dep}`;
+              ok = true;
+            }
+          } else {
+            label = arcDrag.check.message;
+            bad = true;
+          }
+        }
+        return (
+          <div
+            className={`sb-drag-pill${bad ? " sb-drag-pill-bad" : ok ? " sb-drag-pill-ok" : ""}`}
+            data-testid="ic-drag-pill"
+            style={{ left: arcDrag.pointerClient.x + 14, top: arcDrag.pointerClient.y + 14 }}
+          >
+            {label}
           </div>
         );
       })()}
