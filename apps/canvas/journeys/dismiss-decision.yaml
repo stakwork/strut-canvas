@@ -15,7 +15,7 @@ steps:
   - fill: { selector: "[data-testid='ic-start-brainstorm-input']", value: "Should we enable offline mode" }
   - tap: { selector: "[data-testid='ic-start-brainstorm-submit']" }
   - expect: { selector: ["[data-testid='ic-brainstorm-spatial']"], text: ["Should we enable offline mode?", "Dismiss"], no_errors: true }
-  - tap: { selector: "[aria-label='Close the chat']" }
+  - tap: { selector: "[aria-label='Close']" }
   - tap: "+ Option"
   - fill: { selector: "[data-testid='ic-bs-inline-option-title']", value: "Cache reads locally" }
   - fill: { selector: "[data-testid='ic-bs-inline-option-feature']", value: "Local read cache" }

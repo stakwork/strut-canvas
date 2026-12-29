@@ -10,21 +10,21 @@ opens: [Initiative, Milestone, Feature, Product, Subsystem]
 grants:
   # ops: every change a person makes. implement: Implement on a feature. summarize: Summarize on a recorded
   # call that has no summary. hand-over: Ask Jamie on a call's action item marks it started.
-  # orchestrator, job, builder: strut/jamie's Thread, compiled in, launches and follows these.
-  workflows: [stadeum/canvas/ops, stadeum/canvas/implement, stadeum/canvas/summarize, stadeum/canvas/hand-over, orchestrator, job, builder]
+  # orchestrator, job, builder, prd-choice-points: strut/jamie's JamieEmbed launches and follows these.
+  workflows: [stadeum/canvas/ops, stadeum/canvas/implement, stadeum/canvas/summarize, stadeum/canvas/hand-over, orchestrator, job, builder, prd-choice-points]
   steps:
     # Reads: the plan, its brainstorms and why, the links among them, and the change feed.
     - graph/find
     - graph/graph-edges
     - graph/changes
     - stadeum/canvas/schematic-flows
-    # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), the viewer's Jamie conversations here, and linkable chats/jobs.
+    # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), and linkable chats/jobs.
     - stadeum/canvas/brainstorm-tree
     - stadeum/canvas/work
-    - stadeum/canvas/threads
     - stadeum/canvas/linkable
-    # A card's work: the viewer's own chats (and every job) linked to it, and a person linking or unlinking one.
+    # A card's work and strut/jamie's JamieEmbed conversations.
     - conversation/list
+    - conversation/get
     - stadeum/canvas/link
     # A recorded call's transcript: the lines voice stored, or an older call's rebuilt from the scribe's turns.
     - stadeum/canvas/transcript
@@ -47,10 +47,12 @@ grants:
     - graph/graph-get-batched
     - graph/graph-neighbors
     - job/get
+    - job/plan
     - job/updates
     - job/verify
     - app/claims
     - journeys/claims
+    - knowledge/test-result
     - sheets/get-values
     - git/pull-request-status
     - git/merge-pull-request

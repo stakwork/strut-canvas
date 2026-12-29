@@ -1,0 +1,16 @@
+claim: A person sees the Jamie bottom trigger bar on the canvas, sees the place chip update when selecting a node, expands Jamie into a floating left sidebar, collapses it back, and sends a message cleanly
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { selector: ["[data-testid='jamie-bar']"], text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { selector: ["[data-testid='jamie-bar']"], text: ["New initiative"], no_errors: true }
+  - tap: { selector: "[aria-label='Open chat']" }
+  - expect: { selector: ["[data-testid='jamie-embed'][data-layout='left-sidebar']"], text: ["New initiative"], no_errors: true }
+  - tap: { selector: "[aria-label='Close']" }
+  - expect: { selector: ["[data-testid='jamie-bar']"], no_errors: true }
+  - fill: { selector: "[data-testid='jamie-bar'] input[aria-label='Message Jamie']", value: "Hello Jamie from the canvas" }
+  - press: Enter
+  - expect: { selector: ["[data-testid='jamie-embed'][data-layout='left-sidebar']"], text: ["Hello Jamie from the canvas"], no_errors: true }

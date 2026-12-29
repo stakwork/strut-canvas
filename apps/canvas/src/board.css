@@ -3,6 +3,45 @@
    blue = in progress, green = done, amber = blocked or needs you.
    Pencil (dashed, faint) = written by an agent, accepted by nobody.
    Handwriting = what a person put on the canvas. */
+:root,
+.dark,
+[data-theme="dark"] {
+  --background: #fbf6e8;
+  --foreground: #2b241b;
+  --card: #fbf6e8;
+  --card-foreground: #2b241b;
+  --popover: #fbf6e8;
+  --popover-foreground: #2b241b;
+  --primary: #2b241b;
+  --primary-foreground: #fbf6e8;
+  --secondary: #efe6d2;
+  --secondary-foreground: #2b241b;
+  --muted: #efe6d2;
+  --muted-foreground: #766f61;
+  --accent: #efe6d2;
+  --accent-foreground: #2b241b;
+  --border: #e0d4bb;
+  --input: #e0d4bb;
+  --ring: #8a5a2b;
+  --color-background: #fbf6e8;
+  --color-foreground: #2b241b;
+  --color-card: #fbf6e8;
+  --color-card-foreground: #2b241b;
+  --color-popover: #fbf6e8;
+  --color-popover-foreground: #2b241b;
+  --color-primary: #2b241b;
+  --color-primary-foreground: #fbf6e8;
+  --color-secondary: #efe6d2;
+  --color-secondary-foreground: #2b241b;
+  --color-muted: #efe6d2;
+  --color-muted-foreground: #766f61;
+  --color-accent: #efe6d2;
+  --color-accent-foreground: #2b241b;
+  --color-border: #e0d4bb;
+  --color-input: #e0d4bb;
+  --color-ring: #8a5a2b;
+}
+
 .sb {
   --sb-desk: #d9ccb4;
   --sb-paper: #fbf6e8;
@@ -497,7 +536,7 @@ button.sb-edit:hover, button.sb-edit:focus-visible, div.sb-edit:hover, div.sb-ed
   padding: 8px 4px;
 }
 
-/* Jamie: a bar on the desk, opening strut/jamie's own thread in a panel. */
+/* Jamie: a bar on the desk, opening strut/jamie's JamieEmbed in a floating left sidebar. */
 .sb-jbar { position: absolute; bottom: 14px; z-index: 4; display: grid; gap: 8px; width: min(640px, calc(100% - 32px)); transform: translateX(-50%); cursor: default; pointer-events: none; }
 .sb-jbar > * { pointer-events: auto; }
 .sb-jchips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
@@ -507,28 +546,18 @@ button.sb-jchip:hover { color: var(--sb-ink); }
 .sb-jquiet { max-width: 100%; overflow: hidden; background: color-mix(in srgb, var(--sb-paper) 70%, transparent); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
 .sb-jfield { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 7px 8px; border-radius: 26px; background: var(--sb-paper); box-shadow: var(--sb-shadow); }
 .sb-jfield > .sb-need { padding: 0 10px; }
-.sb-jfield textarea { flex: 1; min-width: 0; max-height: none; padding: 8px 14px; border: 1px solid var(--sb-line); border-radius: 20px; outline: none; background: color-mix(in srgb, var(--sb-paper) 55%, #fff); color: var(--sb-ink); font: 15px/1.35 ui-sans-serif, system-ui, sans-serif; resize: none; user-select: text; }
-.sb-jfield textarea:focus { border-color: var(--sb-grain); }
-.sb-jamie { position: absolute; left: 12px; top: calc(var(--sb-top-b, 52px) + 12px); bottom: 12px; z-index: 6; display: flex; flex-direction: column; width: min(420px, calc(100% - 24px)); overflow: hidden; border-radius: 16px; box-shadow: var(--sb-shadow), 0 12px 32px rgba(0, 0, 0, 0.18); cursor: default; user-select: text; }
-/* The thread is strut/jamie's, drawn in shadcn's tokens: give them the desk's paper here, whatever the host's theme. */
-.sb-jamie {
-  color-scheme: light;
-  --background: var(--sb-paper); --foreground: var(--sb-ink);
-  --card: var(--sb-paper); --card-foreground: var(--sb-ink);
-  --popover: var(--sb-paper); --popover-foreground: var(--sb-ink);
-  --primary: var(--sb-ink); --primary-foreground: var(--sb-paper);
-  --secondary: var(--sb-edge); --secondary-foreground: var(--sb-ink);
-  --muted: var(--sb-edge); --muted-foreground: var(--sb-muted);
-  --accent: var(--sb-edge); --accent-foreground: var(--sb-ink);
-  --border: var(--sb-line); --input: var(--sb-line); --ring: var(--sb-road);
-  --color-background: var(--sb-paper); --color-foreground: var(--sb-ink);
-  --color-card: var(--sb-paper); --color-card-foreground: var(--sb-ink);
-  --color-popover: var(--sb-paper); --color-popover-foreground: var(--sb-ink);
-  --color-primary: var(--sb-ink); --color-primary-foreground: var(--sb-paper);
-  --color-secondary: var(--sb-edge); --color-secondary-foreground: var(--sb-ink);
-  --color-muted: var(--sb-edge); --color-muted-foreground: var(--sb-muted);
-  --color-accent: var(--sb-edge); --color-accent-foreground: var(--sb-ink);
-  --color-border: var(--sb-line); --color-input: var(--sb-line); --color-ring: var(--sb-road);
+.sb-jamie { position: absolute; left: 12px; top: calc(var(--sb-top-b, 52px) + 12px); bottom: 12px; z-index: 6; display: flex; flex-direction: column; width: min(420px, calc(100% - 24px)); overflow: hidden; border-radius: 16px; border: 1px solid var(--sb-line); box-shadow: var(--sb-shadow), 0 12px 32px rgba(0, 0, 0, 0.18); cursor: default; user-select: text; background: var(--sb-paper); color: var(--sb-ink); }
+.sb-jamie-paper { color-scheme: light; }
+.sb-jbar .jamie-bar {
+  background: var(--sb-paper);
+  border-color: var(--sb-line);
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-ink);
+}
+.sb-jamie .jamie-left-sidebar {
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
   background: var(--sb-paper);
   color: var(--sb-ink);
 }
@@ -554,72 +583,6 @@ button.sb-jchip:hover { color: var(--sb-ink); }
   background: #f4e5cd;
   border: 1px solid #e6c89a;
 }
-.sb-jamie-head { position: relative; z-index: 20; display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--sb-line); background: var(--sb-paper); color: var(--sb-ink); }
-.sb-jamie-head strong { flex: 1; min-width: 0; font: 600 16px var(--sb-serif); }
-.sb-jamie-head .sb-btn:disabled { opacity: 0.4; cursor: default; }
-.sb-jamie-chats-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
-.sb-jamie-chats-btn { display: inline-flex; align-items: center; gap: 5px; }
-.sb-jamie-chats-btn.is-hovered { background: var(--sb-edge); }
-.sb-chats-badge-count {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px;
-  background: #c85a32; color: #ffffff;
-  font-size: 11px; font-weight: 600; line-height: 1; flex-shrink: 0;
-}
-.sb-chats-badge-spinner {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 15px; height: 15px; flex-shrink: 0;
-}
-.sb-chats-badge-spinner svg { animation: sb-chats-spin 0.9s linear infinite; }
-@keyframes sb-chats-spin { to { transform: rotate(360deg); } }
-.sb-chats-popover {
-  position: absolute; top: calc(100% + 2px); right: 12px; z-index: 30;
-  width: min(288px, calc(100% - 24px));
-  background: #fdfaf0; border: 1px solid #d8ceb7; border-radius: 11px;
-  box-shadow: 0 8px 24px rgba(42, 36, 28, 0.12);
-  color: var(--sb-ink);
-}
-.sb-chats-popover::before {
-  content: ""; position: absolute; left: 0; right: 0; top: -10px; height: 10px;
-}
-.sb-chats-popover-inner { overflow: hidden; border-radius: 10px; }
-.sb-chats-popover-head {
-  padding: 8px 12px 6px; font-size: 11px; font-weight: 600; color: var(--sb-muted);
-  border-bottom: 1px solid #ebe3cf;
-  display: flex; justify-content: space-between; align-items: center;
-}
-.sb-chats-popover-list { max-height: 240px; overflow-y: auto; }
-.sb-chats-popover-item {
-  width: 100%; padding: 8px 12px; border: 0; border-bottom: 1px solid #f0e9d8;
-  background: transparent; text-align: left; cursor: pointer;
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  transition: background-color 120ms ease;
-}
-.sb-chats-popover-item:last-of-type { border-bottom: none; }
-.sb-chats-popover-item:hover, .sb-chats-popover-item:focus-visible { background: #f3ecda; outline: none; }
-.sb-chats-popover-title {
-  font-size: 12.5px; font-weight: 500; color: var(--sb-ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1;
-}
-.sb-chats-popover-status {
-  font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-  white-space: nowrap; flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
-}
-.sb-chats-popover-status.is-reply { background: #f6e1d7; color: #a4411e; }
-.sb-chats-popover-status.is-done { background: #e1efe4; color: #2f6f44; }
-.sb-chats-popover-status.is-running { background: #efe8d4; color: #5c5344; }
-.sb-chats-popover-foot {
-  padding: 7px 12px; background: #f7f2e2; border-top: 1px solid #ebe3cf;
-  font-size: 11.5px; font-weight: 500; color: var(--sb-muted);
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
-}
-.sb-chats-popover-all {
-  border: 0; background: transparent; padding: 0; cursor: pointer;
-  font: inherit; color: var(--sb-ink); white-space: nowrap;
-}
-.sb-chats-popover-all:hover { text-decoration: underline; }
-.sb-jamie-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.sb-jamie-note { margin: 0; padding: 16px; }
 
 /* The brainstorm tree: questions hang off what they are about, options branch off an opened question,
    follow-ups hang off the option that leads to them. Amber = open, green = decided / chosen, faint = passed over. */
@@ -912,7 +875,7 @@ button.sb-jchip:hover { color: var(--sb-ink); }
 .lg-pop input { font: 14px ui-sans-serif, system-ui, sans-serif; padding: 5px 8px; border: 1px solid var(--sb-grain, #ccc); border-radius: 6px; background: transparent; color: inherit; }
 .lg-row { display: flex; justify-content: flex-end; gap: 6px; }
 .lg-mark { margin-left: 1px; font-size: 8px; color: var(--sb-muted, #8a6d1d); vertical-align: super; line-height: 0; user-select: none; }
-.sb-jfield textarea, .sb-jamie-body { overscroll-behavior: contain; }
+.sb-jamie { overscroll-behavior: contain; }
 
 /* Lingo in the transcript: the replaced word struck through, the right word on light yellow. */
 .lg-fix { cursor: pointer; }

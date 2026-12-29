@@ -2729,7 +2729,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // What a look can check that the page's text cannot say.
   useEffect(() => {
     (window as unknown as { __boardDebug?: unknown }).__boardDebug = () => {
-      const jt = document.querySelector<HTMLElement>('[data-testid="ic-jamie-thread"]');
+      const jt = document.querySelector<HTMLElement>('[data-testid="jamie-embed"], [data-testid="ic-jamie-thread"]');
       return {
       board: boardKey,
       mode: inBrainstorm ? "brainstorm" : "map",

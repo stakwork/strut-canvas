@@ -35,7 +35,12 @@ import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { isFirstPartyDecideError } from "../lib/jamie";
+
+/** True when `proposal/decide` was refused by Strut's first-party app gate. */
+function isFirstPartyDecideError(message: string | undefined | null): boolean {
+  if (!message) return false;
+  return /strut's own app|person's decision/i.test(message);
+}
 
 const STATUS_META: Record<ProposalStatus, { label: string; tone: Tone }> = {
   pending: { label: "Waiting on you", tone: "attention" },

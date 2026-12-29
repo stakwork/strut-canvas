@@ -15,7 +15,7 @@ steps:
   - fill: { selector: "[data-testid='ic-start-brainstorm-input']", value: "How should admins sign in" }
   - tap: { selector: "[data-testid='ic-start-brainstorm-submit']" }
   - expect: { selector: ["[data-testid='ic-brainstorm-spatial']", "[data-testid='ic-jamie']"], text: ["How should admins sign in?", "Back to map"], no_text: ["Downstream preview", "Create feature cards", "Add first option", "Draft with Jamie"], no_errors: true }
-  - tap: { selector: "[aria-label='Close the chat']" }
+  - tap: { selector: "[aria-label='Close']" }
   - tap: "+ Option"
   - expect: { selector: ["[data-testid='ic-bs-inline-option']"], text: ["New option", "Cancel", "Add option"], no_errors: true }
   - fill: { selector: "[data-testid='ic-bs-inline-option-title']", value: "WebAuthn passkey" }
