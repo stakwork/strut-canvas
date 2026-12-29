@@ -60,6 +60,7 @@ export function SchematicView({
   schematic,
   plan,
   contributorsByGoal,
+  workingGoalIds,
   onHome,
   onSelectProduct,
   onSelectSubsystem,
@@ -72,6 +73,7 @@ export function SchematicView({
   schematic: SchematicData;
   plan: Plan;
   contributorsByGoal?: Record<string, readonly Contributor[]>;
+  workingGoalIds?: ReadonlySet<string>;
   onHome: () => void;
   onSelectProduct: (productId: string) => void;
   onSelectSubsystem: (subsystemId: string, highlightId?: string) => void;
@@ -450,16 +452,19 @@ export function SchematicView({
                 const blocked = initCards.filter((c) => c.state === "block").length;
                 const done = initCards.filter((c) => c.state === "done").length;
                 const planned = initCards.filter((c) => c.state === "idle").length;
+                const hasActiveJob = !!workingGoalIds && initCards.some((c) => workingGoalIds.has(c.id));
 
                 return (
                   <button
                     key={sub.id}
                     type="button"
-                    className={`sc-area-card is-${sub.state}`}
+                    className={`sc-area-card is-${sub.state}${hasActiveJob ? " sb-working" : ""}`}
                     data-testid={`ic-subsystem-card-${sub.ref || idx + 1}`}
+                    data-active-job={hasActiveJob ? "true" : undefined}
                     style={{ left: x, top: y, width: w, height: h }}
                     onClick={() => onSelectSubsystem(sub.id)}
                   >
+                    {hasActiveJob && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                     <div>
                       <div className="sc-ic-head">
                         <span className="sc-ic-ref">{sub.ref || `S${idx + 1}`}</span>
@@ -717,6 +722,7 @@ export function SchematicView({
                     .filter(Boolean);
                   const prio = cardPriority(card);
                   const contribs = contributorsByGoal?.[card.id] ?? [];
+                  const hasActiveJob = !!workingGoalIds?.has(card.id);
                   return (
                     <div
                       key={card.id}
@@ -725,8 +731,9 @@ export function SchematicView({
                     >
                       <button
                         type="button"
-                        className={`sc-init-node is-${card.state}`}
+                        className={`sc-init-node is-${card.state}${hasActiveJob ? " sb-working" : ""}`}
                         data-testid={`ic-schematic-init-${card.id}`}
+                        data-active-job={hasActiveJob ? "true" : undefined}
                         style={{ left: 0, top: 0, width: "100%", height: "100%" }}
                         onMouseEnter={() => setHoveredInitId(card.id)}
                         onMouseLeave={() => setHoveredInitId((cur) => (cur === card.id ? null : cur))}
@@ -738,6 +745,7 @@ export function SchematicView({
                           })
                         }
                       >
+                        {hasActiveJob && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                         <div className="sc-ic-head">
                           <span className="sc-meta">
                             {prio && (

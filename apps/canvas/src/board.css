@@ -74,9 +74,8 @@
 .sb-tile .sb-title { -webkit-line-clamp: 2; font: 500 12px/1.3 ui-sans-serif, system-ui, sans-serif; }
 .sb-tile .sb-title.ic-hand { font: 400 15px/1.15 var(--sb-hand); }
 .sb-tile.sb-s-done { border: 1.5px solid var(--sb-done); background: color-mix(in srgb, var(--sb-done) 16%, var(--sb-paper)); }
-.sb-tile.sb-s-prog { border: 1.5px solid var(--sb-prog); background: var(--sb-paper); box-shadow: var(--sb-shadow); animation: sb-build 1.8s ease-in-out infinite; }
+.sb-tile.sb-s-prog { border: 1.5px solid var(--sb-prog); background: var(--sb-paper); box-shadow: var(--sb-shadow); }
 .sb-tile.sb-s-block { border: 1.5px solid var(--sb-block); background: var(--sb-paper); }
-@keyframes sb-build { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--sb-prog) 22%, transparent); } }
 /* How many jobs or links a feature has: the work is a press away, in its details. */
 .ic-badge { position: absolute; right: -7px; top: -7px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--sb-ink); color: var(--sb-paper); font: 600 11px/18px ui-sans-serif, system-ui, sans-serif; text-align: center; }
 
@@ -252,7 +251,50 @@ button.sb-edit:hover, button.sb-edit:focus-visible, div.sb-edit:hover, div.sb-ed
 .sb-sticky.sb-on { outline: 2px solid var(--sb-road); outline-offset: 2px; }
 .sb-sticky:focus-visible { outline: 2px solid var(--sb-prog); outline-offset: 2px; }
 .sb-need { color: var(--sb-block); font-weight: 600; }
-.sb-working { animation: sb-build 1.8s ease-in-out infinite; }
+/* Subtle pulsing top line on boxes with active jobs: glides smoothly back and forth
+   without competing with card typography when several boxes are active at once. */
+.sb-active-bar {
+  position: absolute;
+  top: 0;
+  left: var(--sb-bar-inset, 8px);
+  right: var(--sb-bar-inset, 8px);
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sb-prog) 14%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+.sb-active-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--sb-prog) 62%, transparent) 26%,
+    color-mix(in srgb, var(--sb-prog) 88%, transparent) 50%,
+    color-mix(in srgb, var(--sb-prog) 62%, transparent) 74%,
+    transparent 100%
+  );
+  animation: sb-active-sweep 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+@keyframes sb-active-sweep {
+  0% { transform: translateX(0%); opacity: 0.65; }
+  50% { opacity: 1; }
+  100% { transform: translateX(150%); opacity: 0.65; }
+}
+.sb-tile .sb-active-bar { height: 2.5px; --sb-bar-inset: 7px; }
+.sb-goal .sb-active-bar { --sb-bar-inset: 14px; }
+.ht-hero .sb-active-bar { height: 3px; --sb-bar-inset: 18px; }
+.ht-mini .sb-active-bar { height: 2.5px; --sb-bar-inset: 13px; }
+.sc-init-node .sb-active-bar,
+.sc-area-card .sb-active-bar { height: 3px; --sb-bar-inset: 10px; }
+.sb-pencil-card .sb-active-bar { display: none; }
 
 .sb-sep { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--sb-line); }
 .sb-count { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--sb-block); color: #fff; font-size: 11.5px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; box-sizing: border-box; }
@@ -648,9 +690,14 @@ button.sb-jchip:hover { color: var(--sb-ink); }
 .bt-entry .sb-title { font-size: 15px; color: var(--sb-road); }
 
 @media (prefers-reduced-motion: reduce) {
-  .sb-working { animation: none; }
+  .sb-active-bar::after {
+    animation: none;
+    width: 100%;
+    transform: none;
+    opacity: 0.55;
+    background: color-mix(in srgb, var(--sb-prog) 55%, transparent);
+  }
   .sb-world.sb-fly, .sb-menu { transition: none; animation: none; }
-  .sb-tile.sb-s-prog { animation: none; }
 }
 
 /* Presented (`present: <job>`): live call canvas. Humans have full navigation and editing control;
@@ -4201,6 +4248,7 @@ button.bs-out-item:hover {
 }
 
 .ht-hero {
+  position: relative;
   width: min(560px, 100%);
   box-sizing: border-box;
   background: var(--sb-paper);
@@ -4387,6 +4435,7 @@ button.bs-out-item:hover {
   gap: 12px;
 }
 .ht-mini {
+  position: relative;
   width: 100%;
   box-sizing: border-box;
   background: rgba(250, 246, 238, 0.88);

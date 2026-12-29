@@ -389,6 +389,7 @@ function collect(plan: Plan, goal: string): string[] {
 export interface LiveJob {
   job: string;
   title: string;
+  about?: string[];
 }
 
 /** The viewer's jobs that are working right now (`job/list`'s `busy`). */
@@ -399,8 +400,13 @@ export function useLiveJobs() {
     refetchInterval: 20_000,
     queryFn: async (): Promise<LiveJob[]> => {
       const r = await client.run("job/list", { limit: 50 }).catch(() => null);
-      const jobs = (r && typeof r === "object" ? (r as { jobs?: Array<{ job: string; title?: string; busy?: unknown }> }).jobs : null) ?? [];
-      return jobs.filter((j) => j.busy).map((j) => ({ job: j.job, title: j.title?.trim() || "Untitled job" }));
+      const jobs = (r && typeof r === "object" ? (r as { jobs?: Array<{ job: string; title?: string; busy?: unknown; about?: unknown }> }).jobs : null) ?? [];
+      return jobs
+        .filter((j) => j.busy)
+        .map((j) => {
+          const about = Array.isArray(j.about) ? j.about.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+          return { job: j.job, title: j.title?.trim() || "Untitled job", ...(about.length ? { about } : {}) };
+        });
     },
   });
 }

@@ -23,7 +23,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type CardJob, type SuggestedStatus } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type SuggestedStatus } from "./lib/read";
+import { activeGoalIdsFor, collectWorkingCards } from "./lib/activeJobs";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { ParallelTracksModal } from "./components/ParallelTracksModal";
@@ -758,31 +759,21 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const layout: MapLayout | null = mapped;
   const openAsks = useMemo(() => (plan && b ? openByGoal(plan, b) : {}), [plan, b]);
 
-  // The jobs and chats working on each card now: the build's (linked first, else guessed) and the viewer's
-  // running jobs that wrote a question about it.
-  const working = useMemo(() => {
-    const out = new Map<string, { job: string; title: string; kind?: "job" | "chat" }>();
-    for (const [card, jobs] of Object.entries(work?.jobs_by_ref ?? {})) {
-      const j = (jobs as CardJob[]).find((x) => x.state === "running");
-      if (j) out.set(card, { job: j.job, title: j.title, kind: "job" });
-    }
-    for (const [card, ls] of Object.entries(work?.links ?? {})) {
-      if (out.has(card)) continue;
-      const ch = ls.find((l) => l.kind === "chat" && l.state === "running");
-      if (ch) out.set(card, { job: ch.job ?? "", title: ch.title ?? ch.session ?? "Chat", kind: "chat" });
-    }
-    if (b && live.length) {
-      const busy = new Map(live.map((j) => [j.job, j.title]));
-      for (const [card, jobs] of Object.entries(jobsByCard(b))) {
-        const j = jobs.find((id) => busy.has(id));
-        if (j && !out.has(card)) out.set(card, { job: j, title: busy.get(j)!, kind: "job" });
-      }
-    }
-    return out;
-  }, [work, b, live]);
+  // The jobs and chats working on each card now: the build's (linked first, else guessed),
+  // live jobs linked via `about`, and the viewer's running jobs that wrote a question about it.
+  const working = useMemo(
+    () =>
+      collectWorkingCards({
+        work,
+        live,
+        brainstormJobs: b ? jobsByCard(b) : undefined,
+      }),
+    [work, b, live],
+  );
 
   const [heroFocusId, setHeroFocusId] = useState<string | null>(null);
   const workingKeys = useMemo(() => new Set(working.keys()), [working]);
+  const workingGoalIds = useMemo(() => activeGoalIdsFor(plan, workingKeys), [plan, workingKeys]);
   const ownedInitIds = useMemo(
     () => (schematic ? ownedScopeForViewer(schematic).initiativeIds : undefined),
     [schematic],
@@ -3494,7 +3485,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               if (!c) return null;
               const bsLit = bsConnectedCards.has(id) ? " bs-lineage-connected" : "";
               const cardBrainstorm = activeBrainstormForCard(activeBrainstorms, id);
-              const busy = (working.has(id) || cardBrainstorm ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "") + bsLit;
+              const isWorking = working.has(id) || !!cardBrainstorm;
+              const busy = (isWorking ? " sb-working" : "") + (lit.has(id) ? " sb-lit" : "") + bsLit;
               const pencil = c.pencil ? " sb-pencil-card" : "";
               const linkedN = linksOf(id).length;
               const sug = suggestedOf(c);
@@ -3550,6 +3542,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   `${isDepSource || isArcFixed ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${eligibleCls}${depDropCls}${arcDropCls}${seqDropCls}${busy}${pencil}${on}`;
                 const tileBody = (
                   <>
+                    {isWorking && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                     <span className="sb-tile-row">
                       {hasSeq && (
                         <span className="sb-step-num" data-testid="ic-tile-seq">
@@ -3616,6 +3609,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       type="button"
                       data-id={id}
                       data-work-id={id}
+                      data-active-job={isWorking ? "true" : undefined}
                       className={tileClass}
                       title={tileTitle}
                       onPointerDown={canLink ? (e) => startSeqDrag(e, id) : undefined}
@@ -3757,6 +3751,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   type="button"
                   data-id={id}
                   data-milestone-id={canDragMs ? id : undefined}
+                  data-active-job={isWorking ? "true" : undefined}
                   className={`sb-card sb-${c.role} sb-s-${c.state}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
                   style={useHost ? undefined : { left: s.x, top: s.y }}
                   aria-pressed={id === goal ? sheet : undefined}
@@ -3770,6 +3765,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   // On the home map an initiative opens on a second press: the first shows what it is.
                   onDoubleClick={() => c.role === "goal" && !goal && !c.pencil && (takeControl(), open(id))}
                 >
+                  {isWorking && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                   <span className="sb-meta">
                     {c.role === "group" && <i className={`sb-dot sb-s-${c.state}`} />}
                     {metaOf(plan, c)}
@@ -4626,6 +4622,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           schematic={schematic}
           plan={plan}
           contributorsByGoal={contributorsByCard}
+          workingGoalIds={workingGoalIds}
           onHome={() => {
             setSchematicView(null);
             setSchematicReturn(null);

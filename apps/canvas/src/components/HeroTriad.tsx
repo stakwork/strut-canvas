@@ -67,7 +67,13 @@ export function HeroTriad({
       style={inset ? { paddingLeft: inset + 28 } : undefined}
     >
       <div className="ht-inner">
-        <article className="ht-hero" data-testid="ic-hero-card" data-goal-id={activeHero.id}>
+        <article
+          className={`ht-hero${activeHero.hasLiveJob ? " sb-working" : ""}`}
+          data-testid="ic-hero-card"
+          data-goal-id={activeHero.id}
+          data-active-job={activeHero.hasLiveJob ? "true" : undefined}
+        >
+          {activeHero.hasLiveJob && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
           <div>
             <div className="ht-hero-top">
               <div className="ht-eyebrow ht-eyebrow-row">
@@ -158,9 +164,10 @@ export function HeroTriad({
             {minimized.map((item) => (
               <article
                 key={item.id}
-                className="ht-mini"
+                className={`ht-mini${item.hasLiveJob ? " sb-working" : ""}`}
                 data-testid="ic-hero-mini-card"
                 data-goal-id={item.id}
+                data-active-job={item.hasLiveJob ? "true" : undefined}
                 role="button"
                 tabIndex={0}
                 title="Click to focus in hero"
@@ -172,6 +179,7 @@ export function HeroTriad({
                   }
                 }}
               >
+                {item.hasLiveJob && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                 <div className="ht-mini-top">
                   <div className="ht-mini-head">
                     {item.priority && (
