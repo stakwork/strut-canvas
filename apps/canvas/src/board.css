@@ -537,7 +537,7 @@ button.sb-edit:hover, button.sb-edit:focus-visible, div.sb-edit:hover, div.sb-ed
 }
 
 /* Jamie: a bar on the desk, opening strut/jamie's JamieEmbed in a floating left sidebar. */
-.sb-jbar { position: absolute; bottom: 14px; z-index: 4; display: grid; gap: 8px; width: min(640px, calc(100% - 32px)); transform: translateX(-50%); cursor: default; pointer-events: none; }
+.sb-jbar { position: absolute; bottom: 14px; z-index: 8; display: grid; gap: 8px; width: min(640px, calc(100% - 32px)); transform: translateX(-50%); cursor: default; pointer-events: none; }
 .sb-jbar > * { pointer-events: auto; }
 .sb-jchips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .sb-jchip { padding: 5px 12px; border: 0; border-radius: 999px; background: var(--sb-paper); box-shadow: var(--sb-shadow); color: var(--sb-muted); font-size: 12px; font-weight: 500; }

@@ -2893,23 +2893,47 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const bsRootAbout = activeBsRoot?.about ?? (bsContextAsk ? b?.asks[asksAbove(b, bsContextAsk.id)[0] ?? bsContextAsk.id]?.about : null) ?? null;
   const subject = pickedCard && !pickedCard.pencil ? pickedCard.id : bsRootAbout && plan?.cards[bsRootAbout] ? bsRootAbout : null;
   const canvasJob = `Plan changes and brainstorms on these cards are a Canvas Planning job, written with the \`stadeum/canvas/canvas\` workflow (a brainstorm about a card is a Question about its ref_id).`;
-  const about = !plan
-    ? `On the Infinite Canvas: on the map of every initiative, nothing picked. ${canvasJob}`
-    : `On the Infinite Canvas: ${
-        [
-          pickedChoice
-            ? `looking at brainstorm option "${pickedChoice.text}" (ref_id ${pickedChoice.id})${activeBsRoot ? ` in brainstorm "${activeBsRoot.text}" (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
-            : bsContextAsk
-              ? `looking at the brainstorm question "${bsContextAsk.text}" (ref_id ${bsContextAsk.id})${activeBsRoot && activeBsRoot.id !== bsContextAsk.id ? ` (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
-              : subject
-                ? `looking at ${name(subject)}`
-                : "",
-          goal && goal !== subject ? `in ${name(goal)}` : !goal && !subject ? "on the map of every initiative, nothing picked" : "",
-        ]
-          .filter(Boolean)
-          .join(", ")
-      }. "This" and "it" mean ${pickedChoice ? `the option ${pickedChoice.id}` : bsContextAsk ? `the question ${bsContextAsk.id}` : subject ? `ref_id ${subject}` : "nothing in particular"}. ${canvasJob}`;
-  const subjectTitle = pickedChoice ? pickedChoice.text : bsContextAsk ? bsContextAsk.text : pickedCard ? pickedCard.title : null;
+  const schematicProd =
+    schematicView && schematic
+      ? schematicView.kind === "product"
+        ? schematic.productsById[schematicView.id] ?? null
+        : (schematic.products.find((p) => p.subsystemIds.includes(schematicView.id)) ?? null)
+      : null;
+  const schematicSub =
+    schematicView?.kind === "subsystem" && schematic
+      ? (schematic.subsystemsById[schematicView.id] ?? null)
+      : null;
+  const about = schematicSub
+    ? `On the Infinite Canvas: viewing subsystem "${schematicSub.name}" (ref_id ${schematicSub.id})${schematicProd ? ` in product "${schematicProd.name}" (ref_id ${schematicProd.id})` : ""} on the schematic view. "This" and "it" mean the subsystem ${schematicSub.id}. ${canvasJob}`
+    : schematicProd
+      ? `On the Infinite Canvas: viewing product "${schematicProd.name}" (ref_id ${schematicProd.id}) on the product schematic view. "This" and "it" mean the product ${schematicProd.id}. ${canvasJob}`
+      : !plan
+        ? `On the Infinite Canvas: on the map of every initiative, nothing picked. ${canvasJob}`
+        : `On the Infinite Canvas: ${
+            [
+              pickedChoice
+                ? `looking at brainstorm option "${pickedChoice.text}" (ref_id ${pickedChoice.id})${activeBsRoot ? ` in brainstorm "${activeBsRoot.text}" (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
+                : bsContextAsk
+                  ? `looking at the brainstorm question "${bsContextAsk.text}" (ref_id ${bsContextAsk.id})${activeBsRoot && activeBsRoot.id !== bsContextAsk.id ? ` (root ref_id ${activeBsRoot.id})` : ""}${subject ? ` about ${name(subject)}` : ""}`
+                  : subject
+                    ? `looking at ${name(subject)}`
+                    : "",
+              goal && goal !== subject ? `in ${name(goal)}` : !goal && !subject ? "on the map of every initiative, nothing picked" : "",
+            ]
+              .filter(Boolean)
+              .join(", ")
+          }. "This" and "it" mean ${pickedChoice ? `the option ${pickedChoice.id}` : bsContextAsk ? `the question ${bsContextAsk.id}` : subject ? `ref_id ${subject}` : "nothing in particular"}. ${canvasJob}`;
+  const subjectTitle = schematicSub
+    ? schematicSub.name
+    : schematicProd
+      ? schematicProd.name
+      : pickedChoice
+        ? pickedChoice.text
+        : bsContextAsk
+          ? bsContextAsk.text
+          : pickedCard
+            ? pickedCard.title
+            : null;
   const decideOne = async (id: string, action: "accept" | "reject") => {
     const t = toast.loading(action === "accept" ? "Accepting" : "Rejecting");
     const problem = await decide(id, action);
@@ -4445,7 +4469,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         ask={jamieAsk}
         onTurnSettled={handleBrainstormTurnSettled}
         focusJob={focusJob}
-        shift={inset}
+        shift={schematicView ? 0 : inset}
         restoredThread={restoredJamieThread}
         onThreadChange={(session) => {
           if (jamieThreadRef.current !== session) {
