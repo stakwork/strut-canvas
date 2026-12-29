@@ -258,42 +258,42 @@ button.sb-edit:hover, button.sb-edit:focus-visible, div.sb-edit:hover, div.sb-ed
   top: 0;
   left: var(--sb-bar-inset, 8px);
   right: var(--sb-bar-inset, 8px);
-  height: 3px;
+  height: 3.5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--sb-prog) 14%, transparent);
+  background: color-mix(in srgb, var(--sb-prog) 18%, transparent);
   overflow: hidden;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
 }
 .sb-active-bar::after {
   content: "";
   position: absolute;
   top: 0;
   left: 0;
-  width: 40%;
+  width: 38%;
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    color-mix(in srgb, var(--sb-prog) 62%, transparent) 26%,
-    color-mix(in srgb, var(--sb-prog) 88%, transparent) 50%,
-    color-mix(in srgb, var(--sb-prog) 62%, transparent) 74%,
+    color-mix(in srgb, var(--sb-prog) 68%, transparent) 24%,
+    color-mix(in srgb, var(--sb-prog) 96%, transparent) 50%,
+    color-mix(in srgb, var(--sb-prog) 68%, transparent) 76%,
     transparent 100%
   );
-  animation: sb-active-sweep 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+  animation: sb-active-sweep 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
 }
 @keyframes sb-active-sweep {
-  0% { transform: translateX(0%); opacity: 0.65; }
+  0% { transform: translateX(0%); opacity: 0.72; }
   50% { opacity: 1; }
-  100% { transform: translateX(150%); opacity: 0.65; }
+  100% { transform: translateX(163%); opacity: 0.72; }
 }
-.sb-tile .sb-active-bar { height: 2.5px; --sb-bar-inset: 7px; }
-.sb-goal .sb-active-bar { --sb-bar-inset: 14px; }
-.ht-hero .sb-active-bar { height: 3px; --sb-bar-inset: 18px; }
-.ht-mini .sb-active-bar { height: 2.5px; --sb-bar-inset: 13px; }
+.sb-tile .sb-active-bar { top: 2px; height: 3px; --sb-bar-inset: 8px; }
+.sb-goal .sb-active-bar { height: 3.5px; --sb-bar-inset: 14px; }
+.ht-hero .sb-active-bar { height: 3.5px; --sb-bar-inset: 18px; }
+.ht-mini .sb-active-bar { height: 3px; --sb-bar-inset: 13px; }
 .sc-init-node .sb-active-bar,
-.sc-area-card .sb-active-bar { height: 3px; --sb-bar-inset: 10px; }
+.sc-area-card .sb-active-bar { height: 3.5px; --sb-bar-inset: 10px; }
 .sb-pencil-card .sb-active-bar { display: none; }
 
 .sb-sep { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--sb-line); }

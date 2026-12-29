@@ -764,15 +764,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const working = useMemo(
     () =>
       collectWorkingCards({
+        plan,
         work,
         live,
         brainstormJobs: b ? jobsByCard(b) : undefined,
       }),
-    [work, b, live],
+    [plan, work, b, live],
   );
 
   const [heroFocusId, setHeroFocusId] = useState<string | null>(null);
   const workingKeys = useMemo(() => new Set(working.keys()), [working]);
+  const workingJobCount = useMemo(() => new Set([...working.values()].map((w) => w.job || w.title)).size, [working]);
   const workingGoalIds = useMemo(() => activeGoalIdsFor(plan, workingKeys), [plan, workingKeys]);
   const ownedInitIds = useMemo(
     () => (schematic ? ownedScopeForViewer(schematic).initiativeIds : undefined),
@@ -4256,7 +4258,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             {(live.length > 0 || working.size > 0 || activeBrainstorms.length > 0) && (
               <button type="button" className="sb-btn sb-livebtn" data-testid="ic-working-now-btn" aria-haspopup="true" aria-expanded={menu === "live"} onClick={() => setMenu((m) => (m === "live" ? null : "live"))}>
                 <i className="sb-dot sb-s-prog" />
-                Working now · {Math.max(live.length, working.size) + activeBrainstorms.length}
+                Working now · {Math.max(live.length, workingJobCount) + activeBrainstorms.length}
               </button>
             )}
             {plan && !goal && (
