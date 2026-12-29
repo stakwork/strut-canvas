@@ -19,6 +19,14 @@ import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
 import { callRefsOf } from "./transcript";
 import type { CardArtifact } from "./artifacts";
+import {
+  REVISIT_MIN_INTERVAL_MS,
+  hasRunningWork,
+  isLiveWorkQueryKey,
+  isWorkDetailQueryKey,
+  liveJobSignature,
+  shouldRefreshOnRevisit,
+} from "./liveRefresh";
 
 export type { CardArtifact } from "./artifacts";
 
@@ -348,15 +356,12 @@ export function useWork(plan: Plan | undefined, goal: string | null, feed: numbe
     enabled: !!plan && !!goal,
     // One call for the open goal's map: links, job states, PRs, and curated deliverables across Initiatives, Milestones, and Features.
     queryFn: () => client.run<Work>("stadeum/canvas/work", { features: features.map((id) => ({ ref_id: id, name: plan!.cards[id]!.title })), also, detail: true }),
-    staleTime: 60_000,
+    staleTime: 10_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     placeholderData: (prev) => (prev && goal ? prev : undefined),
-    // While a job or chat on these cards runs, look again now and then; otherwise only when the plan changes.
-    refetchInterval: (query) => {
-      const d = query.state.data;
-      const jobRunning = Object.values(d?.jobs_by_ref ?? {}).some((js) => js.some((j) => j.state === "running"));
-      const chatRunning = Object.values(d?.links ?? {}).some((ls) => ls.some((l) => l.kind === "chat" && l.state === "running"));
-      return jobRunning || chatRunning ? 30_000 : false;
-    },
+    // While a job or chat on these cards runs, look again now and then; otherwise refresh on revisit or live-job changes.
+    refetchInterval: (query) => (hasRunningWork(query.state.data) ? 20_000 : false),
   });
   return q;
 }
@@ -370,7 +375,10 @@ export function useCardWork(plan: Plan | undefined, id: string | null) {
     queryKey: ["ic", "card-work", id],
     enabled: !!card && !card.pencil,
     queryFn: () => client.run<Work>("stadeum/canvas/work", card!.role === "work" ? { features: [{ ref_id: card!.id, name: card!.title }], also: [] } : { features: [], also: [card!.id] }),
-    staleTime: 60_000,
+    staleTime: 10_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => (hasRunningWork(query.state.data) ? 20_000 : false),
   });
 }
 
@@ -397,7 +405,10 @@ export function useLiveJobs() {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["ic", "live"],
+    staleTime: 3_000,
     refetchInterval: 20_000,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     queryFn: async (): Promise<LiveJob[]> => {
       const r = await client.run("job/list", { limit: 50 }).catch(() => null);
       const jobs = (r && typeof r === "object" ? (r as { jobs?: Array<{ job: string; title?: string; busy?: unknown; about?: unknown }> }).jobs : null) ?? [];
@@ -409,6 +420,45 @@ export function useLiveJobs() {
         });
     },
   });
+}
+
+/** Keeps live-job and card-work indicators fresh when the user revisits the Canvas (tab switch,
+ *  window/iframe focus, bfcache pageshow) and whenever the set of running jobs changes. */
+export function useLiveWorkRefresh(live: readonly LiveJob[] | undefined) {
+  const qc = useQueryClient();
+  const lastRefreshRef = useRef(0);
+  const prevSigRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRevisit = () => {
+      const now = Date.now();
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (!shouldRefreshOnRevisit(now, lastRefreshRef.current, REVISIT_MIN_INTERVAL_MS, hidden)) return;
+      lastRefreshRef.current = now;
+      void qc.invalidateQueries({ predicate: (q) => isLiveWorkQueryKey(q.queryKey), refetchType: "active" });
+    };
+    const onVisibility = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") onRevisit();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onRevisit);
+    window.addEventListener("pageshow", onRevisit);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onRevisit);
+      window.removeEventListener("pageshow", onRevisit);
+    };
+  }, [qc]);
+
+  useEffect(() => {
+    if (live === undefined) return;
+    const sig = liveJobSignature(live);
+    if (prevSigRef.current !== null && prevSigRef.current !== sig) {
+      void qc.invalidateQueries({ predicate: (q) => isWorkDetailQueryKey(q.queryKey), refetchType: "active" });
+    }
+    prevSigRef.current = sig;
+  }, [live, qc]);
 }
 
 /** What waits on the viewer's yes or no (`proposal/list`, each person their own); the ones that could touch the plan read in full. */

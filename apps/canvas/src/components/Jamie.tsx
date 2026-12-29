@@ -4,10 +4,12 @@
 // ConceptProposalModal on proposal expansion, programmatic brainstorm/call hand-over
 // turns, persisted active thread, focusJob navigation, and live call status.
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { JamieEmbed, JamieProvider, useJamie } from "strut/jamie";
 import type { ConversationTurn, ProposalBrief } from "strut/jamie/lib/types";
+import { isLiveWorkQueryKey } from "../lib/liveRefresh";
 import { isRawUuid, parseCanvasHref } from "../lib/refs";
 import { useCanvasRefs } from "./CanvasRef";
 import { ConceptProposalModal } from "./ConceptProposalModal";
@@ -114,6 +116,7 @@ function DockInner({
   const jamie = useJamie();
   const host = useHost();
   const client = useStrutClient();
+  const qc = useQueryClient();
   const { refs, openRef } = useCanvasRefs();
 
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -215,15 +218,16 @@ function DockInner({
     };
   }, [focusJob, client, jamie]);
 
-  // Notify App.tsx when a tracked brainstorm turn settles.
+  // Notify App.tsx when a tracked brainstorm turn settles, and refresh live-job indicators after any turn.
   const handleTurnSettled = useCallback((turn: ConversationTurn, session: string) => {
+    void qc.invalidateQueries({ predicate: (q) => isLiveWorkQueryKey(q.queryKey), refetchType: "active" });
     const key = stripSessionPrefix(session);
     const pending = pendingTurnKeysRef.current.get(key);
     if (!pending || pending.length === 0) return;
     const turnKey = pending.shift();
     if (pending.length === 0) pendingTurnKeysRef.current.delete(key);
     if (turnKey) onTurnSettledRef.current?.(turnKey, turn.status);
-  }, []);
+  }, [qc]);
 
   // Intercept canvas ref links inside Jamie markdown and navigate directly on the canvas.
   const renderLink = useCallback(
