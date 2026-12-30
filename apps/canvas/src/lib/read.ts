@@ -14,15 +14,18 @@ import { buildPlan, PLAN, withPencils, type OpsInput, type Plan, type RawEdge, t
 import { buildBrainstorms, BRAINSTORM, EFFECT, undismissQuestionRequest, type BrainstormRoles, type Brainstorms } from "./brainstorm";
 import { buildWhy, WHY, type Why, type WhyRoles } from "./why";
 import { buildSchematic, type FlowMetaRow, type OwnerEdge, type PersonProfile, type SchematicData, type ViewerIdentity } from "./schematic";
+import { buildClaims, emptyClaims, patchClaims, type ClaimsData, type RawClaimsResponse } from "./claims";
 import { PLAN_STEPS, planProposals, type ProposalRecord } from "./proposals";
 import { bump, FEED_TYPES, readsTouched, type Revs } from "./feed";
 import { patchBrainstorms, patchPlan, patchWhy } from "./optimistic";
 import { callRefsOf } from "./transcript";
 import type { CardArtifact } from "./artifacts";
 import {
+  PLAN_REVISIT_MIN_INTERVAL_MS,
   REVISIT_MIN_INTERVAL_MS,
   hasRunningWork,
   isLiveWorkQueryKey,
+  isPlanQueryKey,
   isWorkDetailQueryKey,
   liveJobSignature,
   shouldRefreshOnRevisit,
@@ -111,7 +114,7 @@ export function useCanvasFeed(): Revs {
   const g: unknown = useGraphChanges(FEED_TYPES);
   const rev = typeof g === "number" ? g : Number((g as { rev?: number } | null)?.rev ?? 0);
   const changes = typeof g === "object" && g ? ((g as { changes?: Array<{ node_type?: string; types?: string[] }> }).changes ?? []) : [];
-  const [revs, setRevs] = useState<Revs>({ plan: 0, brainstorm: 0, why: 0, schematic: 0 });
+  const [revs, setRevs] = useState<Revs>({ plan: 0, brainstorm: 0, why: 0, schematic: 0, claims: 0 });
   useEffect(() => {
     if (rev) setRevs((r) => bump(r, readsTouched(changes)));
   }, [rev]);
@@ -228,6 +231,27 @@ export function useSchematic(plan: Plan | undefined, feed: number) {
     enabled: !!plan,
     queryFn: () => readSchematic(client, plan!),
     staleTime: 60_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export async function readClaims(client: StrutClient): Promise<ClaimsData> {
+  try {
+    const r = await client.run<RawClaimsResponse>("stadeum/canvas/claims", {});
+    return buildClaims(r && typeof r === "object" ? r : null);
+  } catch {
+    return emptyClaims();
+  }
+}
+
+/** Live Claim nodes placed on Infinite Canvas (plus their PARENT_OF chains and ABOUT links). */
+export function useClaims(feed: number) {
+  const client = useStrutClient();
+  const rev = useSettled(feed, SETTLE_MS);
+  return useQuery({
+    queryKey: ["ic", "claims", rev],
+    queryFn: () => readClaims(client),
+    staleTime: 30_000,
     placeholderData: (prev) => prev,
   });
 }
@@ -422,11 +446,12 @@ export function useLiveJobs() {
   });
 }
 
-/** Keeps live-job and card-work indicators fresh when the user revisits the Canvas (tab switch,
- *  window/iframe focus, bfcache pageshow) and whenever the set of running jobs changes. */
+/** Keeps live-job, card-work, and plan status indicators fresh when the user revisits the Canvas
+ *  (tab switch, window/iframe focus, bfcache pageshow) and whenever the set of running jobs changes. */
 export function useLiveWorkRefresh(live: readonly LiveJob[] | undefined) {
   const qc = useQueryClient();
   const lastRefreshRef = useRef(0);
+  const lastPlanRefreshRef = useRef(0);
   const prevSigRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -434,9 +459,14 @@ export function useLiveWorkRefresh(live: readonly LiveJob[] | undefined) {
     const onRevisit = () => {
       const now = Date.now();
       const hidden = typeof document !== "undefined" && document.hidden;
-      if (!shouldRefreshOnRevisit(now, lastRefreshRef.current, REVISIT_MIN_INTERVAL_MS, hidden)) return;
-      lastRefreshRef.current = now;
-      void qc.invalidateQueries({ predicate: (q) => isLiveWorkQueryKey(q.queryKey), refetchType: "active" });
+      if (shouldRefreshOnRevisit(now, lastRefreshRef.current, REVISIT_MIN_INTERVAL_MS, hidden)) {
+        lastRefreshRef.current = now;
+        void qc.invalidateQueries({ predicate: (q) => isLiveWorkQueryKey(q.queryKey), refetchType: "active" });
+      }
+      if (shouldRefreshOnRevisit(now, lastPlanRefreshRef.current, PLAN_REVISIT_MIN_INTERVAL_MS, hidden)) {
+        lastPlanRefreshRef.current = now;
+        void qc.invalidateQueries({ predicate: (q) => isPlanQueryKey(q.queryKey), refetchType: "active" });
+      }
     };
     const onVisibility = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") onRevisit();
@@ -455,7 +485,10 @@ export function useLiveWorkRefresh(live: readonly LiveJob[] | undefined) {
     if (live === undefined) return;
     const sig = liveJobSignature(live);
     if (prevSigRef.current !== null && prevSigRef.current !== sig) {
-      void qc.invalidateQueries({ predicate: (q) => isWorkDetailQueryKey(q.queryKey), refetchType: "active" });
+      void qc.invalidateQueries({
+        predicate: (q) => isWorkDetailQueryKey(q.queryKey) || isPlanQueryKey(q.queryKey),
+        refetchType: "active",
+      });
     }
     prevSigRef.current = sig;
   }, [live, qc]);
@@ -503,10 +536,11 @@ export async function runToEnd(client: StrutClient, workflow: string, input: Rec
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/^stadeum\/canvas\/op:\s*/, "");
 
 /** The reads of the graph: what a write may change. The viewer's jobs, proposals and Jamie's turns are not. */
-const GRAPH_READS: ReadonlySet<string> = new Set(["plan", "brainstorms", "why", "tree", "work", "card-work"]);
+const GRAPH_READS: ReadonlySet<string> = new Set(["plan", "brainstorms", "why", "tree", "work", "card-work", "claims"]);
 const PLAN_READS: ReadonlySet<string> = new Set(["plan", "work", "card-work"]);
 const WHY_READS: ReadonlySet<string> = new Set(["why", "card-work"]);
 const TREE_READS: ReadonlySet<string> = new Set(["brainstorms", "tree"]);
+const CLAIMS_READS: ReadonlySet<string> = new Set(["claims"]);
 export const readAgain = (qc: QueryClient, reads: ReadonlySet<string> = GRAPH_READS) =>
   qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "ic" && reads.has(String(q.queryKey[1])) });
 
@@ -514,13 +548,23 @@ export const readAgain = (qc: QueryClient, reads: ReadonlySet<string> = GRAPH_RE
 export function readsOfTypes(types: readonly string[]): ReadonlySet<string> {
   if (!types.length) return GRAPH_READS;
   const touched = readsTouched(types.map((t) => ({ node_type: t })));
-  return new Set([...(touched.has("plan") ? PLAN_READS : []), ...(touched.has("why") ? WHY_READS : []), ...(touched.has("brainstorm") ? TREE_READS : [])]);
+  return new Set([
+    ...(touched.has("plan") ? PLAN_READS : []),
+    ...(touched.has("why") ? WHY_READS : []),
+    ...(touched.has("brainstorm") ? TREE_READS : []),
+    ...(touched.has("claims") ? CLAIMS_READS : []),
+  ]);
 }
 
 /** The reads a person's act can change. Each read of a big canvas is a second or so on a LadybugDB file, where the
  *  reads queue one behind another: a milestone added reads the plan again, not the brainstorms and the why too. */
 function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
   switch (input.op) {
+    case "add_claim":
+    case "move_claim":
+    case "link_claim":
+    case "unlink_claim":
+      return CLAIMS_READS;
     case "add":
       return ["initiative", "milestone", "feature"].includes(input.kind ?? "") ? PLAN_READS : WHY_READS;
     case "add_question":
@@ -549,6 +593,7 @@ function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
   }
   const id = input.ref_id;
   const holds = <T>(key: string, has: (d: T) => boolean) => !!id && qc.getQueriesData<T>({ queryKey: ["ic", key] }).some(([, d]) => !!d && has(d));
+  if (holds<ClaimsData>("claims", (d) => !!d.byId[id!])) return CLAIMS_READS;
   if (holds<{ plan: Plan }>("plan", (d) => !!d.plan.cards[id!])) return PLAN_READS;
   if (holds<Why>("why", (d) => !!(d.stories[id!] || d.requirements[id!] || Object.values(d.briefId).includes(id!)))) return WHY_READS;
   if (holds<Brainstorms>("brainstorms", (d) => !!(d.asks[id!] || d.choices[id!]))) return TREE_READS;
@@ -575,6 +620,7 @@ async function drawAtOnce(qc: QueryClient, input: OpsInput): Promise<boolean> {
   });
   await patch<Why>("why", (old) => patchWhy(old, input));
   await patch<Brainstorms>("brainstorms", (old) => patchBrainstorms(old, input));
+  await patch<ClaimsData>("claims", (old) => patchClaims(old, input));
   return drawn;
 }
 

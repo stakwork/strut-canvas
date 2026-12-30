@@ -82,27 +82,28 @@ test("home background right-click only offers Add initiative", () => {
   assert.deepEqual(idsOf(spec), ["add-initiative"]);
 });
 
-test("initiative background right-click omits Add initiative and shows Start brainstorm, Add milestone, Add feature (when milestones exist), and Jamie actions", () => {
+test("initiative background right-click omits Add initiative and shows Add claim, Start brainstorm, Add milestone, Add feature (when milestones exist), and Jamie actions", () => {
   const plan = samplePlan();
   const withMs = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId: null, goalId: "i1" });
   assert.equal(withMs?.kind, "initiative-bg");
   const specWith = buildContextMenuSpec(withMs!, { plan, goalId: "i1" });
-  assert.deepEqual(idsOf(specWith), ["start-brainstorm", "add-milestone", "add-feature", "brainstorm-jamie", "ask-jamie"]);
+  assert.deepEqual(idsOf(specWith), ["add-claim", "start-brainstorm", "add-milestone", "add-parallel-track", "add-feature", "brainstorm-jamie", "ask-jamie"]);
   assert.ok(!idsOf(specWith).includes("add-initiative"));
 
   const withoutMs = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId: null, goalId: "i2" });
   assert.equal(withoutMs?.kind, "initiative-bg");
   const specWithout = buildContextMenuSpec(withoutMs!, { plan, goalId: "i2" });
-  assert.deepEqual(idsOf(specWithout), ["start-brainstorm", "add-milestone", "brainstorm-jamie", "ask-jamie"]);
+  assert.deepEqual(idsOf(specWithout), ["add-claim", "start-brainstorm", "add-milestone", "add-parallel-track", "brainstorm-jamie", "ask-jamie"]);
 });
 
-test("feature right-click includes Start brainstorm, dependent, prerequisite, status, move (when other milestones exist), implement, Jamie, delete", () => {
+test("feature right-click includes Start brainstorm, Add linked claim, dependent, prerequisite, status, move (when other milestones exist), implement, Jamie, delete", () => {
   const plan = samplePlan();
   const target = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId: "f1", goalId: "i1" });
   assert.equal(target?.kind, "feature");
   const spec = buildContextMenuSpec(target!, { plan, goalId: "i1" });
   assert.deepEqual(idsOf(spec), [
     "start-brainstorm",
+    "add-claim",
     "add-dependent-feature",
     "add-prerequisite-feature",
     "change-status",

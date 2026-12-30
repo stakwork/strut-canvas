@@ -18,6 +18,7 @@ grants:
     - graph/graph-edges
     - graph/changes
     - stadeum/canvas/schematic-flows
+    - stadeum/canvas/claims
     # One brainstorm's whole tree, a card's build (jobs, pull requests, artifacts), and linkable chats/jobs.
     - stadeum/canvas/brainstorm-tree
     - stadeum/canvas/work

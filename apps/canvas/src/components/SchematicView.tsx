@@ -1,11 +1,24 @@
 // Layered engineering schematic view for Product (Level 1) and Subsystem circuit (Level 2).
 // Zero tabs, quiet floating breadcrumb topbar, pan/zoom spatial canvas, and click-through into
 // Infinite Canvas's built-in Initiative view (Level 3).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Crosshair, Minus, Plus, Search } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { ArrowLeft, ArrowRight, Crosshair, Diamond, Minus, Plus, Search } from "lucide-react";
+import type { Brainstorms } from "../lib/brainstorm";
+import {
+  boardKeyForProduct,
+  boardKeyForSubsystem,
+  CLAIM_W,
+  type ClaimItem,
+  type ClaimsData,
+  type RectBox,
+} from "../lib/claims";
 import type { Card, Plan, State } from "../lib/plan";
 import type { Contributor } from "../lib/contributors";
 import { ContributorStack } from "./ContributorStack";
+import { ClaimLayer } from "./ClaimLayer";
+import { ClaimDetailsPanel } from "./ClaimDetailsPanel";
+import type { Act } from "./Details";
+import type { CreateClaimDraft } from "./CreateClaimDialog";
 import {
   cardPriority,
   layoutProductDiagram,
@@ -59,6 +72,11 @@ export function SchematicView({
   target,
   schematic,
   plan,
+  brainstorms,
+  claims,
+  selectedClaimId,
+  claimLinkPickerOpen,
+  act,
   contributorsByGoal,
   workingGoalIds,
   onHome,
@@ -66,12 +84,22 @@ export function SchematicView({
   onSelectSubsystem,
   onOpenInitiative,
   onOpenSearch,
+  onSelectClaim,
+  onStartCreateClaim,
+  onChainNextClaim,
+  onDeleteClaim,
+  onNavigateTarget,
   menuOpen = false,
   onCloseMenu,
 }: {
   target: SchematicTarget;
   schematic: SchematicData;
   plan: Plan;
+  brainstorms?: Brainstorms | null;
+  claims?: ClaimsData | null;
+  selectedClaimId?: string | null;
+  claimLinkPickerOpen?: boolean;
+  act?: Act;
   contributorsByGoal?: Record<string, readonly Contributor[]>;
   workingGoalIds?: ReadonlySet<string>;
   onHome: () => void;
@@ -79,6 +107,11 @@ export function SchematicView({
   onSelectSubsystem: (subsystemId: string, highlightId?: string) => void;
   onOpenInitiative: (initId: string, returnCtx: { kind: "product" | "subsystem"; id: string; label: string }) => void;
   onOpenSearch: () => void;
+  onSelectClaim?: (claimId: string | null, openLinkPicker?: boolean) => void;
+  onStartCreateClaim?: (draft: CreateClaimDraft) => void;
+  onChainNextClaim?: (claim: ClaimItem) => void;
+  onDeleteClaim?: (claim: ClaimItem) => void;
+  onNavigateTarget?: (targetId: string, targetType: string) => void;
   menuOpen?: boolean;
   onCloseMenu?: () => void;
 }) {
@@ -91,6 +124,29 @@ export function SchematicView({
   const dragRef = useRef<{ sx: number; sy: number; cx: number; cy: number; moved: boolean } | null>(null);
   const [hoveredInitId, setHoveredInitId] = useState<string | null>(null);
   const [openCsInitId, setOpenCsInitId] = useState<string | null>(null);
+  const [scCtx, setScCtx] = useState<{
+    x: number;
+    y: number;
+    worldX: number;
+    worldY: number;
+    targetId: string | null;
+    targetLabel: string | null;
+    claim: ClaimItem | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!scCtx) return;
+    const away = (e: PointerEvent) => !(e.target as HTMLElement).closest(".sb-ctx") && setScCtx(null);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setScCtx(null);
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [scCtx]);
 
   const product: ProductNode | null = useMemo(() => {
     if (target.kind === "product") return schematic.productsById[target.id] ?? null;
@@ -140,6 +196,87 @@ export function SchematicView({
     if (l2) return { w: l2.worldW, h: l2.worldH };
     return { w: 1140, h: 640 };
   }, [l1, l2]);
+
+  const boardKey = useMemo(
+    () => (target.kind === "product" ? boardKeyForProduct(target.id) : boardKeyForSubsystem(target.id)),
+    [target.kind, target.id],
+  );
+
+  const visibleObjectBoxes = useMemo(() => {
+    const out: Record<string, RectBox> = {};
+    const hdrH = measuredHeaderH > 0 ? measuredHeaderH : 112;
+    if (target.kind === "product" && product && l1) {
+      out[product.id] = { x: 0, y: 0, w: l1.worldW, h: hdrH };
+      for (const b of l1.boxes) out[b.subsystem.id] = { x: b.x, y: b.y, w: b.w, h: b.h };
+    } else if (target.kind === "subsystem" && subsystem && l2) {
+      out[subsystem.id] = { x: 0, y: 0, w: l2.worldW, h: hdrH };
+      for (const b of l2.icBoxes) out[b.subsystem.id] = { x: b.x, y: b.y, w: b.w, h: b.h };
+      for (const b of l2.initBoxes) out[b.card.id] = { x: b.x, y: b.y, w: b.w, h: b.h };
+    }
+    return out;
+  }, [target.kind, product, subsystem, l1, l2, measuredHeaderH]);
+
+  const clientToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = canvasRef.current;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: (clientX - r.left - cam.x) / cam.scale, y: (clientY - r.top - cam.y) / cam.scale };
+    },
+    [cam.x, cam.y, cam.scale],
+  );
+
+  const openClaimHere = useCallback(
+    (opts?: { worldX?: number; worldY?: number; aboutId?: string; aboutLabel?: string; anchor?: { x: number; y: number } }) => {
+      if (!onStartCreateClaim) return;
+      const el = canvasRef.current;
+      const r = el?.getBoundingClientRect();
+      const defaultWorld =
+        r
+          ? { x: Math.round((r.width / 2 - cam.x) / cam.scale - CLAIM_W / 2), y: Math.round((r.height / 2 - cam.y) / cam.scale - 52) }
+          : { x: 80, y: 180 };
+      onStartCreateClaim({
+        board: boardKey,
+        x: opts?.worldX ?? defaultWorld.x,
+        y: opts?.worldY ?? defaultWorld.y,
+        ...(opts?.aboutId ? { aboutId: opts.aboutId, aboutLabel: opts.aboutLabel } : {}),
+        ...(opts?.anchor ? { anchor: opts.anchor } : {}),
+      });
+    },
+    [onStartCreateClaim, boardKey, cam.x, cam.y, cam.scale],
+  );
+
+  const onSchematicContext = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-create-pop, .cl-edge-pop")) return;
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      const wPt = clientToWorld(e.clientX, e.clientY) ?? { x: 80, y: 180 };
+      const claimEl = t.closest<HTMLElement>("[data-claim-id]");
+      const claim = claimEl?.dataset["claimId"] ? claims?.byId[claimEl.dataset["claimId"]!] ?? null : null;
+      const targetEl = !claim ? t.closest<HTMLElement>("[data-claim-target-id]") : null;
+      const targetId = targetEl?.dataset["claimTargetId"] ?? null;
+      let targetLabel: string | null = null;
+      if (targetId) {
+        targetLabel =
+          schematic.productsById[targetId]?.name ??
+          schematic.subsystemsById[targetId]?.name ??
+          plan.cards[targetId]?.title ??
+          null;
+      }
+      setScCtx({
+        x: Math.max(12, Math.min(e.clientX - r.left, r.width - 240)),
+        y: Math.max(12, Math.min(e.clientY - r.top, r.height - 180)),
+        worldX: Math.round(wPt.x),
+        worldY: Math.round(wPt.y),
+        targetId,
+        targetLabel,
+        claim,
+      });
+    },
+    [clientToWorld, claims, schematic, plan],
+  );
 
   const fitView = useCallback(
     (animate = true) => {
@@ -207,13 +344,15 @@ export function SchematicView({
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
-      if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+      if ((e.target as HTMLElement).closest("button, a, input, select, .cl-card-host, .cl-edge-pop, .sb-detail, .sb-create-pop")) return;
       if (menuOpen) onCloseMenu?.();
+      if (selectedClaimId) onSelectClaim?.(null);
+      setScCtx(null);
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragging(true);
       dragRef.current = { sx: e.clientX, sy: e.clientY, cx: cam.x, cy: cam.y, moved: false };
     },
-    [cam.x, cam.y, menuOpen, onCloseMenu],
+    [cam.x, cam.y, menuOpen, onCloseMenu, selectedClaimId, onSelectClaim],
   );
 
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -330,6 +469,28 @@ export function SchematicView({
         </div>
 
         <div className="sb-bar sb-bar-right">
+          {onStartCreateClaim && (
+            <>
+              <button
+                type="button"
+                className="sb-btn cl-topbar-btn"
+                data-testid="ic-schematic-add-claim"
+                title="Place a Claim anywhere on this schematic"
+                onClick={(e) =>
+                  openClaimHere({
+                    anchor: {
+                      x: Math.max(16, Math.min(e.clientX - 180, window.innerWidth - 360)),
+                      y: Math.max(64, e.clientY + 12),
+                    },
+                  })
+                }
+              >
+                <Diamond size={12} />
+                + Claim
+              </button>
+              <i className="sb-sep" />
+            </>
+          )}
           <button type="button" className="sb-btn" data-testid="ic-schematic-search" onClick={onOpenSearch}>
             <Search size={13} />
             Search
@@ -345,6 +506,7 @@ export function SchematicView({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onContextMenu={onSchematicContext}
       >
         <div
           className={`sc-world ${flying ? "is-fly" : ""}`}
@@ -353,7 +515,7 @@ export function SchematicView({
           {/* LEVEL 1 — PRODUCT BLOCK DIAGRAM */}
           {target.kind === "product" && product && l1 && (
             <>
-              <section ref={headerRef} className="sc-product-header" style={{ width: l1.worldW }} data-testid="ic-schematic-product-header">
+              <section ref={headerRef} className="sc-product-header" style={{ width: l1.worldW }} data-testid="ic-schematic-product-header" data-claim-target-id={product.id}>
                 <div style={{ minWidth: 0 }}>
                   <div className="sc-meta">
                     <span className="sc-dot is-prog" />
@@ -460,6 +622,7 @@ export function SchematicView({
                     type="button"
                     className={`sc-area-card is-${sub.state}${hasActiveJob ? " sb-working" : ""}`}
                     data-testid={`ic-subsystem-card-${sub.ref || idx + 1}`}
+                    data-claim-target-id={sub.id}
                     data-active-job={hasActiveJob ? "true" : undefined}
                     style={{ left: x, top: y, width: w, height: h }}
                     onClick={() => onSelectSubsystem(sub.id)}
@@ -497,7 +660,7 @@ export function SchematicView({
           {/* LEVEL 2 — SUBSYSTEM CIRCUIT SCHEMATIC + WIRED INITIATIVES */}
           {target.kind === "subsystem" && subsystem && l2 && (
             <>
-              <section ref={headerRef} className="sc-product-header" style={{ width: l2.worldW, padding: "14px 20px" }} data-testid="ic-schematic-subsystem-header">
+              <section ref={headerRef} className="sc-product-header" style={{ width: l2.worldW, padding: "14px 20px" }} data-testid="ic-schematic-subsystem-header" data-claim-target-id={subsystem.id}>
                 <div style={{ minWidth: 0 }}>
                   <div className="sc-meta">
                     <span className={`sc-dot ${subStateDot(subsystem.state)}`} />
@@ -687,6 +850,7 @@ export function SchematicView({
                     key={block.id}
                     className={`sc-ic is-${block.state}${isHot ? " is-hot" : ""}${canDrill ? " is-clickable" : ""}`}
                     data-testid={`ic-circuit-block-${block.ref || block.id}`}
+                    data-claim-target-id={block.id}
                     style={{ left: x, top: y, width: w, height: h }}
                     onClick={canDrill ? () => onSelectSubsystem(block.id) : undefined}
                   >
@@ -733,6 +897,7 @@ export function SchematicView({
                         type="button"
                         className={`sc-init-node is-${card.state}${hasActiveJob ? " sb-working" : ""}`}
                         data-testid={`ic-schematic-init-${card.id}`}
+                        data-claim-target-id={card.id}
                         data-active-job={hasActiveJob ? "true" : undefined}
                         style={{ left: 0, top: 0, width: "100%", height: "100%" }}
                         onMouseEnter={() => setHoveredInitId(card.id)}
@@ -789,8 +954,129 @@ export function SchematicView({
               )}
             </>
           )}
+
+          {claims && act && (
+            <ClaimLayer
+              boardKey={boardKey}
+              claims={claims}
+              visibleObjectBoxes={visibleObjectBoxes}
+              selectedClaimId={selectedClaimId ?? null}
+              hoveredTargetId={hoveredInitId}
+              scale={cam.scale}
+              clientToWorld={clientToWorld}
+              plan={plan}
+              brainstorms={brainstorms}
+              schematic={schematic}
+              act={act}
+              onSelectClaim={(cid) => onSelectClaim?.(cid)}
+              onChainNext={(cl) => onChainNextClaim?.(cl)}
+              onNavigateTarget={onNavigateTarget}
+            />
+          )}
         </div>
       </div>
+
+      {scCtx && (
+        <div
+          className="sb-menu sb-ctx"
+          role="menu"
+          data-testid="ic-schematic-ctx"
+          style={{ left: scCtx.x, top: scCtx.y, zIndex: 19 }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {scCtx.claim ? (
+            <>
+              <div className="sb-ctx-head">
+                <span className="sb-ctx-role">Claim</span>
+                <h4>{scCtx.claim.name}</h4>
+              </div>
+              <div className="sb-ctx-sec">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-ctx-item sb-ctx-highlight"
+                  onClick={() => {
+                    const cl = scCtx.claim!;
+                    setScCtx(null);
+                    onChainNextClaim?.(cl);
+                  }}
+                >
+                  Chain next claim
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-ctx-item"
+                  onClick={() => {
+                    const cl = scCtx.claim!;
+                    setScCtx(null);
+                    onSelectClaim?.(cl.id, true);
+                  }}
+                >
+                  Link to object…
+                </button>
+                <hr className="sb-ctx-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-ctx-item sb-ctx-danger"
+                  onClick={() => {
+                    const cl = scCtx.claim!;
+                    setScCtx(null);
+                    onDeleteClaim?.(cl);
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="sb-ctx-sec">
+              {scCtx.targetId && scCtx.targetLabel && (
+                <div className="sb-ctx-head">
+                  <h4>{scCtx.targetLabel}</h4>
+                </div>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="sb-ctx-item sb-ctx-highlight"
+                data-testid="ic-schematic-ctx-add-claim"
+                onClick={() => {
+                  const c = scCtx;
+                  setScCtx(null);
+                  openClaimHere({
+                    worldX: c.worldX,
+                    worldY: c.worldY,
+                    ...(c.targetId ? { aboutId: c.targetId, aboutLabel: c.targetLabel ?? undefined } : {}),
+                    anchor: { x: c.x, y: c.y },
+                  });
+                }}
+              >
+                {scCtx.targetId ? "Add linked claim" : "Add claim here"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {claims && act && selectedClaimId && claims.byId[selectedClaimId] && (
+        <ClaimDetailsPanel
+          claim={claims.byId[selectedClaimId]!}
+          claims={claims}
+          plan={plan}
+          brainstorms={brainstorms}
+          schematic={schematic}
+          act={act}
+          initialLinkPickerOpen={claimLinkPickerOpen}
+          zIndex={18}
+          onClose={() => onSelectClaim?.(null)}
+          onSelectClaim={(cid) => onSelectClaim?.(cid)}
+          onChainNext={(cl) => onChainNextClaim?.(cl)}
+          onNavigateTarget={(tid, ttype) => onNavigateTarget?.(tid, ttype)}
+          onDelete={(cl) => onDeleteClaim?.(cl)}
+        />
+      )}
 
       {/* Quiet bottom-right zoom pill */}
       <div className="sb-bar sc-zoombar" aria-label="Zoom controls">

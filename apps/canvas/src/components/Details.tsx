@@ -571,6 +571,7 @@ export function CardDetailsPanel({
   architecture,
   questions,
   producedByBrainstorms,
+  linkedClaims,
   workingJob,
   onOpenJob,
   suggested,
@@ -586,6 +587,8 @@ export function CardDetailsPanel({
   onAddChild,
   onAddParallelTrack,
   onStartBrainstorm,
+  onAddClaim,
+  onSelectClaim,
   onDismissQuestion,
   onUndismissQuestion,
   onDelete,
@@ -616,6 +619,7 @@ export function CardDetailsPanel({
   architecture?: Architecture;
   questions?: { id: string; text: string; open: boolean; dismissed?: boolean }[];
   producedByBrainstorms?: { id: string; text: string; open: boolean; dismissed?: boolean }[];
+  linkedClaims?: { id: string; text: string }[];
   workingJob?: { job: string; title: string } | null;
   onOpenJob: (job: string) => void;
   suggested?: SuggestedStatus | null;
@@ -631,6 +635,8 @@ export function CardDetailsPanel({
   onAddChild?: (role: "group" | "work", parent: Card) => void;
   onAddParallelTrack?: (milestone: Card) => void;
   onStartBrainstorm: (card: Card) => void;
+  onAddClaim?: (card: Card) => void;
+  onSelectClaim?: (claimId: string) => void;
   onDismissQuestion?: (questionId: string) => void;
   onUndismissQuestion?: (questionId: string) => void;
   onDelete: (card: Card) => void;
@@ -878,6 +884,11 @@ export function CardDetailsPanel({
                 <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onStartBrainstorm(card); }}>
                   Start brainstorm
                 </button>
+                {onAddClaim && (
+                  <button type="button" role="menuitem" data-testid="ic-detail-add-claim" onClick={() => { setMenuOpen(false); onAddClaim(card); }}>
+                    Add linked claim
+                  </button>
+                )}
                 <div className="sb-da-menu-sep" />
                 <button type="button" role="menuitem" className="sb-da-danger" onClick={() => { setMenuOpen(false); onDelete(card); }}>
                   Delete
@@ -1205,6 +1216,24 @@ export function CardDetailsPanel({
                       </span>
                       <span className="art-detail-title">{a.title}</span>
                       <span className="art-detail-kind">{artifactKindLabel(a)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {linkedClaims && linkedClaims.length > 0 && (
+                <div className="sb-da-sec" data-testid="ic-detail-claims">
+                  <span className="sb-meta">Claims · {linkedClaims.length}</span>
+                  {linkedClaims.map((cl) => (
+                    <button
+                      key={cl.id}
+                      type="button"
+                      className="bs-detail-pill-link cl-detail-pill"
+                      onClick={() => onSelectClaim?.(cl.id)}
+                    >
+                      <span className="cl-chain-dot" aria-hidden="true" />
+                      <span>{cl.text}</span>
+                      <span className="bs-detail-open-hint">Open ›</span>
                     </button>
                   ))}
                 </div>

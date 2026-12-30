@@ -123,6 +123,30 @@ test("collectWorkingCards does not light up features for a generic initiative-ti
   assert.equal(result.size, 1);
 });
 
+test("collectWorkingCards does not light up done or dropped cards from linked chats", () => {
+  const plan = makePlan();
+  plan.cards["f3a"] = { ...plan.cards["f3a"]!, status: "done", state: "done" };
+  plan.cards["f3b"] = { ...plan.cards["f3b"]!, status: "dropped", state: "idle" };
+
+  const result = collectWorkingCards({
+    plan,
+    work: {
+      jobs_by_ref: {
+        f3a: [{ job: "j-done", title: "Finished feature job", state: "done" }],
+      },
+      links: {
+        f3a: [{ kind: "chat", state: "running", job: "j-other", title: "Shared initiative chat" }],
+        f3b: [{ kind: "chat", state: "running", job: "j-other", title: "Shared initiative chat" }],
+        m3: [{ kind: "chat", state: "running", job: "j-other", title: "Active chat" }],
+      },
+    },
+  });
+
+  assert.equal(result.has("f3a"), false);
+  assert.equal(result.has("f3b"), false);
+  assert.equal(result.has("m3"), true);
+});
+
 test("activeGoalIdsFor rolls up milestone and feature working IDs to their owning initiative", () => {
   const plan = makePlan();
   const goals = activeGoalIdsFor(plan, new Set(["f4b", "g2"]));

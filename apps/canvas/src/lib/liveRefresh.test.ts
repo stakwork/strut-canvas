@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PLAN_REVISIT_MIN_INTERVAL_MS,
   REVISIT_MIN_INTERVAL_MS,
   hasRunningWork,
   isLiveWorkQueryKey,
+  isPlanQueryKey,
   isWorkDetailQueryKey,
   liveJobSignature,
   shouldRefreshOnRevisit,
@@ -40,6 +42,11 @@ test("query key predicates match live, work, and card-work only", () => {
   assert.equal(isWorkDetailQueryKey(["ic", "live"]), false);
   assert.equal(isWorkDetailQueryKey(["ic", "work", "g1", 3, 0]), true);
   assert.equal(isWorkDetailQueryKey(["ic", "card-work", "f1"]), true);
+
+  assert.equal(isPlanQueryKey(["ic", "plan", "Initiative", "Milestone", "Feature", 0]), true);
+  assert.equal(isPlanQueryKey(["ic", "work", "g1", 3, 0]), false);
+  assert.equal(isPlanQueryKey(["other", "plan"]), false);
+  assert.equal(PLAN_REVISIT_MIN_INTERVAL_MS >= REVISIT_MIN_INTERVAL_MS, true);
 });
 
 test("shouldRefreshOnRevisit throttles rapid focus events and skips hidden tabs", () => {

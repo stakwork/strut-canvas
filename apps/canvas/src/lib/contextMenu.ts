@@ -4,6 +4,7 @@
 // dependent / prerequisite features.
 import { goalOf, type Card, type Plan, type State } from "./plan";
 import type { Ask, Brainstorms } from "./brainstorm";
+import type { ClaimItem, ClaimsData } from "./claims";
 import type { Why } from "./why";
 
 export type ContextTarget =
@@ -11,6 +12,7 @@ export type ContextTarget =
   | { kind: "milestone"; card: Card }
   | { kind: "initiative"; card: Card }
   | { kind: "question"; ask: Ask }
+  | { kind: "claim"; claim: ClaimItem }
   | { kind: "home-bg" }
   | { kind: "initiative-bg"; initiative: Card };
 
@@ -61,6 +63,9 @@ export type ContextMenuActionId =
   | "add-option"
   | "work-through-jamie"
   | "undismiss"
+  | "add-claim"
+  | "chain-claim"
+  | "link-claim"
   | "delete";
 
 export interface ContextMenuItem {
@@ -90,11 +95,14 @@ export interface FeatureDepLink {
 export function resolveContextTarget(opts: {
   plan: Plan;
   brainstorms?: Brainstorms | null;
+  claims?: ClaimsData | null;
   clickedId: string | null;
   goalId: string | null;
 }): ContextTarget | null {
-  const { plan, brainstorms, clickedId, goalId } = opts;
+  const { plan, brainstorms, claims, clickedId, goalId } = opts;
   if (clickedId) {
+    const claim = claims?.byId[clickedId];
+    if (claim) return { kind: "claim", claim };
     const card = plan.cards[clickedId];
     if (card) {
       if (card.pencil) return null;
@@ -152,6 +160,8 @@ export function initiativeOfTarget(plan: Plan, target: ContextTarget, goalId: st
       }
       return goalId;
     }
+    case "claim":
+      return goalId;
     case "home-bg":
       return null;
   }
@@ -227,7 +237,10 @@ export function buildContextMenuSpec(
         headerRole: "Feature",
         otherMilestones,
         sections: [
-          [{ id: "start-brainstorm", label: "Start brainstorm", highlight: true }],
+          [
+            { id: "start-brainstorm", label: "Start brainstorm", highlight: true },
+            { id: "add-claim", label: "Add linked claim" },
+          ],
           [
             { id: "add-dependent-feature", label: "Add dependent feature" },
             { id: "add-prerequisite-feature", label: "Add prerequisite feature" },
@@ -249,7 +262,10 @@ export function buildContextMenuSpec(
         headerRole: "Milestone",
         otherMilestones: [],
         sections: [
-          [{ id: "start-brainstorm", label: "Start brainstorm", highlight: true }],
+          [
+            { id: "start-brainstorm", label: "Start brainstorm", highlight: true },
+            { id: "add-claim", label: "Add linked claim" },
+          ],
           [
             { id: "add-feature", label: "Add feature" },
             { id: "add-next-milestone", label: "Add next milestone" },
@@ -274,6 +290,7 @@ export function buildContextMenuSpec(
           [
             ...(onHomeMap ? [{ id: "open-map" as const, label: "Open its map" }] : []),
             { id: "start-brainstorm", label: "Start brainstorm", highlight: true },
+            { id: "add-claim", label: "Add linked claim" },
             { id: "add-milestone", label: "Add milestone" },
             { id: "add-parallel-track", label: "Parallel tracks…" },
           ],
@@ -308,10 +325,25 @@ export function buildContextMenuSpec(
         sections: [
           [
             ...(!opts.inBrainstorm ? [{ id: "open-brainstorm-pill" as const, label: "Open brainstorm", highlight: true }] : []),
+            { id: "add-claim", label: "Add linked claim" },
             { id: "add-option", label: "Add option", submenu: "add-option" },
             jamieBrainstormItem("work-through-jamie", "Work through it with Jamie"),
           ],
           [{ id: "delete", label: "Dismiss", danger: true }],
+        ],
+      };
+
+    case "claim":
+      return {
+        header: target.claim.text,
+        headerRole: "Claim",
+        otherMilestones: [],
+        sections: [
+          [
+            { id: "chain-claim", label: "Chain next claim", highlight: true },
+            { id: "link-claim", label: "Link to object…" },
+          ],
+          [{ id: "delete", label: "Delete", danger: true }],
         ],
       };
 
@@ -328,7 +360,10 @@ export function buildContextMenuSpec(
         headerRole: "Initiative",
         otherMilestones: [],
         sections: [
-          [{ id: "start-brainstorm", label: "Start brainstorm", highlight: true }],
+          [
+            { id: "add-claim", label: "Add claim here", highlight: true },
+            { id: "start-brainstorm", label: "Start brainstorm" },
+          ],
           [
             { id: "add-milestone", label: "Add milestone" },
             { id: "add-parallel-track", label: "Parallel tracks…" },

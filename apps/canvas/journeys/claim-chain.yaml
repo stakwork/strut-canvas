@@ -1,0 +1,29 @@
+claim: A person places a Claim card on an initiative canvas, chains a second Claim to it, links it to a canvas object, and deletes a Claim
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { selector: ["[data-testid='ic-new-initiative']"], no_errors: true }
+  - fill: { selector: "input[aria-label='Name']", value: "Claim Strategy Initiative" }
+  - press: Enter
+  - expect: { selector: ["[data-testid='ic-add-claim-btn']"], text: ["+ Claim"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-add-claim-btn']" }
+  - expect: { selector: ["[data-testid='ic-create-claim-dialog']"], text: ["Place claim on canvas"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-create-claim-text']", value: "Keep strategy close to execution" }
+  - tap: { selector: "[data-testid='ic-create-claim-submit']" }
+  - expect: { selector: ["[data-testid='ic-claim-detail']"], text: ["Keep strategy close to execution", "Chain next claim"], debug: { "board.claims": 1 }, no_errors: true }
+  - tap: { selector: "[data-testid='ic-claim-chain-next']" }
+  - expect: { selector: ["[data-testid='ic-create-claim-parent-banner']"], text: ["Follows from"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-create-claim-text']", value: "Link claims to any object on the canvas" }
+  - tap: { selector: "[data-testid='ic-create-claim-submit']" }
+  - expect: { selector: ["[data-testid='ic-claim-premises']"], text: ["Link claims to any object on the canvas", "Keep strategy close to execution"], debug: { "board.claims": 2 }, no_errors: true }
+  - tap: { selector: "[data-testid='ic-claim-open-link-picker']" }
+  - expect: { selector: ["[data-testid='ic-claim-link-picker']"], no_errors: true }
+  - fill: { selector: "[data-testid='ic-claim-link-search']", value: "Claim Strategy Initiative" }
+  - tap: { selector: "[data-testid='ic-claim-link-option']" }
+  - expect: { selector: ["[data-testid='ic-claim-links']"], text: ["Claim Strategy Initiative", "Linked objects · 1"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-claim-delete']" }
+  - expect: { debug: { "board.claims": 1 }, no_errors: true }

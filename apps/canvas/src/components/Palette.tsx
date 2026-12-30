@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import type { Brainstorms } from "../lib/brainstorm";
+import type { ClaimsData } from "../lib/claims";
 import type { Plan } from "../lib/plan";
 import type { SchematicData } from "../lib/schematic";
 import { KIND_WORD, search, type Hit } from "../lib/search";
@@ -28,6 +29,7 @@ export function Palette({
   why,
   b,
   schematic,
+  claims,
   goal,
   activeProductId,
   recentGoals,
@@ -42,6 +44,7 @@ export function Palette({
   why?: Why | null;
   b?: Brainstorms | null;
   schematic?: SchematicData | null;
+  claims?: ClaimsData | null;
   goal: string | null;
   activeProductId?: string | null;
   recentGoals: string[];
@@ -64,7 +67,7 @@ export function Palette({
 
   const groups: MenuGroup[] = useMemo(() => {
     if (trimmed) {
-      const found = search(trimmed, plan, why, b, 8, schematic);
+      const found = search(trimmed, plan, why, b, 8, schematic, claims);
       return found.map((g) => ({
         key: g.kind,
         title: KIND_WORD[g.kind],
@@ -145,7 +148,7 @@ export function Palette({
     }
 
     return out;
-  }, [trimmed, plan, why, b, schematic, goal, activeProductId, recentGoals]);
+  }, [trimmed, plan, why, b, schematic, claims, goal, activeProductId, recentGoals]);
 
   const flat = useMemo(() => groups.flatMap((g) => g.entries), [groups]);
 

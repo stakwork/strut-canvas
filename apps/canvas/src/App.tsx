@@ -17,13 +17,26 @@
 // `ops` run as the viewer; Jamie is strut/jamie's own Thread.
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Diamond, Loader2 } from "lucide-react";
 import { useAppState, useHost, useNames, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
 import "./fonts.css";
 import "./board.css";
-import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useDecide, useLiveJobs, useLiveWorkRefresh, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type SuggestedStatus } from "./lib/read";
+import { storedSuggestionOf, suggestionDiffers, useBrainstorms, useCanvasFeed, useCardWork, useClaims, useDecide, useLiveJobs, useLiveWorkRefresh, useOps, usePlan, usePlanWithPencils, useProposals, useSchematic, useWhy, useWork, type CardArtifact, type SuggestedStatus } from "./lib/read";
+import {
+  addClaimRequest,
+  boardKeyForBrainstorm,
+  boardKeyForGoal,
+  CLAIM_H,
+  CLAIM_W,
+  EMPTY_CLAIMS,
+  type ClaimItem,
+  type RectBox,
+} from "./lib/claims";
+import { ClaimLayer } from "./components/ClaimLayer";
+import { ClaimDetailsPanel } from "./components/ClaimDetailsPanel";
+import { CreateClaimDialog, type CreateClaimDraft } from "./components/CreateClaimDialog";
 import { activeGoalIdsFor, collectWorkingCards } from "./lib/activeJobs";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
@@ -580,6 +593,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const why = whyQuery.data;
   const schematicQuery = useSchematic(base, revs.schematic);
   const schematic = schematicQuery.data ?? null;
+  const claimsQuery = useClaims(revs.claims);
+  const claims = claimsQuery.data ?? EMPTY_CLAIMS;
+  const [pickedClaimId, setPickedClaimId] = useState<string | null>(null);
+  const [claimLinkPickerOpen, setClaimLinkPickerOpen] = useState(false);
+  const [createClaimDraft, setCreateClaimDraft] = useState<CreateClaimDraft | null>(null);
+  const [creatingClaim, setCreatingClaim] = useState(false);
   const homeReady = !bQuery.isLoading && !schematicQuery.isLoading;
   const [schematicView, setSchematicView] = useState<SchematicTarget | null>(null);
   const [schematicReturn, setSchematicReturn] = useState<{ kind: "product" | "subsystem"; id: string; label: string } | null>(null);
@@ -592,8 +611,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       ...Object.values(b?.choices ?? {}).flatMap((o) => (o.minimizedBy ? [{ kind: "person" as const, login: o.minimizedBy }] : [])),
       ...Object.values(why?.stories ?? {}).map((s) => s.author),
       ...Object.values(why?.requirements ?? {}).map((r) => r.author),
+      ...claims.list.flatMap((cl) => (cl.speaker ? [{ kind: "person" as const, login: cl.speaker }] : [])),
     ],
-    [plan, b, why],
+    [plan, b, why, claims],
   );
   const actorIds = useMemo(() => actorIdsOf(allAuthors), [allAuthors]);
   const resolvedNames = useNames(actorIds);
@@ -637,6 +657,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [focusJob, setFocusJob] = useState<{ job: string; n: number } | null>(null);
   const [everything, setEverything] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => {
+    if (picked) {
+      setPickedClaimId(null);
+      setClaimLinkPickerOpen(false);
+    }
+  }, [picked]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [showCrossArcs, setShowCrossArcs] = useState(false);
   const [menu, setMenu] = useState<Menu>(null);
@@ -893,7 +919,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // A panel docked on the left (the Why sheet, or Jamie) covers that much of the desk; a picked card's details,
   // docked on the right, this much. The camera keeps what it frames clear of both.
   const inset = sheet || chat ? 444 : 0;
-  const right = !inBrainstorm && plan && picked && plan.cards[picked] ? 344 : 0;
+  const right = (!inBrainstorm && plan && picked && plan.cards[picked]) || (pickedClaimId && claims.byId[pickedClaimId]) ? 344 : 0;
 
   const fit = useCallback(
     (fly = false) => {
@@ -1090,7 +1116,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const d = desk.current;
     if (!d) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+      if ((e.target as HTMLElement).closest("textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .ic-palette, .tv-bubble, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage, .cl-create-pop, .cl-edge-pop")) return;
       e.preventDefault();
       takeControl();
       zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
@@ -1102,7 +1128,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Double-clicking bare canvas background refits the current view cleanly.
   const onDeskDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ic-palette, .ht-stage")) return;
+    if (t.closest("button, a, textarea, input, select, [data-id], [data-snode], [data-claim-id], .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ic-palette, .ht-stage, .cl-card-host, .cl-create-pop, .cl-edge-pop")) return;
     takeControl();
     fit(true);
   };
@@ -1110,7 +1136,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   // Dragging the desk pans; a press that does not move clears what was picked. The move and the
   // release are listened for on the window for the length of the drag.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input, select, .sb-bar, .sb-menu, .sb-detail, .sb-note, .sb-jamie, .sb-why, .sb-jbar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage, .cl-card-host, .cl-create-pop, .cl-edge-pop")) return;
     const d = e.currentTarget;
     const g = { x: e.clientX, y: e.clientY, cx: cam.current.x, cy: cam.current.y, moved: false };
     const move = (ev: PointerEvent) => {
@@ -1128,6 +1154,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       d.classList.remove("sb-drag");
       if (!g.moved) {
         if (!inBrainstorm) setPicked(null);
+        setPickedClaimId(null);
+        setClaimLinkPickerOpen(false);
         setMenu(null);
         setOpenOverflow(null);
       } else {
@@ -1155,10 +1183,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   }, [handoff?.n]);
   const onContext = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage")) return;
-    const id = t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
+    if (!plan || t.closest("textarea, input, select, .sb-menu, .sb-detail, .sb-jamie, .sb-why, .sb-jbar, .sb-bar, .sb-create-pop, .sb-arc-pop, .sb-dep-handle, .sb-dep-hit, .bs-composer, .bs-overflow-pop, .ht-stage, .cl-create-pop, .cl-edge-pop")) return;
+    const id = t.closest<HTMLElement>("[data-claim-id]")?.dataset["claimId"] ?? t.closest<HTMLElement>("[data-id]")?.dataset["id"] ?? null;
     if (inBrainstorm) {
-      if (!id || !b?.asks[id]) return;
       e.preventDefault();
       takeControl();
       const r = e.currentTarget.getBoundingClientRect();
@@ -1167,21 +1194,27 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setOpenOverflow(null);
       setCtxSub(null);
       setCtxOptionDraft("");
-      setPicked(id);
+      if (id && claims.byId[id]) {
+        setPickedClaimId(id);
+        setPicked(null);
+      } else if (id && b?.asks[id]) {
+        setPicked(id);
+        setPickedClaimId(null);
+      }
       const worldPt = clientToWorld(e.clientX, e.clientY) ?? { x: 0, y: 0 };
       setCtx({
         x: Math.max(12, Math.min(e.clientX - r.left, r.width - 272)),
         y: Math.max(12, Math.min(e.clientY - r.top, r.height - 320)),
         worldX: worldPt.x,
         worldY: worldPt.y,
-        id,
+        id: id && (claims.byId[id] || b?.asks[id]) ? id : null,
       });
       return;
     }
     e.preventDefault();
     takeControl();
     const r = e.currentTarget.getBoundingClientRect();
-    const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: id, goalId: goal });
+    const target = resolveContextTarget({ plan, brainstorms: b ?? null, claims, clickedId: id, goalId: goal });
     setMenu(null);
     setComposer(null);
     setOpenOverflow(null);
@@ -1191,7 +1224,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       setCtx(null);
       return;
     }
-    if (id && (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative")) {
+    if (target.kind === "claim") {
+      setPickedClaimId(target.claim.id);
+      setPicked(null);
+    } else if (id && (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative")) {
+      setPickedClaimId(null);
       setPicked(id);
     }
     const worldPt = clientToWorld(e.clientX, e.clientY) ?? { x: 0, y: 0 };
@@ -2222,6 +2259,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setOpenOverflow(null);
     setComposer(null);
     setPicked(null);
+    setPickedClaimId(null);
+    setClaimLinkPickerOpen(false);
     setDetailsTab("overview");
     setDetailsShowArch(false);
     setMenu(null);
@@ -2230,10 +2269,229 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setSheet(false);
   };
   const show = (id: string) => {
+    setPickedClaimId(null);
+    setClaimLinkPickerOpen(false);
     setPicked(id);
     setMenu(null);
     flyTo(id);
   };
+
+  const activeBoardKey = useMemo(() => {
+    if (inBrainstorm && activeBrainstorm) return boardKeyForBrainstorm(activeBrainstorm);
+    if (goal) return boardKeyForGoal(goal);
+    return null;
+  }, [inBrainstorm, activeBrainstorm, goal]);
+
+  const visibleClaimTargetBoxes = useMemo(() => {
+    const out: Record<string, RectBox> = {};
+    if (inBrainstorm && spatial) {
+      for (const [id, n] of Object.entries(spatial.nodes)) {
+        if (id.startsWith("__")) continue;
+        out[id] = { x: n.x, y: n.y, w: n.w, h: n.h };
+      }
+      return out;
+    }
+    if (layout && plan) {
+      for (const [id, s] of Object.entries(layout.spots)) {
+        if (id.startsWith("__")) continue;
+        const role = plan.cards[id]?.role;
+        if (!role) continue;
+        out[id] = {
+          x: s.x,
+          y: s.y,
+          w: s.w ?? (role === "work" ? TILE_W : role === "group" ? GROUP_W : CARD_W),
+          h: s.h ?? (role === "work" ? TILE_H : role === "group" ? 104 : 118),
+        };
+      }
+      for (const pill of layout.brainstormPills) {
+        out[pill.id] = { x: pill.x, y: pill.y, w: pill.w, h: pill.h };
+      }
+    }
+    return out;
+  }, [inBrainstorm, spatial, layout, plan]);
+
+  const openCreateClaim = useCallback((draft: CreateClaimDraft) => {
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setPickedArc(null);
+    setCreateClaimDraft(draft);
+  }, [takeControl]);
+
+  const openCreateClaimAtViewportCenter = useCallback(
+    (opts?: { aboutId?: string; aboutLabel?: string; anchor?: { x: number; y: number } }) => {
+      if (!activeBoardKey) return;
+      const d = desk.current;
+      const c = cam.current;
+      let worldX = 80;
+      let worldY = -220;
+      if (opts?.aboutId && visibleClaimTargetBoxes[opts.aboutId]) {
+        const bBox = visibleClaimTargetBoxes[opts.aboutId]!;
+        worldX = Math.round(bBox.x);
+        worldY = Math.round(bBox.y - CLAIM_H - 36);
+      } else if (d) {
+        const r = sizeOf(d);
+        worldX = Math.round((r.width / 2 - c.x) / c.z - CLAIM_W / 2);
+        worldY = Math.round((r.height / 2 - c.y) / c.z - CLAIM_H / 2);
+      }
+      openCreateClaim({
+        board: activeBoardKey,
+        x: worldX,
+        y: worldY,
+        ...(opts?.aboutId ? { aboutId: opts.aboutId, aboutLabel: opts.aboutLabel } : {}),
+        ...(opts?.anchor ? { anchor: opts.anchor } : {}),
+      });
+    },
+    [activeBoardKey, visibleClaimTargetBoxes, openCreateClaim],
+  );
+
+  const chainNextClaim = useCallback(
+    (claim: ClaimItem) => {
+      const board = claim.board ?? activeBoardKey ?? (schematicView ? (schematicView.kind === "product" ? `product:${schematicView.id}` : `subsystem:${schematicView.id}`) : "");
+      if (!board) return;
+      const baseX = claim.x ?? 80;
+      const baseY = claim.y ?? 180;
+      const offsetY = claim.leadsTo.length * (CLAIM_H + 24);
+      openCreateClaim({
+        board,
+        x: Math.round(baseX + CLAIM_W + 68),
+        y: Math.round(baseY + offsetY),
+        parentClaimId: claim.id,
+        parentClaimText: claim.text,
+      });
+    },
+    [activeBoardKey, schematicView, openCreateClaim],
+  );
+
+  const submitCreateClaim = useCallback(
+    async (text: string) => {
+      if (!createClaimDraft || creatingClaim) return;
+      const draft = createClaimDraft;
+      setCreatingClaim(true);
+      try {
+        const out = await act(
+          addClaimRequest({
+            text,
+            board: draft.board,
+            x: draft.x,
+            y: draft.y,
+            parentClaimId: draft.parentClaimId,
+            aboutId: draft.aboutId,
+          }),
+          draft.parentClaimId ? "Chaining claim" : "Placing claim",
+        );
+        setCreateClaimDraft(null);
+        const newId = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+        if (newId) {
+          setPicked(null);
+          setPickedClaimId(newId);
+          setClaimLinkPickerOpen(false);
+        }
+      } finally {
+        setCreatingClaim(false);
+      }
+    },
+    [createClaimDraft, creatingClaim, act],
+  );
+
+  const deleteClaim = useCallback(
+    (claim: ClaimItem) => {
+      takeControl();
+      setCtx(null);
+      if (pickedClaimId === claim.id) {
+        setPickedClaimId(null);
+        setClaimLinkPickerOpen(false);
+      }
+      void act({ op: "remove", ref_id: claim.id }, `Removing claim "${claim.name}"`);
+    },
+    [takeControl, pickedClaimId, act],
+  );
+
+  const navigateToClaim = useCallback(
+    (claimId: string) => {
+      const cl = claims.byId[claimId];
+      if (!cl) return;
+      takeControl();
+      setMenu(null);
+      setPicked(null);
+      setPickedClaimId(cl.id);
+      setClaimLinkPickerOpen(false);
+      const bKey = cl.board;
+      if (bKey?.startsWith("product:")) {
+        setSchematicReturn(null);
+        setSchematicView({ kind: "product", id: bKey.slice("product:".length) });
+        return;
+      }
+      if (bKey?.startsWith("subsystem:")) {
+        setSchematicReturn(null);
+        setSchematicView({ kind: "subsystem", id: bKey.slice("subsystem:".length) });
+        return;
+      }
+      if (bKey?.startsWith("brainstorm:")) {
+        setSchematicView(null);
+        setSchematicReturn(null);
+        openBrainstorm(bKey.slice("brainstorm:".length));
+        setPicked(null);
+        setPickedClaimId(cl.id);
+        return;
+      }
+      if (bKey?.startsWith("goal:")) {
+        const gId = bKey.slice("goal:".length);
+        setSchematicView(null);
+        setSchematicReturn(null);
+        if (gId !== goal || inBrainstorm) {
+          setWhere(gId);
+          setActiveBrainstorm(null);
+        }
+        return;
+      }
+      // Fallback: jump to the first linked object's board if no explicit board was stored.
+      const firstLink = cl.links[0];
+      if (firstLink) {
+        if (schematic?.productsById[firstLink.targetId]) {
+          setSchematicView({ kind: "product", id: firstLink.targetId });
+        } else if (schematic?.subsystemsById[firstLink.targetId]) {
+          setSchematicView({ kind: "subsystem", id: firstLink.targetId });
+        } else if (plan?.cards[firstLink.targetId]) {
+          const g = plan.cards[firstLink.targetId]!.role === "goal" ? firstLink.targetId : goalOf(plan, firstLink.targetId);
+          if (g) {
+            setSchematicView(null);
+            setWhere(g);
+            setActiveBrainstorm(null);
+          }
+        }
+      }
+    },
+    [claims, takeControl, goal, inBrainstorm, schematic, plan, openBrainstorm],
+  );
+
+  const navigateFromClaimTarget = useCallback(
+    (targetId: string, _targetType: string) => {
+      takeControl();
+      setMenu(null);
+      if (claims.byId[targetId]) {
+        navigateToClaim(targetId);
+        return;
+      }
+      if (schematic?.productsById[targetId]) {
+        setPickedClaimId(null);
+        setSchematicReturn(null);
+        setSchematicView({ kind: "product", id: targetId });
+        return;
+      }
+      if (schematic?.subsystemsById[targetId]) {
+        setPickedClaimId(null);
+        setSchematicReturn(null);
+        setSchematicView({ kind: "subsystem", id: targetId });
+        return;
+      }
+      setPickedClaimId(null);
+      setSchematicView(null);
+      setSchematicReturn(null);
+      jumpTo(targetId);
+    },
+    [takeControl, claims, navigateToClaim, schematic],
+  );
   /** Go to any card: open the board it is on, then bring it to the middle. */
   const pending = useRef<string | null>(null);
   /** Where a person came from when a link took them to another card: Back returns there. */
@@ -2458,6 +2716,10 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const pick = (h: Hit) => {
     takeControl();
     setMenu(null);
+    if (h.kind === "claim") {
+      navigateToClaim(h.id);
+      return;
+    }
     if (h.kind === "product") {
       setSchematicReturn(null);
       setSchematicView({ kind: "product", id: h.id });
@@ -2710,13 +2972,17 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         }
       }
       if (e.key !== "Escape") return;
-      if (brainstormDone) setBrainstormDone(null);
+      if (createClaimDraft) setCreateClaimDraft(null);
+      else if (brainstormDone) setBrainstormDone(null);
       else if (composer) setComposer(null);
       else if (openOverflow) setOpenOverflow(null);
       else if (menu) setMenu(null);
       else if (bsAddingOptionFor || bsAddingFollowFor) {
         setBsAddingOptionFor(null);
         setBsAddingFollowFor(null);
+      } else if (pickedClaimId) {
+        setPickedClaimId(null);
+        setClaimLinkPickerOpen(false);
       } else if (inBrainstorm) {
         backToMap();
       } else if (picked) setPicked(null);
@@ -2778,6 +3044,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       lineageArcs: layout?.lineageArcs.length ?? 0,
       waiting: plan && goal ? Object.keys(layout?.spots ?? {}).filter((id) => isWaiting(plan, id)).length : 0,
       picked,
+      claims: claims.list.length,
+      pickedClaim: pickedClaimId,
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
       recentInitiatives: recentGoals,
@@ -2965,6 +3233,28 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const hasBrainstormsFilter = !inBrainstorm && !!goal && shelf.length > 0;
   const hasBsStatus = !!(inBrainstorm && spatial);
   const rightItems: ReactNode[] = [];
+  if (goal && activeBoardKey) {
+    rightItems.push(
+      <button
+        key="add-claim"
+        type="button"
+        className="sb-btn cl-topbar-btn"
+        data-testid="ic-add-claim-btn"
+        title="Place a Claim anywhere on this canvas"
+        onClick={(e) =>
+          openCreateClaimAtViewportCenter({
+            anchor: {
+              x: Math.max(16, Math.min(e.clientX - 180, window.innerWidth - 360)),
+              y: Math.max(64, e.clientY + 12),
+            },
+          })
+        }
+      >
+        <Diamond size={12} />
+        + Claim
+      </button>,
+    );
+  }
   if (present) {
     rightItems.push(
       <button
@@ -4208,6 +4498,30 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             })}
           </>
         )}
+        {activeBoardKey && (
+          <ClaimLayer
+            boardKey={activeBoardKey}
+            claims={claims}
+            visibleObjectBoxes={visibleClaimTargetBoxes}
+            selectedClaimId={pickedClaimId}
+            hoveredTargetId={hovered}
+            scale={cam.current.z}
+            clientToWorld={clientToWorld}
+            plan={plan}
+            brainstorms={b ?? null}
+            schematic={schematic}
+            act={act}
+            onTakeControl={takeControl}
+            onSelectClaim={(cid) => {
+              setPicked(null);
+              setPickedClaimId(cid);
+              setClaimLinkPickerOpen(false);
+              focusOverlay("detail");
+            }}
+            onChainNext={chainNextClaim}
+            onNavigateTarget={navigateFromClaimTarget}
+          />
+        )}
       </div>
       )}
 
@@ -4315,6 +4629,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           why={why ?? null}
           b={b ?? null}
           schematic={schematic}
+          claims={claims}
           goal={goal}
           activeProductId={schematicView?.kind === "product" ? schematicView.id : null}
           recentGoals={recentGoals}
@@ -4595,6 +4910,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   })
               : undefined
           }
+          linkedClaims={
+            (claims.byTarget[pickedCard.id]?.length ?? 0) > 0
+              ? claims.byTarget[pickedCard.id]!
+                  .filter((cid) => !!claims.byId[cid])
+                  .map((cid) => ({ id: cid, text: claims.byId[cid]!.text }))
+              : undefined
+          }
           workingJob={working.get(pickedCard.id) ?? null}
           onOpenJob={openJob}
           suggested={suggestedOf(pickedCard)}
@@ -4614,6 +4936,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onAddChild={(role, parent) => void addCard(role, parent)}
           onAddParallelTrack={(ms) => openCreateParallelTrack(ms)}
           onStartBrainstorm={(c) => openStartBrainstorm(c.id, null)}
+          onAddClaim={(c) => openCreateClaimAtViewportCenter({ aboutId: c.id, aboutLabel: c.title })}
+          onSelectClaim={(cid) => navigateToClaim(cid)}
           onDismissQuestion={(qid) => void dismissQuestion(qid)}
           onUndismissQuestion={(qid) => void undismissQuestion(qid)}
           onDelete={deleteCard}
@@ -4644,24 +4968,53 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           <p>Right-click to add one, or ask Jamie to plan one.</p>
         </div>
       )}
+      {!schematicView && pickedClaimId && claims.byId[pickedClaimId] && (
+        <ClaimDetailsPanel
+          claim={claims.byId[pickedClaimId]!}
+          claims={claims}
+          plan={plan}
+          brainstorms={b ?? null}
+          schematic={schematic}
+          act={act}
+          initialLinkPickerOpen={claimLinkPickerOpen}
+          zIndex={zOf("detail")}
+          onFocusOverlay={() => focusOverlay("detail")}
+          onClose={() => {
+            setPickedClaimId(null);
+            setClaimLinkPickerOpen(false);
+          }}
+          onSelectClaim={(cid) => navigateToClaim(cid)}
+          onChainNext={chainNextClaim}
+          onNavigateTarget={navigateFromClaimTarget}
+          onDelete={deleteClaim}
+        />
+      )}
       {schematicView && schematic && plan && (
         <SchematicView
           target={schematicView}
           schematic={schematic}
           plan={plan}
+          brainstorms={b ?? null}
+          claims={claims}
+          selectedClaimId={pickedClaimId}
+          claimLinkPickerOpen={claimLinkPickerOpen}
+          act={act}
           contributorsByGoal={contributorsByCard}
           workingGoalIds={workingGoalIds}
           onHome={() => {
             setSchematicView(null);
             setSchematicReturn(null);
+            setPickedClaimId(null);
             open(HOME);
           }}
           onSelectProduct={(pid) => {
             setSchematicReturn(null);
+            setPickedClaimId(null);
             setSchematicView({ kind: "product", id: pid });
           }}
           onSelectSubsystem={(sid, hid) => {
             setSchematicReturn(null);
+            setPickedClaimId(null);
             openSubsystem(sid, hid);
           }}
           onOpenInitiative={(initId, returnCtx) => {
@@ -4669,21 +5022,41 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             setMenu(null);
             setSchematicView(null);
             setSchematicReturn(returnCtx);
+            setPickedClaimId(null);
             open(initId);
           }}
           onOpenSearch={() => {
             setMenu((m) => (m === "boards" ? null : "boards"));
             focusOverlay("menu");
           }}
+          onSelectClaim={(cid, openPicker) => {
+            setPicked(null);
+            setPickedClaimId(cid);
+            setClaimLinkPickerOpen(Boolean(openPicker));
+          }}
+          onStartCreateClaim={openCreateClaim}
+          onChainNextClaim={chainNextClaim}
+          onDeleteClaim={deleteClaim}
+          onNavigateTarget={navigateFromClaimTarget}
           menuOpen={menu !== null}
           onCloseMenu={() => setMenu(null)}
+        />
+      )}
+      {createClaimDraft && (
+        <CreateClaimDialog
+          draft={createClaimDraft}
+          submitting={creatingClaim}
+          zIndex={zOf("create") + 2}
+          onFocusOverlay={() => focusOverlay("create")}
+          onCancel={() => setCreateClaimDraft(null)}
+          onSubmit={(text) => void submitCreateClaim(text)}
         />
       )}
       {previewArtifact && <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />}
       {ctx &&
         plan &&
         (() => {
-          const target = resolveContextTarget({ plan, brainstorms: b ?? null, clickedId: ctx.id, goalId: goal });
+          const target = resolveContextTarget({ plan, brainstorms: b ?? null, claims, clickedId: ctx.id, goalId: goal });
           if (!target) return null;
           const jamieAvailable = !host.public || (Array.isArray(host.runnable) && host.runnable.includes("orchestrator"));
           const spec = buildContextMenuSpec(target, {
@@ -4817,8 +5190,45 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               case "undismiss":
                 if (target.kind === "question") void undismissQuestion(target.ask.id);
                 return;
+              case "add-claim": {
+                if (!activeBoardKey) return;
+                const aboutId =
+                  target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
+                    ? target.card.id
+                    : target.kind === "question"
+                      ? target.ask.id
+                      : undefined;
+                const aboutLabel =
+                  target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative"
+                    ? target.card.title
+                    : target.kind === "question"
+                      ? target.ask.text
+                      : undefined;
+                const targetBox = aboutId ? visibleClaimTargetBoxes[aboutId] : undefined;
+                openCreateClaim({
+                  board: activeBoardKey,
+                  x: targetBox ? Math.round(targetBox.x) : Math.round(ctx.worldX - CLAIM_W / 2),
+                  y: targetBox ? Math.round(targetBox.y - CLAIM_H - 36) : Math.round(ctx.worldY - CLAIM_H / 2),
+                  ...(aboutId ? { aboutId, aboutLabel } : {}),
+                  anchor: { x: ctx.x, y: ctx.y },
+                });
+                return;
+              }
+              case "chain-claim":
+                if (target.kind === "claim") chainNextClaim(target.claim);
+                return;
+              case "link-claim":
+                if (target.kind === "claim") {
+                  setCtx(null);
+                  setPicked(null);
+                  setPickedClaimId(target.claim.id);
+                  setClaimLinkPickerOpen(true);
+                  focusOverlay("detail");
+                }
+                return;
               case "delete":
-                if (target.kind === "question") void dismissQuestion(target.ask.id);
+                if (target.kind === "claim") deleteClaim(target.claim);
+                else if (target.kind === "question") void dismissQuestion(target.ask.id);
                 else if (target.kind === "feature" || target.kind === "milestone" || target.kind === "initiative") deleteCard(target.card);
                 return;
             }

@@ -111,6 +111,8 @@ export function collectWorkingCards({ plan, work, live, brainstormJobs }: Active
 
   for (const [card, ls] of Object.entries(work?.links ?? {})) {
     if (out.has(card)) continue;
+    const planCard = plan?.cards[card];
+    if (planCard && (planCard.state === "done" || planCard.status === "dropped")) continue;
     const ch = ls.find((l) => l.kind === "chat" && l.state === "running");
     if (ch) out.set(card, { job: ch.job ?? "", title: ch.title ?? ch.session ?? "Chat", kind: "chat" });
   }

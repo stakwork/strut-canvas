@@ -33,6 +33,7 @@ import { addByPerson, choose, unchoose } from "./_brainstorm.js";
 import { removeCard, restoreCard } from "./_remove.js";
 
 const WHO = "stadeum/canvas/op";
+const CLAIM = "Claim";
 
 const EDITABLE: Record<string, string[]> = {
   [INITIATIVE]: ["name", "status", "description", "target_date", "priority"],
@@ -44,6 +45,7 @@ const EDITABLE: Record<string, string[]> = {
   [ARCHITECTURE]: ["name", "description", "diagram", "builds_in", "repos"],
   [QUESTION]: ["text", "name"],
   [OPTION]: ["text", "name"],
+  [CLAIM]: ["claim_text", "name"],
 };
 /** Fields a person may empty; the rest need a value. */
 const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent"]);
@@ -85,6 +87,89 @@ async function ensureMilestoneTrackSchema(ctx: any) {
     },
     WHO,
   );
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function ensureClaimCanvasSchema(ctx: any) {
+  await call(
+    ctx,
+    "graph/create-schema",
+    {
+      type: CLAIM,
+      attributes: {
+        canvas_board: "?string",
+        canvas_x: "?float",
+        canvas_y: "?float",
+        removed_at: "?int",
+        removed_by: "?string",
+        removed_reason: "?string",
+      },
+    },
+    WHO,
+  );
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function editClaimExt(ctx: any, ref: string, nodeData: Record<string, unknown>, toDelete: string[]) {
+  const payload = {
+    ref_id: ref,
+    ...(Object.keys(nodeData).length ? { node_data: nodeData } : {}),
+    ...(toDelete.length ? { properties_to_be_deleted: toDelete } : {}),
+  };
+  try {
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  } catch (err) {
+    const msg = String((err as { message?: unknown })?.message ?? err);
+    if (!/attribute is not declared/i.test(msg)) throw err;
+    await ensureClaimCanvasSchema(ctx);
+    return await call(ctx, "graph/edit-node", payload, WHO);
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function createClaimExt(ctx: any, nodeData: Record<string, unknown>) {
+  try {
+    return await call(ctx, "graph/create-node", { node_type: CLAIM, node_data: nodeData }, WHO);
+  } catch (err) {
+    const msg = String((err as { message?: unknown })?.message ?? err);
+    if (!/attribute is not declared/i.test(msg)) throw err;
+    await ensureClaimCanvasSchema(ctx);
+    return await call(ctx, "graph/create-node", { node_type: CLAIM, node_data: nodeData }, WHO);
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function claimReaches(ctx: any, start: string, goal: string): Promise<boolean> {
+  if (start === goal) return true;
+  const seen = new Set<string>([start]);
+  const q: string[] = [start];
+  while (q.length && seen.size < 250) {
+    const cur = q.shift()!;
+    const nexts = await linked(ctx, cur, PARENT_OF, "forward", { types: [CLAIM], who: WHO });
+    for (const n of nexts) {
+      if (n.ref_id === goal) return true;
+      if (!seen.has(n.ref_id)) {
+        seen.add(n.ref_id);
+        q.push(n.ref_id);
+      }
+    }
+  }
+  return false;
+}
+
+function parseClaimPlacement(raw: string | undefined): { board?: string; x?: number; y?: number } {
+  const s = String(raw ?? "").trim();
+  if (!s) return {};
+  try {
+    const p = JSON.parse(s) as Record<string, unknown>;
+    const out: { board?: string; x?: number; y?: number } = {};
+    if (typeof p["board"] === "string" && p["board"].trim()) out.board = p["board"].trim();
+    if (typeof p["x"] === "number" && Number.isFinite(p["x"])) out.x = Math.round(p["x"]);
+    if (typeof p["y"] === "number" && Number.isFinite(p["y"])) out.y = Math.round(p["y"]);
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -261,7 +346,7 @@ export default defineStep({
     "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "rename_track", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "rename_track", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm", "add_claim", "move_claim", "link_claim", "unlink_claim"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -284,7 +369,7 @@ export default defineStep({
       if (!n || !live(n.properties)) throw new Error(`${WHO}: ${ref} not found (wrong ref, or removed)`);
       return n;
     };
-    const label = (p: Record<string, unknown>, name?: string) => clip(String(p["name"] ?? p["text"] ?? name ?? ""), 80);
+    const label = (p: Record<string, unknown>, name?: string) => clip(String(p["name"] ?? p["claim_text"] ?? p["text"] ?? name ?? ""), 80);
     const by = actorOf(ctx);
     const stamp = () => ({ author: by ?? "person", created_by_kind: "human" });
 
@@ -558,14 +643,156 @@ export default defineStep({
         };
       }
       case "remove": {
-        const r = await removeCard(ctx, need(cfg.ref_id, "ref_id"), { reason: cfg.reason, who: WHO });
+        const ref = need(cfg.ref_id, "ref_id");
+        const existing = await getNode(ctx, ref, WHO);
+        if (existing?.node_type === CLAIM) {
+          if (!live(existing.properties)) {
+            return { op: cfg.op, ref_id: ref, node_type: CLAIM, removed: [], text: `Claim "${label(existing.properties)}" was already removed.` };
+          }
+          const who = by ?? "person";
+          const reason = String(cfg.reason ?? "").trim();
+          await editClaimExt(ctx, ref, { removed_at: Date.now(), removed_by: who, ...(reason ? { removed_reason: reason } : {}) }, []);
+          return { op: cfg.op, ref_id: ref, node_type: CLAIM, removed: [ref], text: `Removed Claim "${label(existing.properties)}". You can restore it.` };
+        }
+        const r = await removeCard(ctx, ref, { reason: cfg.reason, who: WHO });
         const n = r.removed.length;
         return { op: cfg.op, ref_id: r.ref_id, node_type: r.node_type, removed: r.removed, initiative_ref: r.initiative_ref, text: `Removed ${r.node_type} "${r.name}"${n > 1 ? ` and ${n - 1} card(s) under it` : ""}. You can restore it.` };
       }
       case "restore": {
-        const r = await restoreCard(ctx, need(cfg.ref_id, "ref_id"), WHO);
+        const ref = need(cfg.ref_id, "ref_id");
+        const existing = await getNode(ctx, ref, WHO);
+        if (existing?.node_type === CLAIM) {
+          const toDel = presentKeys(existing.properties, ["removed_at", "removed_by", "removed_reason"]);
+          if (toDel.length) await editClaimExt(ctx, ref, {}, toDel);
+          return { op: cfg.op, ref_id: ref, node_type: CLAIM, restored: [ref], text: `Restored Claim "${label(existing.properties)}".` };
+        }
+        const r = await restoreCard(ctx, ref, WHO);
         const n = r.restored.length;
         return { op: cfg.op, ref_id: r.ref_id, node_type: r.node_type, restored: r.restored, initiative_ref: r.initiative_ref, text: `Restored ${r.node_type} "${r.name}"${n > 1 ? ` and ${n - 1} card(s) under it` : ""}.` };
+      }
+      case "add_claim": {
+        const claimText = need(cfg.text, "text");
+        const placement = parseClaimPlacement(cfg.value);
+        const claimId = `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const speaker = by ?? "person";
+        const nodeData: Record<string, unknown> = {
+          id: claimId,
+          name: clip(claimText, 120),
+          claim_text: claimText,
+          speaker_name: speaker,
+          ...(placement.board ? { canvas_board: placement.board } : {}),
+          ...(placement.x !== undefined ? { canvas_x: placement.x } : {}),
+          ...(placement.y !== undefined ? { canvas_y: placement.y } : {}),
+        };
+        const created = await createClaimExt(ctx, nodeData);
+        const ref = created?.ref_id;
+        if (!ref) throw new Error(`${WHO}: creating Claim failed: ${JSON.stringify(created)}`);
+
+        const parentRef = cfg.parent?.trim();
+        if (parentRef) {
+          const parentNode = await get(parentRef);
+          if (parentNode.node_type !== CLAIM) throw new Error(`${WHO}: add_claim parent must be a Claim, not a ${parentNode.node_type}`);
+          await call(ctx, "graph/create-triplet", { source_ref_id: parentRef, edge_type: PARENT_OF, target_ref_id: ref, create_schema_if_missing: true }, WHO);
+        }
+
+        const aboutRef = cfg.about?.trim();
+        if (aboutRef) {
+          const aboutNode = await get(aboutRef);
+          if (aboutNode.node_type === CLAIM) {
+            await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: PARENT_OF, target_ref_id: aboutRef, create_schema_if_missing: true }, WHO);
+          } else {
+            await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: ABOUT, target_ref_id: aboutRef, create_schema_if_missing: true }, WHO);
+          }
+        }
+
+        return {
+          op: "add_claim",
+          ref_id: ref,
+          node_type: CLAIM,
+          written: [{ ref_id: ref, node_type: CLAIM, name: nodeData["name"] }],
+          text: `Added Claim "${clip(claimText, 80)}".`,
+        };
+      }
+      case "move_claim": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const n = await get(ref);
+        if (n.node_type !== CLAIM) throw new Error(`${WHO}: move_claim requires a Claim, not a ${n.node_type}`);
+        const placement = parseClaimPlacement(need(cfg.value, "value"));
+        if (placement.x === undefined || placement.y === undefined) {
+          throw new Error(`${WHO}: move_claim value must be JSON with numeric x and y`);
+        }
+        const patch: Record<string, unknown> = {
+          canvas_x: placement.x,
+          canvas_y: placement.y,
+          ...(placement.board ? { canvas_board: placement.board } : {}),
+        };
+        await editClaimExt(ctx, ref, patch, []);
+        return {
+          op: "move_claim",
+          ref_id: ref,
+          node_type: CLAIM,
+          value: JSON.stringify(placement),
+          text: `Moved Claim "${label(n.properties)}".`,
+        };
+      }
+      case "link_claim": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        if (ref === target) throw new Error(`${WHO}: a claim cannot link to itself`);
+        const [a, b] = await Promise.all([get(ref), get(target)]);
+        if (a.node_type !== CLAIM) throw new Error(`${WHO}: link_claim requires a Claim as ref_id, not a ${a.node_type}`);
+        if (b.node_type === CLAIM) {
+          const reverse = cfg.field?.trim().toLowerCase() === "reverse";
+          const fromId = reverse ? target : ref;
+          const toId = reverse ? ref : target;
+          const fromNode = reverse ? b : a;
+          const toNode = reverse ? a : b;
+          const er = await call(ctx, "graph/graph-edges", { ref_ids: [fromId], among: [toId] }, WHO);
+          const exists = ((er?.edges ?? []) as Array<{ source: string; target: string; edge_type: string }>).some(
+            (e) => e.edge_type === PARENT_OF && e.source === fromId && e.target === toId,
+          );
+          if (exists) {
+            return { op: "link_claim", ref_id: fromId, target: toId, kind: "chain", already: true, text: `Claim "${label(fromNode.properties)}" already leads to "${label(toNode.properties)}".` };
+          }
+          if (await claimReaches(ctx, toId, fromId)) {
+            throw new Error(`${WHO}: chaining "${label(fromNode.properties)}" → "${label(toNode.properties)}" would create a circular reasoning loop. Nothing was changed.`);
+          }
+          await call(ctx, "graph/create-triplet", { source_ref_id: fromId, edge_type: PARENT_OF, target_ref_id: toId, create_schema_if_missing: true }, WHO);
+          return { op: "link_claim", ref_id: fromId, target: toId, kind: "chain", already: false, text: `Chained "${label(fromNode.properties)}" → "${label(toNode.properties)}".` };
+        }
+        const er = await call(ctx, "graph/graph-edges", { ref_ids: [ref], among: [target] }, WHO);
+        const exists = ((er?.edges ?? []) as Array<{ source: string; target: string; edge_type: string }>).some(
+          (e) => e.edge_type === ABOUT && e.source === ref && e.target === target,
+        );
+        if (exists) {
+          return { op: "link_claim", ref_id: ref, target, kind: "about", already: true, text: `Claim "${label(a.properties)}" is already linked to "${label(b.properties)}".` };
+        }
+        await call(ctx, "graph/create-triplet", { source_ref_id: ref, edge_type: ABOUT, target_ref_id: target, create_schema_if_missing: true }, WHO);
+        return { op: "link_claim", ref_id: ref, target, kind: "about", already: false, text: `Linked Claim "${label(a.properties)}" to ${b.node_type} "${label(b.properties)}".` };
+      }
+      case "unlink_claim": {
+        const ref = need(cfg.ref_id, "ref_id");
+        const target = need(cfg.target, "target");
+        const a = await get(ref);
+        if (a.node_type !== CLAIM) throw new Error(`${WHO}: unlink_claim requires a Claim as ref_id, not a ${a.node_type}`);
+        const b = await getNode(ctx, target, WHO);
+        const targetLabel = b ? label(b.properties) : target;
+        const er = await call(ctx, "graph/graph-edges", { ref_ids: [ref], among: [target] }, WHO);
+        const edges = (er?.edges ?? []) as Array<{ source: string; target: string; edge_type: string }>;
+        const isReverse = cfg.field?.trim().toLowerCase() === "reverse";
+        const chainEdge = edges.find(
+          (e) => e.edge_type === PARENT_OF && (isReverse ? e.source === target && e.target === ref : e.source === ref && e.target === target),
+        ) ?? edges.find((e) => e.edge_type === PARENT_OF && ((e.source === ref && e.target === target) || (e.source === target && e.target === ref)));
+        if (chainEdge) {
+          await call(ctx, "graph/delete-edge", { source_ref_id: chainEdge.source, edge_type: PARENT_OF, target_ref_id: chainEdge.target }, WHO);
+          return { op: "unlink_claim", ref_id: ref, target, kind: "chain", removed: true, text: `Unlinked chain between "${label(a.properties)}" and "${targetLabel}".` };
+        }
+        const aboutEdge = edges.find((e) => e.edge_type === ABOUT && e.source === ref && e.target === target);
+        if (aboutEdge) {
+          await call(ctx, "graph/delete-edge", { source_ref_id: ref, edge_type: ABOUT, target_ref_id: target }, WHO);
+          return { op: "unlink_claim", ref_id: ref, target, kind: "about", removed: true, text: `Unlinked Claim "${label(a.properties)}" from "${targetLabel}".` };
+        }
+        return { op: "unlink_claim", ref_id: ref, target, removed: false, text: `Claim "${label(a.properties)}" was not linked to "${targetLabel}".` };
       }
       case "add_question":
       case "add_option": {
@@ -829,6 +1056,7 @@ export default defineStep({
           }
         }
         if (TEXT_NAMED.has(n.node_type) && field === "text") data["name"] = clip(raw);
+        if (n.node_type === CLAIM && field === "claim_text") data["name"] = clip(raw, 120);
         try {
           await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
         } catch (err) {

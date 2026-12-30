@@ -14,6 +14,7 @@ export const READS = {
   brainstorm: [BRAINSTORM.question, BRAINSTORM.option, "Effect"],
   why: [WHY.brief, WHY.story, WHY.requirement, WHY.architecture],
   schematic: ["Product", "Subsystem"],
+  claims: ["Claim"],
 } as const;
 export type Read = keyof typeof READS;
 export type Revs = Record<Read, number>;

@@ -26,8 +26,7 @@ const jobUrl = (jobId: string) => `/jobs/${encodeURIComponent(jobId)}`;
 function convState(conv: any): "running" | "failed" | "done" | "idle" {
   if (!conv) return "idle";
   const st = String(conv.status ?? "").toLowerCase();
-  const hasRunningJob = Array.isArray(conv.jobs) && conv.jobs.some((j: any) => Boolean(j?.running));
-  if (conv.running || hasRunningJob || ["running", "paused", "queued", "pending"].includes(st)) return "running";
+  if (conv.running || ["running", "paused", "queued", "pending"].includes(st)) return "running";
   if (["error", "failed", "failure", "cancelled", "canceled"].includes(st)) return "failed";
   return "done";
 }
@@ -118,6 +117,38 @@ export default defineStep({
       }
     } else {
       const got = await pool(ids, 8, async (id) => { try { return { id, d: (await call(ctx, "job/get", { job: id })) as any }; } catch { return { id, d: null }; } });
+      const livePrStatus = new Map<string, { state: string; failing: string[] }>();
+      const openPrUrls = new Set<string>();
+      for (const { d } of got) {
+        if (!d) continue;
+        for (const a of d?.artifacts ?? []) {
+          if (a.kind !== "pull_request") continue;
+          let c: any = {};
+          try { c = typeof a.content === "string" ? JSON.parse(a.content) : a.content ?? {}; } catch { /* keep url */ }
+          const st = String(c.state ?? "open").toLowerCase();
+          const url = String(c.url ?? a.url ?? "").trim();
+          if (url && ["open", "draft"].includes(st)) openPrUrls.add(url);
+        }
+      }
+      if (openPrUrls.size && ctx.registry?.["git/pull-request-status"]) {
+        const toCheck = [...openPrUrls].slice(0, 12);
+        await pool(toCheck, 6, async (url) => {
+          try {
+            const st: any = await call(ctx, "git/pull-request-status", { url });
+            if (st && typeof st === "object" && st.state) {
+              const state = String(st.state).toLowerCase();
+              const failing = ["open", "draft"].includes(state)
+                ? (Array.isArray(st.checks) ? st.checks : [])
+                    .filter((x: any) => x?.status === "failed" || x?.status === "failure")
+                    .map((x: any) => String(x.name))
+                : [];
+              livePrStatus.set(url, { state, failing });
+            }
+          } catch {
+            /* fall back to artifact snapshot when GitHub is unreachable or rate-limited */
+          }
+        });
+      }
       for (const { id, d } of got) {
         if (!d) continue;
         const li = byId.get(id) ?? {};
@@ -136,8 +167,15 @@ export default defineStep({
           if (a.kind === "pull_request") {
             let c: any = {};
             try { c = typeof a.content === "string" ? JSON.parse(a.content) : a.content ?? {}; } catch { /* keep the url */ }
-            const failing = ["open", "draft"].includes(String(c.state ?? "open").toLowerCase()) ? (Array.isArray(c.checks) ? c.checks : []).filter((x: any) => x?.status === "failure").map((x: any) => String(x.name)) : [];
-            const prInfo = { url: c.url ?? a.url, repo: c.repo ?? null, number: c.number ?? null, state: String(c.state ?? "open").toLowerCase(), failing, title: a.title };
+            const prUrl = String(c.url ?? a.url ?? "").trim();
+            const livePr = prUrl ? livePrStatus.get(prUrl) : undefined;
+            const prState = livePr?.state ?? String(c.state ?? "open").toLowerCase();
+            const failing = livePr
+              ? livePr.failing
+              : ["open", "draft"].includes(prState)
+                ? (Array.isArray(c.checks) ? c.checks : []).filter((x: any) => x?.status === "failure" || x?.status === "failed").map((x: any) => String(x.name))
+                : [];
+            const prInfo = { url: prUrl || (c.url ?? a.url), repo: c.repo ?? null, number: c.number ?? null, state: prState, failing, title: a.title };
             prs.push(prInfo);
             allArts.push({
               id: a.id,
@@ -198,9 +236,18 @@ export default defineStep({
         const running = w.jobs.filter((j: any) => j.state === "running").length;
         if (failed) { w.state = "blocked"; w.reason = `${failed.title} failed${failed.error ? `: ${failed.error}` : ""}`; w.line = w.reason; }
         else if (red) { w.state = "blocked"; w.reason = `CI failing on ${red.title ?? red.repo}: ${red.failing.join(", ")}`; w.line = w.reason; }
-        else {
-          w.line = live.length ? `${merged} of ${plural(live.length, "pull request")} merged` : running ? `${plural(running, "job")} running` : "No pull requests yet";
-          w.state = live.length && merged === live.length && !running ? "done" : "in_progress";
+        else if (live.length) {
+          w.line = `${merged} of ${plural(live.length, "pull request")} merged`;
+          w.state = merged === live.length && !running ? "done" : "in_progress";
+        } else if (running) {
+          w.line = `${plural(running, "job")} running`;
+          w.state = "in_progress";
+        } else if (w.jobs.length) {
+          w.line = w.jobs.length === 1 ? `Job finished: ${w.jobs[0].title}` : `${plural(w.jobs.length, "job")} finished`;
+          w.state = "done";
+        } else {
+          w.line = "No pull requests yet";
+          w.state = "in_progress";
         }
       }
     }
@@ -251,37 +298,41 @@ export default defineStep({
 
       const props = cards.get(ref)?.properties ?? {};
       const storedStatus = String(props["suggested_status"] ?? "").trim();
-      if (storedStatus) {
+      const curStatus = String(props["status"] ?? "planned").toLowerCase();
+      const curBlocked = Boolean(props["blocked"]);
+      let liveSuggestion: { status: string; reason: string | null; at: string | null; source: "live" } | null = null;
+      if (curStatus !== "dropped") {
+        const w = work[ref];
+        const refJobs = jobsByRef[ref] ?? [];
+        const runningJob = refJobs.find((j: any) => j.state === "running");
+        const failedJob = refJobs.find((j: any) => j.state === "failed");
+        const runningChat = cardLinks.find((l: any) => l.kind === "chat" && l.state === "running");
+        if (w?.state === "blocked" && !curBlocked) {
+          liveSuggestion = { status: "blocked", reason: w.reason || w.line, at: null, source: "live" };
+        } else if (!w && failedJob && !curBlocked) {
+          liveSuggestion = { status: "blocked", reason: `${failedJob.title} failed${failedJob.error ? `: ${failedJob.error}` : ""}`, at: null, source: "live" };
+        } else if (w?.state === "done" && curStatus !== "done") {
+          liveSuggestion = { status: "done", reason: w.line, at: null, source: "live" };
+        } else if ((w?.state === "in_progress" || runningJob || runningChat) && curStatus === "planned") {
+          const reason = runningJob
+            ? `"${runningJob.title}" is running`
+            : runningChat
+              ? `Chat "${runningChat.title ?? runningChat.id}" is running`
+              : w?.line ?? "Work is in progress";
+          liveSuggestion = { status: "active", reason, at: null, source: "live" };
+        }
+      }
+      if (liveSuggestion && (liveSuggestion.status === "done" || liveSuggestion.status === "blocked")) {
+        suggestedByRef[ref] = liveSuggestion;
+      } else if (storedStatus) {
         suggestedByRef[ref] = {
           status: storedStatus,
           reason: String(props["suggested_status_reason"] ?? "").trim() || null,
           at: String(props["suggested_status_at"] ?? "").trim() || null,
           source: "stored",
         };
-      } else {
-        const curStatus = String(props["status"] ?? "planned").toLowerCase();
-        const curBlocked = Boolean(props["blocked"]);
-        if (curStatus !== "dropped") {
-          const w = work[ref];
-          const refJobs = jobsByRef[ref] ?? [];
-          const runningJob = refJobs.find((j: any) => j.state === "running");
-          const failedJob = refJobs.find((j: any) => j.state === "failed");
-          const runningChat = cardLinks.find((l: any) => l.kind === "chat" && l.state === "running");
-          if (w?.state === "blocked" && !curBlocked) {
-            suggestedByRef[ref] = { status: "blocked", reason: w.reason || w.line, at: null, source: "live" };
-          } else if (!w && failedJob && !curBlocked) {
-            suggestedByRef[ref] = { status: "blocked", reason: `${failedJob.title} failed${failedJob.error ? `: ${failedJob.error}` : ""}`, at: null, source: "live" };
-          } else if (w?.state === "done" && curStatus !== "done") {
-            suggestedByRef[ref] = { status: "done", reason: w.line, at: null, source: "live" };
-          } else if ((w?.state === "in_progress" || runningJob || runningChat) && curStatus === "planned") {
-            const reason = runningJob
-              ? `"${runningJob.title}" is running`
-              : runningChat
-                ? `Chat "${runningChat.title ?? runningChat.id}" is running`
-                : w?.line ?? "Work is in progress";
-            suggestedByRef[ref] = { status: "active", reason, at: null, source: "live" };
-          }
-        }
+      } else if (liveSuggestion) {
+        suggestedByRef[ref] = liveSuggestion;
       }
       if (suggestedByRef[ref] && work[ref]) {
         work[ref].suggested_status = suggestedByRef[ref];

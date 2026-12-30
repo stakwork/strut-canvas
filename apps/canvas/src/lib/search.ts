@@ -1,11 +1,12 @@
-// ⌘K: find any card, product, or subsystem by its words — products, subsystems,
-// initiatives, milestones, features, stories, requirements and brainstorm questions — grouped by kind. Pure.
+// ⌘K: find any card, product, subsystem, or claim by its words — products, subsystems,
+// initiatives, milestones, features, claims, stories, requirements and brainstorm questions — grouped by kind. Pure.
 import type { Brainstorms } from "./brainstorm";
+import type { ClaimsData } from "./claims";
 import type { Plan, Role } from "./plan";
 import type { SchematicData } from "./schematic";
 import type { Why } from "./why";
 
-export type HitKind = "product" | "subsystem" | Role | "story" | "requirement" | "question";
+export type HitKind = "product" | "subsystem" | Role | "claim" | "story" | "requirement" | "question";
 export interface Hit {
   id: string;
   kind: HitKind;
@@ -22,11 +23,12 @@ export const KIND_WORD: Record<HitKind, string> = {
   goal: "Initiatives",
   group: "Milestones",
   work: "Features",
+  claim: "Claims",
   story: "Stories",
   requirement: "Requirements",
   question: "Questions",
 };
-const ORDER: HitKind[] = ["product", "subsystem", "goal", "group", "work", "question", "story", "requirement"];
+const ORDER: HitKind[] = ["product", "subsystem", "goal", "group", "work", "claim", "question", "story", "requirement"];
 
 /** Each word of the query must appear in the text, any case. Empty finds the goals (and products). */
 export function search(
@@ -36,6 +38,7 @@ export function search(
   b?: Brainstorms | null,
   per = 6,
   schematic?: SchematicData | null,
+  claims?: ClaimsData | null,
 ): Array<{ kind: HitKind; hits: Hit[] }> {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (t: string) => words.every((w) => t.toLowerCase().includes(w));
@@ -77,6 +80,19 @@ export function search(
     for (const r of Object.values(why.requirements)) all.push({ id: r.id, kind: "requirement", text: r.text, card: r.story ? (goalOfStory.get(r.story) ?? null) : null, haystack: r.text });
   }
   if (b) for (const a of Object.values(b.asks)) if (a.about) all.push({ id: a.id, kind: "question", text: a.text, card: a.about, haystack: a.text });
+  if (claims) {
+    for (const cl of claims.list) {
+      const linkCount = cl.links.length + cl.leadsTo.length + cl.fromClaims.length;
+      all.push({
+        id: cl.id,
+        kind: "claim",
+        text: cl.text,
+        card: null,
+        meta: linkCount > 0 ? `${linkCount} link${linkCount === 1 ? "" : "s"}` : "Claim",
+        haystack: `${cl.text} ${cl.name} ${cl.speaker ?? ""}`,
+      });
+    }
+  }
   return ORDER.map((kind) => ({
     kind,
     hits: all

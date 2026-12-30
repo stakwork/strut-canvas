@@ -71,6 +71,7 @@ const alreadyLinkedSchema = z.object({
 }).passthrough();
 
 function inferStatusFromSignals(
+  nodeType: string,
   curStatus: string,
   curBlocked: boolean,
   signals: WorkSignal[],
@@ -114,6 +115,21 @@ function inferStatusFromSignals(
     return {
       status: "done",
       reason: `${mergedPrs.length} pull request${mergedPrs.length === 1 ? "" : "s"} merged`,
+    };
+  }
+
+  // 3b. Feature with finished non-PR job(s) and nothing running or failed -> done
+  if (nodeType === FEATURE && livePrs.length === 0 && jobSignals.length > 0 && !runningJob) {
+    if (curStatus === "done") return null;
+    const first = jobSignals[0]!;
+    return {
+      status: "done",
+      reason: clip(
+        jobSignals.length === 1
+          ? `Job "${first.title || first.id}" finished`
+          : `${jobSignals.length} linked jobs finished`,
+        200,
+      ),
     };
   }
 
@@ -341,7 +357,7 @@ export default defineStep({
       const curStatus = String(n.properties["status"] ?? "planned").toLowerCase();
       const curBlocked = isTrue(n.properties["blocked"]);
       const name = String(n.properties["name"] ?? n.name ?? "").trim();
-      const suggestion = inferStatusFromSignals(curStatus, curBlocked, signalsByCard.get(ref) ?? []);
+      const suggestion = inferStatusFromSignals(n.node_type, curStatus, curBlocked, signalsByCard.get(ref) ?? []);
       await writeSuggestionIfChanged(ctx, ref, n.node_type, name, n.properties, suggestion, nowIso, suggestions);
     }
 
