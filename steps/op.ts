@@ -41,14 +41,15 @@ const EDITABLE: Record<string, string[]> = {
   [STORY]: ["text", "name"],
   [REQUIREMENT]: ["text", "name"],
   [MILESTONE]: ["name", "sequence", "status", "description", "due_date", "track", "track_parent", "kind"],
-  [FEATURE]: ["name", "status", "description", "sequence"],
+  [FEATURE]: ["name", "status", "description", "sequence", "action_required", "action_why", "action_label", "action_url", "action_details"],
   [ARCHITECTURE]: ["name", "description", "diagram", "builds_in", "repos"],
   [QUESTION]: ["text", "name"],
   [OPTION]: ["text", "name"],
   [CLAIM]: ["claim_text", "name"],
 };
 /** Fields a person may empty; the rest need a value. */
-const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent", "kind"]);
+const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent", "kind", "action_required", "action_why", "action_label", "action_url", "action_details"]);
+const ACTION_KEYS = ["action_required", "action_why", "action_label", "action_url", "action_details"] as const;
 const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 // A feature's sequence is optional (unset by default), so a person may clear it; a milestone's is required.
 const clearable = (type: string, field: string) => CLEARABLE.has(field) || (type === FEATURE && field === "sequence");
@@ -84,6 +85,25 @@ async function ensureMilestoneTrackSchema(ctx: any) {
         track: "?string",
         track_parent: "?string",
         kind: "?string",
+      },
+    },
+    WHO,
+  );
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function ensureFeatureActionSchema(ctx: any) {
+  await call(
+    ctx,
+    "graph/create-schema",
+    {
+      type: FEATURE,
+      attributes: {
+        action_required: "?string",
+        action_why: "?string",
+        action_label: "?string",
+        action_url: "?string",
+        action_details: "?string",
       },
     },
     WHO,
@@ -397,6 +417,9 @@ export default defineStep({
       if (wasBlocked) {
         data["blocked"] = false;
         if (n.properties["blocked_reason"] !== undefined && n.properties["blocked_reason"] !== null) toDelete.push("blocked_reason");
+      }
+      if (n.node_type === FEATURE && (status === "done" || status === "dropped")) {
+        for (const k of presentKeys(n.properties, ACTION_KEYS)) if (!toDelete.includes(k)) toDelete.push(k);
       }
       if (Object.keys(data).length || toDelete.length) {
         await call(ctx, "graph/edit-node", {
@@ -1067,6 +1090,9 @@ export default defineStep({
             await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
           } else if (n.node_type === MILESTONE && (field === "track" || field === "track_parent" || field === "kind") && /attribute is not declared/i.test(msg)) {
             await ensureMilestoneTrackSchema(ctx);
+            await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
+          } else if (n.node_type === FEATURE && (ACTION_KEYS as readonly string[]).includes(field) && /attribute is not declared/i.test(msg)) {
+            await ensureFeatureActionSchema(ctx);
             await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
           } else {
             throw err;

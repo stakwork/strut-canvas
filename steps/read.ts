@@ -6,7 +6,7 @@ async function call(ctx: any, type: string, cfg: any) {
   if (!def) throw new Error(`stadeum/canvas/read: step ${type} not in registry`);
   return def.run(def.input.parse(cfg), ctx);
 }
-const PROPS = ["text", "title", "status", "blocked", "blocked_reason", "description", "sequence", "track", "track_parent", "kind", "created_by_kind", "author", "made_by", "state", "minimized", "minimized_by", "minimized_at", "diagram", "builds_in", "repos", "target_date", "due_date"];
+const PROPS = ["text", "title", "status", "blocked", "blocked_reason", "action_required", "action_why", "action_label", "action_url", "action_details", "description", "sequence", "track", "track_parent", "kind", "created_by_kind", "author", "made_by", "state", "minimized", "minimized_by", "minimized_at", "diagram", "builds_in", "repos", "target_date", "due_date"];
 
 export default defineStep({
   type: "stadeum/canvas/read",

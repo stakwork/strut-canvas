@@ -101,12 +101,13 @@ const findStampKeys = (x: any, path = "plan", out: string[] = []): string[] => {
   return out;
 };
 const IMMUTABLE_ON_UPDATE = ["created_at", "created_by", "author", "created_by_kind"];
-const FLAGS = ["status", "blocked", "blocked_reason", "priority"];
+const ACTION_KEYS = ["action_required", "action_why", "action_label", "action_url", "action_details"] as const;
+const FLAGS = ["status", "blocked", "blocked_reason", "priority", ...ACTION_KEYS];
 const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 const EDITABLE: Record<string, string[]> = {
   Initiative: ["name", "description", ...FLAGS],
   Brief: ["text", "name"], UserStory: ["text", "name"], Requirement: ["text", "name"],
-  Milestone: ["name", "description", "sequence", "track", "track_parent", "kind", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason"], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
+  Milestone: ["name", "description", "sequence", "track", "track_parent", "kind", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason", ...ACTION_KEYS], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
 };
 function normPriority(raw: any): string {
   const s = String(raw ?? "").trim().toLowerCase();
@@ -541,13 +542,14 @@ export default defineStep({
         const clearSeq = n.type === "Feature" && k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         const clearPrio = n.type === "Initiative" && k === "priority" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         const clearTrack = n.type === "Milestone" && (k === "track" || k === "track_parent" || k === "kind") && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        const clearAction = n.type === "Feature" && (ACTION_KEYS as readonly string[]).includes(k) && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         if (k === "sequence" && !clearSeq) {
           const num = Number(e.value);
           if (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(num) || (n.type === "Feature" && (!Number.isInteger(num) || num < 1))) {
             throw new Error(`canvas: ${n.type === "Feature" ? "feature sequence must be a positive integer" : "sequence must be a number"}, got "${e.value}". Nothing was written.`);
           }
         }
-        if (clearSeq || clearPrio || clearTrack) {
+        if (clearSeq || clearPrio || clearTrack || clearAction) {
           const list = (delByRef[ref] ??= []);
           if (!list.includes(k)) list.push(k);
           if (byRef[ref]) delete byRef[ref]![k];
@@ -561,7 +563,7 @@ export default defineStep({
             if (parentMs.ref === ref) throw new Error(`canvas: milestone "${n.name}" cannot be its own track_parent. Nothing was written.`);
             val = parentMs.ref;
           } else {
-            val = k === "status" ? normStatus(n.type, e.value) : k === "priority" ? normPriority(e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
+            val = k === "status" ? normStatus(n.type, e.value) : k === "priority" ? normPriority(e.value) : k === "blocked" ? normBool(e.value) : k === "blocked_reason" || (ACTION_KEYS as readonly string[]).includes(k) ? String(e.value ?? "").trim() : k === "sequence" ? Number(e.value) : k === "builds_in" ? normBuildsIn(e.value) : k === "repos" ? JSON.stringify(reposOf(e.value)) : (k === "diagram" || k === "description" ? String(e.value ?? "") : nonEmpty(e.value, `field ${k}`));
           }
           (byRef[ref] ??= {})[k] = val;
         }
@@ -807,6 +809,18 @@ export default defineStep({
     const ensureMilestoneTrackSchema = async () => {
       await call(ctx, "graph/create-schema", { type: "Milestone", attributes: { track: "?string", track_parent: "?string", kind: "?string" } });
     };
+    const ensureFeatureActionSchema = async () => {
+      await call(ctx, "graph/create-schema", {
+        type: "Feature",
+        attributes: {
+          action_required: "?string",
+          action_why: "?string",
+          action_label: "?string",
+          action_url: "?string",
+          action_details: "?string",
+        },
+      });
+    };
     const writeNode = async (parent: string | null, edge: string | null, type: string, data: Record<string, any>) => {
       const d = finalCreate(type, data);
       if (type === "Milestone" && typeof d.track_parent === "string" && d.track_parent.startsWith("$")) {
@@ -822,6 +836,7 @@ export default defineStep({
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
           if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent" || m[2] === "kind")) { await ensureMilestoneTrackSchema(); continue; }
+          if (m[1] === "Feature" && (ACTION_KEYS as readonly string[]).includes(m[2])) { await ensureFeatureActionSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }
@@ -852,6 +867,7 @@ export default defineStep({
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
           if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent" || m[2] === "kind")) { await ensureMilestoneTrackSchema(); continue; }
+          if (m[1] === "Feature" && (ACTION_KEYS as readonly string[]).includes(m[2])) { await ensureFeatureActionSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }

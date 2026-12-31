@@ -41,7 +41,7 @@ import { activeGoalIdsFor, collectWorkingCards } from "./lib/activeJobs";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { ParallelTracksModal } from "./components/ParallelTracksModal";
-import { addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { actionRequiredOf, addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
 import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, removeActiveBrainstorm, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
@@ -3863,6 +3863,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               if (c.role === "work") {
                 const waiting = isWaiting(plan, id);
                 const waitingList = waiting ? waitingOn(plan, id) : [];
+                const actionReq = actionRequiredOf(c);
                 const hasSeq = typeof c.props["sequence"] === "number" && Number.isFinite(c.props["sequence"]);
                 const crossPrereqs = (plan.deps[id] ?? []).filter((p) => plan.parent[p] !== plan.parent[id]);
                 const isMini = s.w !== undefined;
@@ -3871,9 +3872,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   ? "proposed"
                   : isDropped
                     ? "Dropped"
-                    : waiting
-                      ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
-                      : STATE_WORD[c.state];
+                    : actionReq
+                      ? `Action required: ${actionReq.action}`
+                      : waiting
+                        ? `Waiting on ${waitingList.map((w) => plan.cards[w]?.title ?? w).join(", ")}`
+                        : STATE_WORD[c.state];
                 const fromBsIds = b?.producedBy?.[id] ?? [];
                 const tileTitle = `${c.title}${hasSeq ? ` (Step ${c.seq})` : ""} · ${stateSummary}${linkedN ? ` · ${linkedN} linked` : ""}${fromBsIds.length ? " · From brainstorm" : ""}${sug ? ` · Suggested: ${words(sug.status)}` : ""}`;
                 const isDepSource = depDrag?.sourceId === id;
@@ -3906,7 +3909,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     : " sb-drop-invalid"
                   : "";
                 const tileClass =
-                  `sb-tile sb-tile-in-host sb-s-${c.state}${isDropped ? " sb-dropped" : ""}${waiting && !isDropped ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length ? " sb-tile-hosted" : ""}` +
+                  `sb-tile sb-tile-in-host sb-s-${c.state}${isDropped ? " sb-dropped" : ""}${actionReq ? " sb-tile-action" : ""}${waiting && !isDropped && !actionReq ? " sb-waiting" : ""}${isMini ? " sb-tile-mini" : ""}${crossPrereqs.length || actionReq ? " sb-tile-hosted" : ""}` +
                   `${isDepSource || isArcFixed ? " sb-tile-link-source" : ""}${isSeqDragging ? " sb-tile-dragging" : ""}${eligibleCls}${depDropCls}${arcDropCls}${seqDropCls}${busy}${pencil}${on}`;
                 const tileBody = (
                   <>
@@ -3919,6 +3922,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       )}
                       <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
                     </span>
+                    {actionReq && (
+                      <span
+                        className={`sb-action-pill${crossPrereqs.length ? " sb-action-pill-top" : ""}`}
+                        data-testid="ic-action-required-badge"
+                        title={actionReq.action}
+                      >
+                        <i className="sb-action-dot" aria-hidden="true" />
+                        Action required
+                      </span>
+                    )}
                     {sug && <span className="ic-suggest-dot" title={`Suggested: ${words(sug.status)}`} data-testid="ic-map-suggest-dot" />}
                     {(linkedN > 0 || jobsOf(id).length > 0) && <span className="ic-badge">{Math.max(jobsOf(id).length, linkedN)}</span>}
                     {fromBsIds.length > 0 && (

@@ -10,7 +10,7 @@
 // Pure.
 import { asksIn, brainstormSummary, type AnchorHint, type Brainstorms } from "./brainstorm";
 import type { CardArtifact } from "./artifacts";
-import { isCompletionMilestone, milestoneTrack, milestoneTrackParent, type Plan, type State } from "./plan";
+import { actionRequiredOf, isCompletionMilestone, milestoneTrack, milestoneTrackParent, type Plan, type State } from "./plan";
 
 export interface Spot {
   x: number;
@@ -510,7 +510,8 @@ function buildStopPlan(plan: Plan, id: string, up: boolean): StopPlan {
   }
   const inPlot = new Set(work);
   const hasCrossPrereq = work.some((f) => (plan.deps[f] ?? []).some((p) => !inPlot.has(p)));
-  const tileH = hasCrossPrereq ? MINI_TILE_H : TILE_H;
+  const hasActionReq = work.some((f) => !!actionRequiredOf(plan.cards[f]));
+  const tileH = hasCrossPrereq || hasActionReq ? MINI_TILE_H : TILE_H;
   const rows = Math.ceil(work.length / 2);
   const h = rows * (tileH + GAP) - GAP;
   return {

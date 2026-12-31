@@ -396,6 +396,35 @@ export interface ParallelTrackSummary {
   milestones: Card[];
 }
 
+/** Structured human-action-required state on a Feature (distinct from a broken build or generic active state). */
+export interface FeatureAction {
+  action: string;
+  why?: string;
+  label?: string;
+  url?: string;
+  details?: string;
+}
+
+/** Pending human action on a live, unfinished Feature; null when none is set or the feature is done/dropped. */
+export function actionRequiredOf(card: Card | undefined): FeatureAction | null {
+  if (!card || card.role !== "work" || card.pencil) return null;
+  if (card.status === "done" || card.status === "dropped" || card.state === "done") return null;
+  const p = card.props ?? {};
+  const action = typeof p["action_required"] === "string" ? p["action_required"].trim() : "";
+  if (!action) return null;
+  const why = typeof p["action_why"] === "string" ? p["action_why"].trim() : "";
+  const label = typeof p["action_label"] === "string" ? p["action_label"].trim() : "";
+  const url = typeof p["action_url"] === "string" ? p["action_url"].trim() : "";
+  const details = typeof p["action_details"] === "string" ? p["action_details"].trim() : "";
+  return {
+    action,
+    ...(why ? { why } : {}),
+    ...(label ? { label } : {}),
+    ...(url ? { url } : {}),
+    ...(details ? { details } : {}),
+  };
+}
+
 /** True when a milestone card is a Completion milestone ("Done" box at the end of an initiative). */
 export function isCompletionMilestone(card: Card | undefined): boolean {
   if (!card || card.role !== "group") return false;
@@ -513,6 +542,7 @@ export type Fact =
   | { track: string }
   | { track_parent: string }
   | { kind: string }
+  | { action_required: string }
   | { blocked: boolean; reason?: string };
 
 export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
@@ -522,6 +552,7 @@ export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
   if ("track" in fact) return { op: "edit", ref_id: card.id, field: "track", value: fact.track };
   if ("track_parent" in fact) return { op: "edit", ref_id: card.id, field: "track_parent", value: fact.track_parent };
   if ("kind" in fact) return { op: "edit", ref_id: card.id, field: "kind", value: fact.kind };
+  if ("action_required" in fact) return { op: "edit", ref_id: card.id, field: "action_required", value: fact.action_required };
   if ("due" in fact) {
     const field = roles.due[card.role];
     if (!field) throw new Error(`A ${card.role} has no date to set`);

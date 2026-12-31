@@ -4,7 +4,9 @@
 // own node, as the viewer; what was typed stays on screen until the plan is
 // read again.
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useHost } from "@strut/kit";
 import {
+  actionRequiredOf,
   addDepRequest,
   editRequest,
   initiativeWorkIds,
@@ -657,7 +659,9 @@ export function CardDetailsPanel({
   const storedTrack = typeof card.props["track"] === "string" ? card.props["track"].trim() : "";
   const [trackDraft, setTrackDraft] = useState(storedTrack);
   const [internalTab, setInternalTab] = useState<DetailsTabId>(controlledTab ?? "overview");
+  const host = useHost();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showActionDetails, setShowActionDetails] = useState(false);
   const [internalShowArch, setInternalShowArch] = useState(controlledShowArch ?? false);
   const tab = controlledTab ?? internalTab;
   const setTab = (next: DetailsTabId) => {
@@ -686,6 +690,7 @@ export function CardDetailsPanel({
     if (prevCardIdRef.current === card.id) return;
     prevCardIdRef.current = card.id;
     setMenuOpen(false);
+    setShowActionDetails(false);
     setShowArch(false);
     if (keepDepsTabRef.current && card.role === "work") {
       keepDepsTabRef.current = false;
@@ -713,6 +718,7 @@ export function CardDetailsPanel({
   }, [menuOpen]);
 
   const p = { ...card.props, ...typed };
+  const actionReq = useMemo(() => actionRequiredOf({ ...card, props: p }), [card, p]);
   const write = async (fact: Fact, shown: Record<string, unknown>, label: string) => {
     const before = typed;
     setTyped({ ...typed, ...shown });
@@ -1092,6 +1098,82 @@ export function CardDetailsPanel({
         <div className="sb-da-body">
           {tab === "overview" && (
             <>
+              {actionReq && (
+                <div className="sb-action-callout" data-testid="ic-action-required-callout">
+                  <div className="sb-action-callout-head">
+                    <span className="sb-action-eyebrow">
+                      <i className="sb-action-dot" aria-hidden="true" />
+                      Action required
+                    </span>
+                    <button
+                      type="button"
+                      className="sb-da-inline-btn"
+                      data-testid="ic-action-required-clear"
+                      title="Clear action required"
+                      onClick={() => void write({ action_required: "" }, { action_required: "" }, "Clearing action required")}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <p className="sb-action-summary">
+                    <LinkedText text={actionReq.action} />
+                  </p>
+                  {actionReq.why && (
+                    <p className="sb-action-why">
+                      <LinkedText text={actionReq.why} />
+                    </p>
+                  )}
+                  {actionReq.details && (
+                    <div className="sb-action-details-wrap">
+                      <button
+                        type="button"
+                        className="sb-action-toggle"
+                        aria-expanded={showActionDetails}
+                        data-testid="ic-action-required-details-toggle"
+                        onClick={() => setShowActionDetails((v) => !v)}
+                      >
+                        {showActionDetails ? "Hide parameters" : "Show parameters"}
+                      </button>
+                      {showActionDetails && (
+                        <pre className="sb-action-details" data-testid="ic-action-required-details">
+                          {actionReq.details}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                  {actionReq.url && (
+                    <div className="sb-action-footer">
+                      {/^https?:\/\//i.test(actionReq.url) ? (
+                        <a
+                          href={actionReq.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="sb-btn sb-small sb-action-btn"
+                          data-testid="ic-action-required-link"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void host.openLink(actionReq.url!);
+                          }}
+                        >
+                          <span>{actionReq.label || "Open"}</span>
+                          <span aria-hidden="true">↗</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          className="sb-btn sb-small sb-action-btn"
+                          data-testid="ic-action-required-link"
+                          onClick={() => void host.openLink(actionReq.url!)}
+                        >
+                          <span>{actionReq.label || "Open"}</span>
+                          <span aria-hidden="true">↗</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <Editable
                 long
                 className="sb-edit-text"
