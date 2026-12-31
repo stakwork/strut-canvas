@@ -731,6 +731,84 @@ export function detectCompletedBrainstorms(prev: BrainstormSnapshot, next: Brain
   return results;
 }
 
+export interface SessionBrainstormTarget {
+  /** Turn key id, so settling can stamp `settledAt`. */
+  id: string;
+  /** Root Question ref_id if known when started in this session. */
+  rootId: string | null;
+  /** Card ref_id (Initiative, Milestone, or Feature) it was started on. */
+  cardId: string | null;
+  /** Epoch ms when started in this session. */
+  startedAt: number;
+  /** Epoch ms when the Jamie turn settled (null while still active). */
+  settledAt: number | null;
+}
+
+/** Grace window after a session's brainstorm turn settles so a debounced graph refresh still notifies this session. */
+export const SESSION_BRAINSTORM_SETTLE_GRACE_MS = 30_000;
+/** Safety cap for an active turn that never reports settled. */
+export const SESSION_BRAINSTORM_MAX_ACTIVE_MS = 30 * 60_000;
+
+/** Record a brainstorm turn started in this session so only this session receives its completion popup. */
+export function recordSessionBrainstorm(
+  list: readonly SessionBrainstormTarget[],
+  target: SessionBrainstormTarget,
+): SessionBrainstormTarget[] {
+  const next = list.filter((t) => t.id !== target.id);
+  return [...next, target];
+}
+
+/** Mark a session brainstorm turn as settled, keeping it briefly for debounced graph updates. */
+export function settleSessionBrainstorm(
+  list: readonly SessionBrainstormTarget[],
+  id: string,
+  now: number,
+): SessionBrainstormTarget[] {
+  let changed = false;
+  const next = list.map((t) => {
+    if (t.id !== id || t.settledAt !== null) return t;
+    changed = true;
+    return { ...t, settledAt: now };
+  });
+  return changed ? next : (list as SessionBrainstormTarget[]);
+}
+
+/** Drop expired session brainstorm targets. */
+export function pruneSessionBrainstorms(
+  list: readonly SessionBrainstormTarget[],
+  now: number,
+): SessionBrainstormTarget[] {
+  const next = list.filter((t) =>
+    t.settledAt !== null
+      ? now - t.settledAt <= SESSION_BRAINSTORM_SETTLE_GRACE_MS
+      : now - t.startedAt <= SESSION_BRAINSTORM_MAX_ACTIVE_MS,
+  );
+  return next.length === list.length ? (list as SessionBrainstormTarget[]) : next;
+}
+
+/**
+ * Filter detected brainstorm completions to ONLY those initiated in THIS session.
+ * Prevents other users' or other browser sessions' brainstorm activity from popping up alerts here.
+ */
+export function filterCompletedBrainstormsForSession(
+  completed: readonly CompletedBrainstorm[],
+  next: Brainstorms,
+  targets: readonly SessionBrainstormTarget[],
+  now: number,
+): CompletedBrainstorm[] {
+  if (!completed.length || !targets.length) return [];
+  const live = pruneSessionBrainstorms(targets, now);
+  if (!live.length) return [];
+  return completed.filter((item) => {
+    const rootAsk = next.asks[item.rootId];
+    if (!rootAsk) return false;
+    return live.some((t) => {
+      if (t.rootId !== null) return t.rootId === item.rootId;
+      return t.cardId !== null && rootAsk.about === t.cardId;
+    });
+  });
+}
+
 export interface ActiveBrainstormTurn {
   /** Unique key linking the canvas indicator to the Jamie chat turn. */
   id: string;

@@ -120,13 +120,18 @@ import {
   brainstormSummary,
   detectCompletedBrainstorms,
   dismissQuestionRequest,
+  filterCompletedBrainstormsForSession,
   mergeBrainstormRequest,
   openByGoal,
   outcomeLabel,
   pruneCompletedBrainstorms,
+  pruneSessionBrainstorms,
+  recordSessionBrainstorm,
   removeActiveBrainstorm,
   rootOfAsk,
+  SESSION_BRAINSTORM_SETTLE_GRACE_MS,
   setOutcomeRequest,
+  settleSessionBrainstorm,
   shortQuestionTitle,
   snapshotBrainstorms,
   minimizeOptionRequest,
@@ -698,4 +703,86 @@ test("ActiveBrainstormTurn helpers track, deduplicate, look up, and clear in-pro
   // Removing by turn id clears when Jamie finishes, errors, or is stopped.
   assert.equal(removeActiveBrainstorm(list, "t2").length, 0);
 });
+
+test("filterCompletedBrainstormsForSession suppresses brainstorm alerts for other sessions/users and allows only this session's turns", () => {
+  const p = buildPlan(
+    {
+      goal: [
+        node("g1", { name: "Initiative A", status: "active" }),
+        node("g2", { name: "Initiative B", status: "active" }),
+      ],
+      group: [],
+      work: [],
+    },
+    [],
+  );
+
+  const before = buildBrainstorms(
+    [node("q1", { text: "Auth strategy?", by: "person" })],
+    [],
+    [{ source: "q1", target: "g1", edge_type: "ABOUT" }],
+    p,
+  );
+  const snap = snapshotBrainstorms(before);
+
+  // Another user/session updates q1 on Initiative A AND starts a new brainstorm q2 on Initiative B.
+  const after = buildBrainstorms(
+    [
+      node("q1", { text: "Auth strategy?", by: "person" }),
+      node("q2", { text: "Pricing model?", by: "agent" }),
+    ],
+    [node("o1", { text: "Passkeys", by: "agent" })],
+    [
+      { source: "q1", target: "g1", edge_type: "ABOUT" },
+      { source: "q1", target: "o1", edge_type: "PARENT_OF" },
+      { source: "q2", target: "g2", edge_type: "ABOUT" },
+    ],
+    p,
+  );
+
+  const detected = detectCompletedBrainstorms(snap, after);
+  assert.equal(detected.length, 2);
+
+  // A session that did not start any brainstorm gets NO alerts for either brainstorm.
+  assert.deepEqual(filterCompletedBrainstormsForSession(detected, after, [], 10_000), []);
+
+  // A session that started q1 only sees q1, NOT q2 from another user/session.
+  let own = recordSessionBrainstorm([], {
+    id: "turn-1",
+    rootId: "q1",
+    cardId: "g1",
+    startedAt: 1_000,
+    settledAt: null,
+  });
+  assert.deepEqual(
+    filterCompletedBrainstormsForSession(detected, after, own, 10_000).map((c) => c.rootId),
+    ["q1"],
+  );
+
+  // A session that started a card-level brainstorm on g2 (rootId not yet known) sees q2 about g2, not q1.
+  const cardTurn = recordSessionBrainstorm([], {
+    id: "turn-2",
+    rootId: null,
+    cardId: "g2",
+    startedAt: 2_000,
+    settledAt: null,
+  });
+  assert.deepEqual(
+    filterCompletedBrainstormsForSession(detected, after, cardTurn, 10_000).map((c) => c.rootId),
+    ["q2"],
+  );
+
+  // After turn-1 settles, it still matches during the grace window for debounced graph refreshes...
+  own = settleSessionBrainstorm(own, "turn-1", 10_000);
+  assert.deepEqual(
+    filterCompletedBrainstormsForSession(detected, after, own, 10_000 + SESSION_BRAINSTORM_SETTLE_GRACE_MS - 1).map((c) => c.rootId),
+    ["q1"],
+  );
+
+  // ...and once past the grace window, later updates by other users/sessions to q1 do NOT alert this session.
+  const expiredAt = 10_000 + SESSION_BRAINSTORM_SETTLE_GRACE_MS + 1;
+  assert.deepEqual(pruneSessionBrainstorms(own, expiredAt), []);
+  assert.deepEqual(filterCompletedBrainstormsForSession(detected, after, own, expiredAt), []);
+});
+
 

@@ -95,6 +95,47 @@ export interface FlowMetaRow {
   kind?: string | null;
 }
 
+export interface GoalNode {
+  id: string;
+  goalKey: string;
+  name: string;
+  description: string;
+  target: number | null;
+  targetUnit: string;
+  targetDate: string;
+  targetDateStatus: string;
+  status: string;
+  isPrimary: boolean;
+  sequence: number | null;
+  evidenceSummary: string;
+  evidenceUrl: string;
+  evidenceDate: string;
+  parentId: string | null;
+  childIds: string[];
+  owners: OwnerRef[];
+  organizationIds: string[];
+  productIds: string[];
+  initiativeIds: string[];
+}
+
+export interface GoalProgressNode {
+  id: string;
+  name: string;
+  status: string;
+  sequence?: number | null;
+  target?: number | null;
+}
+
+export interface GoalProgress {
+  goalId: string;
+  isComplete: boolean;
+  current: number;
+  totalChildren: number;
+  target: number | null;
+  children: GoalProgress[];
+  firstOpenLeafId: string | null;
+}
+
 export interface SchematicData {
   products: ProductNode[];
   productsById: Record<string, ProductNode>;
@@ -115,6 +156,13 @@ export interface SchematicData {
   viewer: ViewerIdentity | null;
   /** Known Person nodes from the graph (name, actor, altNames, imageUrl). */
   people: PersonProfile[];
+  /** Fractal Goal nodes (Goal -[:PARENT_OF]-> Goal). */
+  goals: GoalNode[];
+  goalsById: Record<string, GoalNode>;
+  /** Primary company Goal ref_id (is_primary === true), if present. */
+  primaryGoalId: string | null;
+  /** Top-level Goal ref_ids linked to each Product via Goal -[:ABOUT]-> Product. */
+  goalsByProduct: Record<string, string[]>;
 }
 
 function propStr(n: RawNode, key: string): string {
@@ -127,6 +175,13 @@ function propNum(n: RawNode, key: string): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string" && v.trim() && Number.isFinite(Number(v))) return Number(v);
   return null;
+}
+
+function propBool(n: RawNode, key: string): boolean {
+  const v = n.properties?.[key];
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") return v.trim().toLowerCase() === "true";
+  return false;
 }
 
 function normState(raw: string): SubsystemState {
@@ -152,6 +207,8 @@ export function buildSchematic(
   owners: OwnerEdge[] = [],
   viewer: ViewerIdentity | null = null,
   people: PersonProfile[] = [],
+  rawGoals: RawNode[] = [],
+  rawOrganizations: RawNode[] = [],
 ): SchematicData {
   const productsById: Record<string, ProductNode> = {};
   const products: ProductNode[] = [];
@@ -328,6 +385,114 @@ export function buildSchematic(
   for (const s of subsystems) sortSubIds(s.childIds);
   subsystems.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.name.localeCompare(b.name)));
 
+  // Fractal Goal nodes & edges (PARENT_OF, OWNS, ABOUT)
+  const companyOrgIds = new Set<string>();
+  const allOrgIds = new Set<string>();
+  for (const org of rawOrganizations) {
+    if (!org.ref_id) continue;
+    allOrgIds.add(org.ref_id);
+    if (propStr(org, "org_kind").toLowerCase() === "company") {
+      companyOrgIds.add(org.ref_id);
+    }
+  }
+
+  const peopleById = new Map<string, PersonProfile>();
+  for (const person of people) {
+    if (person.personId) peopleById.set(person.personId, person);
+  }
+
+  const goalsById: Record<string, GoalNode> = {};
+  const goals: GoalNode[] = [];
+  for (const n of rawGoals) {
+    if (!n.ref_id) continue;
+    const g: GoalNode = {
+      id: n.ref_id,
+      goalKey: propStr(n, "goal_key"),
+      name: propStr(n, "name") || n.name || "Untitled Goal",
+      description: propStr(n, "description"),
+      target: propNum(n, "target"),
+      targetUnit: propStr(n, "target_unit"),
+      targetDate: propStr(n, "target_date"),
+      targetDateStatus: propStr(n, "target_date_status").toLowerCase(),
+      status: propStr(n, "status").toLowerCase() || "active",
+      isPrimary: propBool(n, "is_primary"),
+      sequence: propNum(n, "sequence"),
+      evidenceSummary: propStr(n, "evidence_summary"),
+      evidenceUrl: propStr(n, "evidence_url"),
+      evidenceDate: propStr(n, "evidence_date"),
+      parentId: null,
+      childIds: [],
+      owners: [],
+      organizationIds: [],
+      productIds: [],
+      initiativeIds: [],
+    };
+    goalsById[g.id] = g;
+    goals.push(g);
+  }
+
+  const goalsByProduct: Record<string, string[]> = {};
+  for (const e of rawEdges) {
+    if (e.edge_type === "PARENT_OF") {
+      if (goalsById[e.source] && goalsById[e.target] && e.source !== e.target) {
+        addUnique(goalsById[e.source]!.childIds, e.target);
+        goalsById[e.target]!.parentId = e.source;
+      }
+    } else if (e.edge_type === "ABOUT") {
+      if (goalsById[e.source] && productsById[e.target]) {
+        addUnique(goalsById[e.source]!.productIds, e.target);
+        const list = (goalsByProduct[e.target] ??= []);
+        addUnique(list, e.source);
+      } else if (goalsById[e.source] && allOrgIds.has(e.target)) {
+        addUnique(goalsById[e.source]!.organizationIds, e.target);
+      } else if (liveInitIds.has(e.source) && goalsById[e.target]) {
+        addUnique(goalsById[e.target]!.initiativeIds, e.source);
+      }
+    } else if (e.edge_type === "OWNS") {
+      const targetGoal = goalsById[e.target];
+      const person = peopleById.get(e.source);
+      if (targetGoal && person) {
+        if (!targetGoal.owners.some((x) => x.personId === person.personId)) {
+          targetGoal.owners.push({
+            personId: person.personId,
+            personName: person.name,
+            actor: person.actor,
+          });
+        }
+      }
+    }
+  }
+
+  const sortGoalIds = (ids: string[]) =>
+    ids.sort((a, b) => {
+      const ga = goalsById[a]!;
+      const gb = goalsById[b]!;
+      const sa = ga.sequence ?? Number.POSITIVE_INFINITY;
+      const sb = gb.sequence ?? Number.POSITIVE_INFINITY;
+      if (sa !== sb) return sa - sb;
+      const nameCmp = ga.name.localeCompare(gb.name);
+      return nameCmp !== 0 ? nameCmp : ga.id.localeCompare(gb.id);
+    });
+
+  for (const g of goals) sortGoalIds(g.childIds);
+  for (const ids of Object.values(goalsByProduct)) sortGoalIds(ids);
+  goals.sort((a, b) => {
+    const sa = a.sequence ?? Number.POSITIVE_INFINITY;
+    const sb = b.sequence ?? Number.POSITIVE_INFINITY;
+    if (sa !== sb) return sa - sb;
+    return a.name.localeCompare(b.name);
+  });
+
+  // Pick the primary company Goal: isPrimary === true, preferring one linked to a company Organization
+  const primaryCandidates = goals.filter((g) => g.isPrimary && g.status !== "dropped");
+  primaryCandidates.sort((a, b) => {
+    const aCompany = a.organizationIds.some((oid) => companyOrgIds.has(oid)) ? 0 : a.organizationIds.length > 0 ? 1 : a.productIds.length > 0 ? 2 : 3;
+    const bCompany = b.organizationIds.some((oid) => companyOrgIds.has(oid)) ? 0 : b.organizationIds.length > 0 ? 1 : b.productIds.length > 0 ? 2 : 3;
+    if (aCompany !== bCompany) return aCompany - bCompany;
+    return a.name.localeCompare(b.name);
+  });
+  const primaryGoalId = primaryCandidates[0]?.id ?? null;
+
   return {
     products,
     productsById,
@@ -341,6 +506,10 @@ export function buildSchematic(
     ownersByInitiative,
     viewer,
     people,
+    goals,
+    goalsById,
+    primaryGoalId,
+    goalsByProduct,
   };
 }
 
@@ -2014,4 +2183,112 @@ export function layoutCompanySchematic(
     health,
   };
 }
+
+/** Build a parentId -> child GoalNode[] lookup table from SchematicData.goals for `computeGoalProgress`. */
+export function goalChildrenMap(goals: readonly GoalNode[]): Record<string, GoalNode[]> {
+  const byParent: Record<string, GoalNode[]> = {};
+  for (const g of goals) {
+    if (!g.parentId) continue;
+    (byParent[g.parentId] ??= []).push(g);
+  }
+  for (const list of Object.values(byParent)) {
+    list.sort((a, b) => {
+      const sa = a.sequence ?? Number.POSITIVE_INFINITY;
+      const sb = b.sequence ?? Number.POSITIVE_INFINITY;
+      if (sa !== sb) return sa - sb;
+      const nameCmp = a.name.localeCompare(b.name);
+      return nameCmp !== 0 ? nameCmp : a.id.localeCompare(b.id);
+    });
+  }
+  return byParent;
+}
+
+function normGoalStatus(raw: string | undefined | null): string {
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+/**
+ * Pure recursive progress calculator for fractal Goal trees (Goal -[:PARENT_OF]-> Goal).
+ * - A leaf Goal (no child Goals) is complete iff `status === "done"`.
+ * - A branch Goal without `target` (such as a candidate) is complete iff it has >= 1 child and every child is complete.
+ * - An aggregate Goal with `target > 0` computes `current` as the count of complete direct children and is complete when `current >= target`.
+ * - `firstOpenLeafId` is the first non-done leaf Goal in `sequence` asc order under this subtree.
+ */
+export function computeGoalProgress(
+  goal: GoalProgressNode,
+  childrenByParent: Readonly<Record<string, readonly GoalProgressNode[]>>,
+  visited: ReadonlySet<string> = new Set(),
+): GoalProgress {
+  const target = typeof goal.target === "number" && Number.isFinite(goal.target) ? goal.target : null;
+  if (visited.has(goal.id)) {
+    return {
+      goalId: goal.id,
+      isComplete: false,
+      current: 0,
+      totalChildren: 0,
+      target,
+      children: [],
+      firstOpenLeafId: null,
+    };
+  }
+
+  const rawChildren = childrenByParent[goal.id] ?? [];
+  const nextVisited = new Set(visited);
+  nextVisited.add(goal.id);
+
+  const sortedChildren = [...rawChildren]
+    .filter((c) => !nextVisited.has(c.id))
+    .sort((a, b) => {
+      const sa = typeof a.sequence === "number" && Number.isFinite(a.sequence) ? a.sequence : Number.POSITIVE_INFINITY;
+      const sb = typeof b.sequence === "number" && Number.isFinite(b.sequence) ? b.sequence : Number.POSITIVE_INFINITY;
+      if (sa !== sb) return sa - sb;
+      const nameCmp = a.name.localeCompare(b.name);
+      return nameCmp !== 0 ? nameCmp : a.id.localeCompare(b.id);
+    });
+
+  if (sortedChildren.length === 0) {
+    const isComplete = normGoalStatus(goal.status) === "done";
+    return {
+      goalId: goal.id,
+      isComplete,
+      current: 0,
+      totalChildren: 0,
+      target,
+      children: [],
+      firstOpenLeafId: isComplete ? null : goal.id,
+    };
+  }
+
+  const childProgresses = sortedChildren.map((c) => computeGoalProgress(c, childrenByParent, nextVisited));
+  const current = childProgresses.filter((c) => c.isComplete).length;
+  const isComplete =
+    target !== null && target > 0
+      ? current >= target
+      : childProgresses.length > 0 && childProgresses.every((c) => c.isComplete);
+  const firstOpenLeafId = childProgresses.find((c) => c.firstOpenLeafId !== null)?.firstOpenLeafId ?? null;
+
+  return {
+    goalId: goal.id,
+    isComplete,
+    current,
+    totalChildren: childProgresses.length,
+    target,
+    children: childProgresses,
+    firstOpenLeafId,
+  };
+}
+
+const GOAL_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Format an ISO date string (YYYY-MM-DD) as "31 Jan 2027" without timezone drift. */
+export function formatGoalDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (!m) return iso.trim();
+  const year = m[1];
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (monthIdx < 0 || monthIdx > 11 || !Number.isFinite(day)) return iso.trim();
+  return `${day} ${GOAL_MONTHS[monthIdx]} ${year}`;
+}
+
 

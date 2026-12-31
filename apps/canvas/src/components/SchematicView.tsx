@@ -2,7 +2,9 @@
 // Zero tabs, quiet floating breadcrumb topbar, pan/zoom spatial canvas, and click-through into
 // Infinite Canvas's built-in Initiative view (Level 3).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Crosshair, Diamond, Minus, Plus, Search, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { useHost } from "@strut/kit";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Check, Crosshair, Diamond, ExternalLink, Minus, Plus, Search, X } from "lucide-react";
 import type { Brainstorms } from "../lib/brainstorm";
 import {
   boardKeyForCompany,
@@ -22,12 +24,16 @@ import type { Act } from "./Details";
 import type { CreateClaimDraft } from "./CreateClaimDialog";
 import {
   cardPriority,
+  computeGoalProgress,
+  formatGoalDate,
+  goalChildrenMap,
   layoutCompanySchematic,
   layoutProductDiagram,
   layoutSubsystemCircuit,
   productOfSubsystem,
   subsystemChain,
   type CompanyTrace,
+  type GoalNode,
   type ProductNode,
   type SchematicData,
   type SubsystemNode,
@@ -70,6 +76,20 @@ function cardStateLabel(c: Card): string {
   if (c.state === "block") return "Blocked";
   if (c.status === "dropped") return "Dropped";
   return "Planned";
+}
+
+function evidenceLinkLabel(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/jobs/")) return "View job";
+  if (trimmed.startsWith("/")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    return `${parsed.host}${path}`;
+  } catch {
+    return trimmed;
+  }
 }
 
 export function SchematicView({
@@ -121,6 +141,7 @@ export function SchematicView({
   menuOpen?: boolean;
   onCloseMenu?: () => void;
 }) {
+  const host = useHost();
   const canvasRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const [measuredHeaderH, setMeasuredHeaderH] = useState<number>(0);
@@ -133,6 +154,7 @@ export function SchematicView({
   const [hoveredL0CardId, setHoveredL0CardId] = useState<string | null>(null);
   const [selectedL0CardId, setSelectedL0CardId] = useState<string | null>(null);
   const [selectedL0TraceId, setSelectedL0TraceId] = useState<string | null>(null);
+  const [openGoalId, setOpenGoalId] = useState<string | null>(null);
   const [scCtx, setScCtx] = useState<{
     x: number;
     y: number;
@@ -173,6 +195,33 @@ export function SchematicView({
     [schematic, subsystem],
   );
 
+  const goalChildren = useMemo(() => goalChildrenMap(schematic.goals), [schematic.goals]);
+
+  const primaryGoal: GoalNode | null = useMemo(() => {
+    if (!schematic.primaryGoalId) return null;
+    return schematic.goalsById[schematic.primaryGoalId] ?? null;
+  }, [schematic.primaryGoalId, schematic.goalsById]);
+
+  const primaryGoalProgress = useMemo(
+    () => (primaryGoal ? computeGoalProgress(primaryGoal, goalChildren) : null),
+    [primaryGoal, goalChildren],
+  );
+
+  const primaryGoalProduct: ProductNode | null = useMemo(() => {
+    if (!primaryGoal) return null;
+    for (const pid of primaryGoal.productIds) {
+      const p = schematic.productsById[pid];
+      if (p) return p;
+    }
+    return null;
+  }, [primaryGoal, schematic.productsById]);
+
+  const productGoals: GoalNode[] = useMemo(() => {
+    if (target.kind !== "product" || !product) return [];
+    const ids = schematic.goalsByProduct[product.id] ?? [];
+    return ids.map((id) => schematic.goalsById[id]).filter((g): g is GoalNode => Boolean(g));
+  }, [target.kind, product, schematic.goalsByProduct, schematic.goalsById]);
+
   const viewKey = target.kind === "company" ? "company" : `${target.kind}:${target.id}`;
   useLayoutEffect(() => {
     const el = headerRef.current;
@@ -189,7 +238,7 @@ export function SchematicView({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [viewKey, product?.mission, product?.tagline, subsystem?.summary]);
+  }, [viewKey, product?.mission, product?.tagline, subsystem?.summary, primaryGoal?.id, productGoals.length]);
 
   const l0 = useMemo(
     () => (target.kind === "company" ? layoutCompanySchematic(schematic, plan, measuredHeaderH) : null),
@@ -330,6 +379,7 @@ export function SchematicView({
     setHoveredL0CardId(null);
     setSelectedL0CardId(null);
     setSelectedL0TraceId(null);
+    setOpenGoalId(null);
     const id = requestAnimationFrame(() => fitView(false));
     return () => cancelAnimationFrame(id);
   }, [viewKey, fitView]);
@@ -447,6 +497,10 @@ export function SchematicView({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") {
         if (menuOpen) return;
+        if (openGoalId) {
+          setOpenGoalId(null);
+          return;
+        }
         if (selectedL0TraceId || selectedL0CardId) {
           setSelectedL0TraceId(null);
           setSelectedL0CardId(null);
@@ -466,7 +520,7 @@ export function SchematicView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menuOpen, stepUp, zoomBy, fitView, selectedL0TraceId, selectedL0CardId]);
+  }, [menuOpen, openGoalId, stepUp, zoomBy, fitView, selectedL0TraceId, selectedL0CardId]);
 
   const hotSubIds = useMemo(() => {
     const set = new Set<string>();
@@ -610,40 +664,111 @@ export function SchematicView({
             <>
               <section
                 ref={headerRef}
-                className="sc-product-header"
+                className={`sc-product-header${primaryGoal ? " has-goal" : ""}`}
                 style={{ width: l0.worldW }}
                 data-testid="ic-schematic-company-header"
               >
-                <div style={{ minWidth: 0 }}>
-                  <div className="sc-meta">
-                    <span className="sc-dot is-prog" />
-                    <span className="sc-mono">
-                      SYS-00 · COMPANY SCHEMATIC · {l0.bands.length} {l0.bands.length === 1 ? "BAND" : "BANDS"}
-                    </span>
+                <div className="sc-header-top">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="sc-meta">
+                      <span className="sc-dot is-prog" />
+                      <span className="sc-mono">
+                        SYS-00 · COMPANY SCHEMATIC · {l0.bands.length} {l0.bands.length === 1 ? "BAND" : "BANDS"}
+                      </span>
+                    </div>
+                    <h1 className="sc-product-title">Company Schematic</h1>
+                    <p className="sc-product-mission">
+                      How products and shared subsystems connect across the organization.
+                    </p>
                   </div>
-                  <h1 className="sc-product-title">Company Schematic</h1>
-                  <p className="sc-product-mission">
-                    How products and shared subsystems connect across the organization.
-                  </p>
+                  <div className="sc-stat-row">
+                    <div className="sc-stat">
+                      <strong>{l0.productCount}</strong>
+                      <span>{l0.productCount === 1 ? "Product" : "Products"}</span>
+                    </div>
+                    <div className="sc-stat is-done">
+                      <strong>{l0.health.live}</strong>
+                      <span>Live</span>
+                    </div>
+                    <div className="sc-stat is-block">
+                      <strong>{l0.health.choke}</strong>
+                      <span>Choke</span>
+                    </div>
+                    <div className="sc-stat is-block">
+                      <strong>{l0.health.open}</strong>
+                      <span>Open Circuit</span>
+                    </div>
+                  </div>
                 </div>
-                <div className="sc-stat-row">
-                  <div className="sc-stat">
-                    <strong>{l0.productCount}</strong>
-                    <span>{l0.productCount === 1 ? "Product" : "Products"}</span>
-                  </div>
-                  <div className="sc-stat is-done">
-                    <strong>{l0.health.live}</strong>
-                    <span>Live</span>
-                  </div>
-                  <div className="sc-stat is-block">
-                    <strong>{l0.health.choke}</strong>
-                    <span>Choke</span>
-                  </div>
-                  <div className="sc-stat is-block">
-                    <strong>{l0.health.open}</strong>
-                    <span>Open Circuit</span>
-                  </div>
-                </div>
+
+                {primaryGoal && primaryGoalProgress && (
+                  primaryGoalProduct ? (
+                    <button
+                      type="button"
+                      className="sc-goal-strip is-clickable"
+                      data-testid="ic-company-primary-goal"
+                      title={`Open ${primaryGoalProduct.name} product schematic`}
+                      onClick={() => onSelectProduct(primaryGoalProduct.id)}
+                    >
+                      <div className="sc-goal-strip-left">
+                        <span className="sc-goal-badge">Main goal</span>
+                        <span className="sc-goal-headline">
+                          {primaryGoal.targetUnit || primaryGoal.name}:{" "}
+                          <span className={`sc-goal-count${primaryGoalProgress.isComplete ? " is-done" : ""}`}>
+                            {primaryGoalProgress.current} of {primaryGoal.target ?? primaryGoalProgress.totalChildren}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="sc-goal-meta">
+                        {primaryGoal.owners.length > 0 && (
+                          <span>
+                            Owner:{" "}
+                            <strong>{primaryGoal.owners.map((o) => o.personName || o.actor).join(", ")}</strong>
+                          </span>
+                        )}
+                        {primaryGoal.targetDate && (
+                          <span>
+                            Target: <strong>{formatGoalDate(primaryGoal.targetDate)}</strong>
+                            {primaryGoal.targetDateStatus === "proposed" && (
+                              <>{" "}<span className="sc-goal-proposed">proposed</span></>
+                            )}
+                          </span>
+                        )}
+                        <span className="sc-goal-open-cue">
+                          Open {primaryGoalProduct.name} <ArrowRight size={13} />
+                        </span>
+                      </div>
+                    </button>
+                  ) : (
+                    <div className="sc-goal-strip" data-testid="ic-company-primary-goal">
+                      <div className="sc-goal-strip-left">
+                        <span className="sc-goal-badge">Main goal</span>
+                        <span className="sc-goal-headline">
+                          {primaryGoal.targetUnit || primaryGoal.name}:{" "}
+                          <span className={`sc-goal-count${primaryGoalProgress.isComplete ? " is-done" : ""}`}>
+                            {primaryGoalProgress.current} of {primaryGoal.target ?? primaryGoalProgress.totalChildren}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="sc-goal-meta">
+                        {primaryGoal.owners.length > 0 && (
+                          <span>
+                            Owner:{" "}
+                            <strong>{primaryGoal.owners.map((o) => o.personName || o.actor).join(", ")}</strong>
+                          </span>
+                        )}
+                        {primaryGoal.targetDate && (
+                          <span>
+                            Target: <strong>{formatGoalDate(primaryGoal.targetDate)}</strong>
+                            {primaryGoal.targetDateStatus === "proposed" && (
+                              <>{" "}<span className="sc-goal-proposed">proposed</span></>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                )}
               </section>
 
               {/* Swimlane Band Frames */}
@@ -1041,40 +1166,91 @@ export function SchematicView({
           {/* LEVEL 1 — PRODUCT BLOCK DIAGRAM */}
           {target.kind === "product" && product && l1 && (
             <>
-              <section ref={headerRef} className="sc-product-header" style={{ width: l1.worldW }} data-testid="ic-schematic-product-header" data-claim-target-id={product.id}>
-                <div style={{ minWidth: 0 }}>
-                  <div className="sc-meta">
-                    <span className="sc-dot is-prog" />
-                    <span className="sc-mono">
-                      SYS-01 · {product.workspaces.length > 0 ? product.workspaces.join(" / ").toUpperCase() : "PRODUCT"}
-                    </span>
-                    {product.owners.length > 0 && (
-                      <span className="sc-owner-pill" data-testid="ic-product-owner">
-                        Owner: {product.owners.map((o) => o.personName || o.actor).join(", ")}
+              <section
+                ref={headerRef}
+                className={`sc-product-header${productGoals.length > 0 ? " has-goal" : ""}`}
+                style={{ width: l1.worldW }}
+                data-testid="ic-schematic-product-header"
+                data-claim-target-id={product.id}
+              >
+                <div className="sc-header-top">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="sc-meta">
+                      <span className="sc-dot is-prog" />
+                      <span className="sc-mono">
+                        SYS-01 · {product.workspaces.length > 0 ? product.workspaces.join(" / ").toUpperCase() : "PRODUCT"}
                       </span>
-                    )}
+                      {product.owners.length > 0 && (
+                        <span className="sc-owner-pill" data-testid="ic-product-owner">
+                          Owner: {product.owners.map((o) => o.personName || o.actor).join(", ")}
+                        </span>
+                      )}
+                    </div>
+                    <h1 className="sc-product-title">{product.name}</h1>
+                    <p className="sc-product-mission">{product.mission || product.tagline}</p>
                   </div>
-                  <h1 className="sc-product-title">{product.name}</h1>
-                  <p className="sc-product-mission">{product.mission || product.tagline}</p>
+                  <div className="sc-stat-row">
+                    <div className="sc-stat is-done">
+                      <strong>{l1.productInitCards.filter((c) => c.state === "done").length}</strong>
+                      <span>Done</span>
+                    </div>
+                    <div className="sc-stat is-prog">
+                      <strong>{l1.productInitCards.filter((c) => c.state === "prog").length}</strong>
+                      <span>In Progress</span>
+                    </div>
+                    <div className="sc-stat is-block">
+                      <strong>{l1.productInitCards.filter((c) => c.state === "block").length}</strong>
+                      <span>Blocked</span>
+                    </div>
+                    <div className="sc-stat">
+                      <strong>{l1.productInitCards.filter((c) => c.state === "idle").length}</strong>
+                      <span>Planned</span>
+                    </div>
+                  </div>
                 </div>
-                <div className="sc-stat-row">
-                  <div className="sc-stat is-done">
-                    <strong>{l1.productInitCards.filter((c) => c.state === "done").length}</strong>
-                    <span>Done</span>
-                  </div>
-                  <div className="sc-stat is-prog">
-                    <strong>{l1.productInitCards.filter((c) => c.state === "prog").length}</strong>
-                    <span>In Progress</span>
-                  </div>
-                  <div className="sc-stat is-block">
-                    <strong>{l1.productInitCards.filter((c) => c.state === "block").length}</strong>
-                    <span>Blocked</span>
-                  </div>
-                  <div className="sc-stat">
-                    <strong>{l1.productInitCards.filter((c) => c.state === "idle").length}</strong>
-                    <span>Planned</span>
-                  </div>
-                </div>
+
+                {productGoals.map((goal) => {
+                  const gProgress = computeGoalProgress(goal, goalChildren);
+                  return (
+                    <button
+                      key={goal.id}
+                      type="button"
+                      className="sc-goal-strip is-clickable"
+                      data-testid="ic-product-goal-strip"
+                      title="Open goal checklist and linked initiatives"
+                      onClick={() => setOpenGoalId(goal.id)}
+                    >
+                      <div className="sc-goal-strip-left">
+                        <span className="sc-goal-badge">{goal.isPrimary ? "Main goal" : "Goal"}</span>
+                        <span className="sc-goal-headline">
+                          {goal.targetUnit || goal.name}:{" "}
+                          <span className={`sc-goal-count${gProgress.isComplete ? " is-done" : ""}`}>
+                            {gProgress.current} of {goal.target ?? gProgress.totalChildren}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="sc-goal-meta">
+                        {goal.owners.length > 0 && (
+                          <span>
+                            Owner:{" "}
+                            <strong>{goal.owners.map((o) => o.personName || o.actor).join(", ")}</strong>
+                          </span>
+                        )}
+                        {goal.targetDate && (
+                          <span>
+                            Target: <strong>{formatGoalDate(goal.targetDate)}</strong>
+                            {goal.targetDateStatus === "proposed" && (
+                              <>{" "}<span className="sc-goal-proposed">proposed</span></>
+                            )}
+                          </span>
+                        )}
+                        <span className="sc-goal-open-cue">
+                          View details <ArrowRight size={13} />
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </section>
 
               {/* Orthogonal 90° System Bus Traces */}
@@ -1711,6 +1887,197 @@ export function SchematicView({
           Fit
         </button>
       </div>
+
+      {/* Goal Details Modal (opened by clicking the compact Goal strip on a Product schematic) */}
+      {openGoalId && schematic.goalsById[openGoalId] && product && typeof document !== "undefined" && (() => {
+        const goal = schematic.goalsById[openGoalId]!;
+        const gProgress = computeGoalProgress(goal, goalChildren);
+        const linkedCards = goal.initiativeIds
+          .map((id) => plan.cards[id])
+          .filter((c): c is Card => Boolean(c && !c.pencil))
+          .sort((a, b) => {
+            const rank = (s: State) => (s === "prog" ? 0 : s === "block" ? 1 : s === "idle" ? 2 : 3);
+            const d = rank(a.state) - rank(b.state);
+            return d !== 0 ? d : a.title.localeCompare(b.title);
+          });
+
+        return createPortal(
+          <div
+            className="sc-goal-modal-backdrop"
+            data-testid="ic-goal-modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpenGoalId(null);
+            }}
+          >
+            <div
+              className="sc-goal-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={goal.name}
+              data-testid="ic-goal-modal"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div className="sc-goal-modal-head">
+                <div style={{ minWidth: 0 }}>
+                  <div className="sc-goal-modal-kicker">
+                    <span className="sc-goal-badge">{goal.isPrimary ? "Main goal" : "Goal"}</span>
+                    <div className="sc-goal-meta">
+                      {goal.owners.length > 0 && (
+                        <span>
+                          Owner: <strong>{goal.owners.map((o) => o.personName || o.actor).join(", ")}</strong>
+                        </span>
+                      )}
+                      {goal.targetDate && (
+                        <span>
+                          Target: <strong>{formatGoalDate(goal.targetDate)}</strong>
+                          {goal.targetDateStatus === "proposed" && (
+                            <>{" "}<span className="sc-goal-proposed">proposed</span></>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <h2 className="sc-product-goal-title">
+                    {goal.name}:{" "}
+                    <span className={`sc-goal-count${gProgress.isComplete ? " is-done" : ""}`}>
+                      {gProgress.current} of {goal.target ?? gProgress.totalChildren}
+                    </span>
+                  </h2>
+                  {goal.description && <p className="sc-product-goal-rule">{goal.description}</p>}
+                </div>
+                <button
+                  type="button"
+                  className="sc-goal-modal-close"
+                  data-testid="ic-goal-modal-close"
+                  aria-label="Close goal details"
+                  title="Close (Esc)"
+                  onClick={() => setOpenGoalId(null)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {gProgress.children.length > 0 && (
+                <div
+                  className="sc-candidates-grid"
+                  style={{
+                    gridTemplateColumns:
+                      gProgress.children.length === 1
+                        ? "1fr"
+                        : `repeat(${Math.min(2, gProgress.children.length)}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {gProgress.children.map((candProg) => {
+                    const cand = schematic.goalsById[candProg.goalId];
+                    if (!cand) return null;
+                    return (
+                      <div key={cand.id} className="sc-candidate-card" data-testid="ic-goal-candidate-card">
+                        <div className="sc-candidate-head">
+                          <h3 className="sc-candidate-name">{cand.name}</h3>
+                          <span className={`sc-candidate-score${candProg.isComplete ? " is-done" : ""}`}>
+                            {candProg.current} / {candProg.totalChildren} checks done
+                          </span>
+                        </div>
+                        {candProg.children.length > 0 && (
+                          <ol className="sc-check-list">
+                            {candProg.children.map((leafProg, idx) => {
+                              const leaf = schematic.goalsById[leafProg.goalId];
+                              if (!leaf) return null;
+                              const isDone = leafProg.isComplete;
+                              const isUnknown = !isDone && leaf.status === "unknown";
+                              const isFirstOpen = candProg.firstOpenLeafId === leaf.id;
+                              const seqNum = leaf.sequence ?? idx + 1;
+                              return (
+                                <li
+                                  key={leaf.id}
+                                  className={`sc-check-item${isDone ? " is-done" : ""}${isFirstOpen ? " is-first-open" : ""}`}
+                                  data-testid="ic-goal-check-item"
+                                  data-check-status={leaf.status}
+                                  data-first-open={isFirstOpen ? "true" : undefined}
+                                >
+                                  <span
+                                    className={`sc-check-icon${isDone ? " is-done" : isUnknown ? " is-unknown" : " is-not-done"}`}
+                                    aria-hidden="true"
+                                  >
+                                    {isDone ? <Check size={11} strokeWidth={2.6} /> : isUnknown ? "?" : seqNum}
+                                  </span>
+                                  <div className="sc-check-body">
+                                    <div className="sc-check-title-row">
+                                      <span className="sc-check-label">{leaf.name}</span>
+                                      {isFirstOpen ? (
+                                        <span className="sc-blocker-pill">First blocker</span>
+                                      ) : (
+                                        <span className={`sc-check-status-pill${isDone ? " is-done" : ""}`}>
+                                          {isDone ? "Done" : isUnknown ? "Unknown" : "Not done"}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {leaf.evidenceSummary && (
+                                      <div className="sc-check-evidence">{leaf.evidenceSummary}</div>
+                                    )}
+                                    {(leaf.evidenceUrl || leaf.evidenceDate) && (
+                                      <div className="sc-check-evidence-meta">
+                                        {leaf.evidenceUrl && (
+                                          <button
+                                            type="button"
+                                            className="sc-evidence-link"
+                                            title={leaf.evidenceUrl}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              host.openLink(leaf.evidenceUrl);
+                                            }}
+                                          >
+                                            {evidenceLinkLabel(leaf.evidenceUrl)}
+                                            <ExternalLink size={10} />
+                                          </button>
+                                        )}
+                                        {leaf.evidenceUrl && leaf.evidenceDate && <span> · </span>}
+                                        {leaf.evidenceDate && <span>{formatGoalDate(leaf.evidenceDate)}</span>}
+                                      </div>
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {linkedCards.length > 0 && (
+                <div className="sc-linked-inits" data-testid="ic-goal-linked-initiatives">
+                  <span className="sc-linked-inits-label">
+                    Linked initiatives ({linkedCards.length}):
+                  </span>
+                  {linkedCards.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      className="sc-init-pill"
+                      title={`${card.title} (${cardStateLabel(card)}) — open initiative`}
+                      onClick={() => {
+                        setOpenGoalId(null);
+                        onOpenInitiative(card.id, {
+                          kind: "product",
+                          id: product.id,
+                          label: product.name,
+                        });
+                      }}
+                    >
+                      <span className={`sc-dot ${cardStateDot(card.state)}`} />
+                      <span>{card.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        );
+      })()}
     </div>
   );
 }

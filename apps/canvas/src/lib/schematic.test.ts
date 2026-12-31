@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSchematic, layoutCompanySchematic, productSubsystemHealth } from "./schematic.ts";
+import {
+  buildSchematic,
+  computeGoalProgress,
+  formatGoalDate,
+  goalChildrenMap,
+  layoutCompanySchematic,
+  productSubsystemHealth,
+  type GoalProgressNode,
+} from "./schematic.ts";
 import type { Plan, RawEdge, RawNode } from "./plan.ts";
 
 const emptyPlan: Plan = {
@@ -276,4 +284,139 @@ test("layoutCompanySchematic renders side-by-side bands, middle bar, product sub
       }
     }
   }
+});
+
+test("computeGoalProgress computes 0 of 1, 1 of 1, done/not_done/unknown leaves, and first non-done check in sequence order", () => {
+  const top: GoalProgressNode = { id: "g-top", name: "Customers live", status: "active", target: 1 };
+  const candA: GoalProgressNode = { id: "g-a", name: "Candidate A", status: "active", sequence: 1 };
+  const candB: GoalProgressNode = { id: "g-b", name: "Candidate B", status: "active", sequence: 2 };
+
+  // Case 1: 0 of 1 — Candidate A has check 1 done, check 2 unknown, check 3 not_done; Candidate B has all not_done
+  const children0: Record<string, GoalProgressNode[]> = {
+    "g-top": [candB, candA], // deliberately unsorted to verify sequence sorting
+    "g-a": [
+      { id: "a-3", name: "Check 3", status: "not_done", sequence: 3 },
+      { id: "a-1", name: "Check 1", status: "done", sequence: 1 },
+      { id: "a-2", name: "Check 2", status: "unknown", sequence: 2 },
+    ],
+    "g-b": [
+      { id: "b-2", name: "Check 2", status: "not_done", sequence: 2 },
+      { id: "b-1", name: "Check 1", status: "not_done", sequence: 1 },
+    ],
+  };
+
+  const p0 = computeGoalProgress(top, children0);
+  assert.equal(p0.current, 0);
+  assert.equal(p0.target, 1);
+  assert.equal(p0.isComplete, false);
+  assert.deepEqual(
+    p0.children.map((c) => c.goalId),
+    ["g-a", "g-b"],
+  );
+  assert.equal(p0.children[0]!.current, 1);
+  assert.equal(p0.children[0]!.totalChildren, 3);
+  assert.equal(p0.children[0]!.isComplete, false);
+  assert.equal(p0.children[0]!.firstOpenLeafId, "a-2", "unknown status must be treated as not done");
+  assert.equal(p0.children[1]!.current, 0);
+  assert.equal(p0.children[1]!.firstOpenLeafId, "b-1");
+
+  // Case 2: 1 of 1 — Candidate A finishes all checks; Candidate B still incomplete
+  const children1: Record<string, GoalProgressNode[]> = {
+    ...children0,
+    "g-a": [
+      { id: "a-1", name: "Check 1", status: "done", sequence: 1 },
+      { id: "a-2", name: "Check 2", status: "done", sequence: 2 },
+      { id: "a-3", name: "Check 3", status: "done", sequence: 3 },
+    ],
+  };
+
+  const p1 = computeGoalProgress(top, children1);
+  assert.equal(p1.current, 1);
+  assert.equal(p1.isComplete, true);
+  assert.equal(p1.children[0]!.isComplete, true);
+  assert.equal(p1.children[0]!.current, 3);
+  assert.equal(p1.children[0]!.firstOpenLeafId, null);
+  assert.equal(p1.children[1]!.isComplete, false);
+  assert.equal(p1.children[1]!.firstOpenLeafId, "b-1");
+});
+
+test("computeGoalProgress handles empty trees, deeper nested trees, and cycles safely", () => {
+  // Empty aggregate goal with target: 0 of 2, not complete
+  const emptyTop: GoalProgressNode = { id: "g-empty", name: "Empty Goal", status: "active", target: 2 };
+  const pEmpty = computeGoalProgress(emptyTop, {});
+  assert.equal(pEmpty.current, 0);
+  assert.equal(pEmpty.totalChildren, 0);
+  assert.equal(pEmpty.isComplete, false);
+
+  // 3-level nested tree: Top -> Group -> SubGroup -> Leaf checks
+  const nested: Record<string, GoalProgressNode[]> = {
+    top: [{ id: "grp", name: "Group", status: "active", sequence: 1 }],
+    grp: [
+      { id: "sub1", name: "Sub 1", status: "active", sequence: 1 },
+      { id: "sub2", name: "Sub 2", status: "active", sequence: 2 },
+    ],
+    sub1: [{ id: "leaf1", name: "Leaf 1", status: "done", sequence: 1 }],
+    sub2: [{ id: "leaf2", name: "Leaf 2", status: "not_done", sequence: 1 }],
+  };
+  const pNested = computeGoalProgress({ id: "top", name: "Top", status: "active", target: 1 }, nested);
+  assert.equal(pNested.current, 0);
+  assert.equal(pNested.isComplete, false);
+  assert.equal(pNested.firstOpenLeafId, "leaf2");
+
+  // Cycle safety: A -> B -> A must terminate without throwing
+  const cyclic: Record<string, GoalProgressNode[]> = {
+    a: [{ id: "b", name: "B", status: "active", sequence: 1 }],
+    b: [{ id: "a", name: "A", status: "active", sequence: 1 }],
+  };
+  const pCycle = computeGoalProgress({ id: "a", name: "A", status: "active" }, cyclic);
+  assert.equal(pCycle.isComplete, false);
+});
+
+test("buildSchematic wires fractal Goal nodes, OWNS, ABOUT (Organization, Product, Initiative), and formatGoalDate", () => {
+  const rawProducts = [node("prod-1", "WidgetWorks", { tagline: "Core product" })];
+  const rawOrgs = [node("org-1", "Acme Corp", { org_kind: "company" })];
+  const rawGoals = [
+    node("goal-top", "Ten live workspaces", {
+      goal_key: "ten-live",
+      target: 1,
+      target_unit: "Live workspaces",
+      target_date: "2027-01-31",
+      target_date_status: "proposed",
+      status: "active",
+      is_primary: true,
+    }),
+    node("goal-cand", "Alpha Co", { goal_key: "ten-live:alpha", status: "active", sequence: 1 }),
+    node("goal-leaf", "Signed up", {
+      goal_key: "ten-live:alpha:1",
+      status: "done",
+      sequence: 1,
+      evidence_summary: "Verified",
+      evidence_url: "https://example.com",
+      evidence_date: "2026-12-31",
+    }),
+  ];
+  const rawEdges: RawEdge[] = [
+    { source: "goal-top", target: "org-1", edge_type: "ABOUT" },
+    { source: "goal-top", target: "prod-1", edge_type: "ABOUT" },
+    { source: "person-1", target: "goal-top", edge_type: "OWNS" },
+    { source: "init-1", target: "goal-top", edge_type: "ABOUT" },
+    { source: "goal-top", target: "goal-cand", edge_type: "PARENT_OF" },
+    { source: "goal-cand", target: "goal-leaf", edge_type: "PARENT_OF" },
+  ];
+  const people = [{ personId: "person-1", name: "Ada Lovelace", actor: "ada", altNames: [], imageUrl: null }];
+
+  const data = buildSchematic(rawProducts, [], rawEdges, [], new Set(["init-1"]), [], null, people, rawGoals, rawOrgs);
+  assert.equal(data.primaryGoalId, "goal-top");
+  assert.deepEqual(data.goalsByProduct["prod-1"], ["goal-top"]);
+  const top = data.goalsById["goal-top"]!;
+  assert.equal(top.owners[0]?.personName, "Ada Lovelace");
+  assert.deepEqual(top.initiativeIds, ["init-1"]);
+  assert.deepEqual(top.productIds, ["prod-1"]);
+  assert.deepEqual(top.organizationIds, ["org-1"]);
+
+  const progress = computeGoalProgress(top, goalChildrenMap(data.goals));
+  assert.equal(progress.current, 1);
+  assert.equal(progress.isComplete, true);
+  assert.equal(formatGoalDate("2027-01-31"), "31 Jan 2027");
+  assert.equal(formatGoalDate("2026-12-31"), "31 Dec 2026");
 });

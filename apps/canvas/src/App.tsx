@@ -44,7 +44,7 @@ import { ParallelTracksModal } from "./components/ParallelTracksModal";
 import { actionRequiredOf, addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
-import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, removeActiveBrainstorm, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
+import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, filterCompletedBrainstormsForSession, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, pruneSessionBrainstorms, recordSessionBrainstorm, removeActiveBrainstorm, rootOfAsk, settleSessionBrainstorm, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot, type SessionBrainstormTarget } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
@@ -762,6 +762,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const [bsAddingFollowFor, setBsAddingFollowFor] = useState<string | null>(null);
   const [bsSizes, setBsSizes] = useState<Record<string, number>>({});
   const [activeBrainstorms, setActiveBrainstorms] = useState<ActiveBrainstormTurn[]>([]);
+  const sessionBrainstormsRef = useRef<SessionBrainstormTarget[]>([]);
   const [freshCreatedIds, setFreshCreatedIds] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     if (!freshCreatedIds.size) return;
@@ -1470,6 +1471,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setBsAddingFollowFor(null);
     setBsPicked(newId);
     setActiveBrainstorm(newId);
+    const startedAt = Date.now();
+    sessionBrainstormsRef.current = recordSessionBrainstorm(sessionBrainstormsRef.current, {
+      id: turnKey,
+      rootId: newId,
+      cardId: aboutId,
+      startedAt,
+      settledAt: null,
+    });
     setActiveBrainstorms((cur) =>
       addActiveBrainstorm(cur, {
         id: turnKey,
@@ -1478,7 +1487,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         questionId: newId,
         rootId: newId,
         label: shortQuestionTitle(question, 40),
-        startedAt: Date.now(),
+        startedAt,
         initialOptionCount: 0,
       }),
     );
@@ -2219,6 +2228,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const session = opts.session ?? jamieThreadRef.current ?? newSession();
     const turnKey = `bs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const initialOptionCount = opts.questionId ? (b?.asks[opts.questionId]?.options.length ?? 0) : 0;
+    const startedAt = Date.now();
+    sessionBrainstormsRef.current = recordSessionBrainstorm(sessionBrainstormsRef.current, {
+      id: turnKey,
+      rootId: opts.rootId,
+      cardId: opts.cardId,
+      startedAt,
+      settledAt: null,
+    });
     setActiveBrainstorms((cur) =>
       addActiveBrainstorm(cur, {
         id: turnKey,
@@ -2227,7 +2244,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
         questionId: opts.questionId,
         rootId: opts.rootId,
         label: shortQuestionTitle(opts.label, 40),
-        startedAt: Date.now(),
+        startedAt,
         initialOptionCount,
       }),
     );
@@ -2243,6 +2260,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     setJamieAsk((a) => ({ session: turn.session, n: (a?.n ?? 0) + 1 }));
   };
   const handleBrainstormTurnSettled = useCallback((turnKey: string) => {
+    sessionBrainstormsRef.current = settleSessionBrainstorm(sessionBrainstormsRef.current, turnKey, Date.now());
     setActiveBrainstorms((cur) => removeActiveBrainstorm(cur, turnKey));
   }, []);
   /** A job opened from Working now: its card, in the conversation that started it, in the docked chat — as the Jamie app opens one. */
@@ -2892,39 +2910,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     jumpTo(targetId);
   }, [toolInput, plan, b, why, schematic, openSubsystem]);
 
-  // New cards a job (or anyone else) wrote: a toast says so, with a way to go there. The first read is what was already there.
-  // A burst of writes (a job writing a whole plan) is one toast that counts up, not one per read.
-  const seen = useRef<Set<string> | null>(null);
-  const burst = useRef<{ ids: string[]; until: number }>({ ids: [], until: 0 });
-  useEffect(() => {
-    if (!base) return;
-    const ids = Object.keys(base.cards);
-    const was = seen.current;
-    seen.current = new Set(ids);
-    if (!was || (present && autopilot)) return;
-    const fresh = ids.filter((id) => !was.has(id) && id !== picked);
-    const fresh2 = fresh.filter((id) => base.cards[id]?.by !== "person");
-    if (!fresh2.length) return;
-    const now = Date.now();
-    const kept = now < burst.current.until ? burst.current.ids.filter((id) => base.cards[id]) : [];
-    const theirs = [...kept, ...fresh2.filter((id) => !kept.includes(id))];
-    burst.current = { ids: theirs, until: now + 15_000 };
-    const first = theirs[0]!;
-    const name = (id: string) => base.cards[id]?.title ?? "";
-    const kind = base.cards[first] ? ROLE_WORD[base.cards[first]!.role].toLowerCase() : "card";
-    toast(theirs.length === 1 ? `New ${kind} on the canvas` : `${theirs.length} new cards on the canvas`, {
-      id: "new-cards",
-      duration: 15_000,
-      description: theirs.slice(0, 3).map(name).filter(Boolean).join(" · "),
-      action: { label: "Show me", onClick: () => (takeControl(), goTo(first)) },
-      onDismiss: () => {
-        burst.current = { ids: [], until: 0 };
-      },
-    });
-  }, [base]);
-
-  // Completed brainstorm session popup: fires when an agent-authored brainstorm or new agent options land on the canvas,
-  // summarizing the session and offering to move the canvas straight to the brainstorm.
+  // Completed brainstorm session popup: fires only for brainstorms initiated in THIS session
+  // (never for other sessions or other users), summarizing what finished and offering to move there.
   const [brainstormDone, setBrainstormDone] = useState<BrainstormDoneNotice | null>(null);
   const bsSnapRef = useRef<BrainstormSnapshot | null>(null);
   useEffect(() => {
@@ -2932,7 +2919,14 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     const prev = bsSnapRef.current;
     bsSnapRef.current = snapshotBrainstorms(b);
     if (!prev || (present && autopilot)) return;
-    const completed = detectCompletedBrainstorms(prev, b);
+    const now = Date.now();
+    sessionBrainstormsRef.current = pruneSessionBrainstorms(sessionBrainstormsRef.current, now);
+    const completed = filterCompletedBrainstormsForSession(
+      detectCompletedBrainstorms(prev, b),
+      b,
+      sessionBrainstormsRef.current,
+      now,
+    );
     if (!completed.length) return;
     const top = completed[0]!;
     const rootAsk = b.asks[top.rootId];

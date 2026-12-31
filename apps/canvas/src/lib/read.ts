@@ -48,11 +48,16 @@ interface FindPage {
   cursor?: string;
 }
 
-async function findAll(client: StrutClient, type: string): Promise<{ nodes: RawNode[]; truncated: boolean }> {
+async function findAll(client: StrutClient, type: string, softDelete = true): Promise<{ nodes: RawNode[]; truncated: boolean }> {
   const nodes: RawNode[] = [];
   let cursor: string | undefined;
   do {
-    const r = await client.run(FIND, { node_type: type, where: { removed_at: null }, limit: PAGE, ...(cursor ? { cursor } : {}) });
+    const r = await client.run(FIND, {
+      node_type: type,
+      ...(softDelete ? { where: { removed_at: null } } : {}),
+      limit: PAGE,
+      ...(cursor ? { cursor } : {}),
+    });
     // A graph step answers a problem as a string. A type this graph does not hold is an empty canvas.
     if (typeof r === "string") {
       if (/unknown|no such|not (found|registered|declared)/i.test(r)) return { nodes, truncated: false };
@@ -192,34 +197,71 @@ export function useWhy(plan: Plan | undefined, feed: number, roles: WhyRoles = W
 }
 
 export async function readSchematic(client: StrutClient, plan: Plan): Promise<SchematicData> {
-  const [products, subsystems] = await Promise.all([findAll(client, "Product"), findAll(client, "Subsystem")]);
+  const [products, subsystems, goals, organizations] = await Promise.all([
+    findAll(client, "Product"),
+    findAll(client, "Subsystem"),
+    findAll(client, "Goal").catch(() => ({ nodes: [] as RawNode[], truncated: false })),
+    findAll(client, "Organization", false).catch(() => ({ nodes: [] as RawNode[], truncated: false })),
+  ]);
   const liveInitIds = new Set(plan.goals.filter((g) => !plan.cards[g]?.pencil));
   const own = [...products.nodes, ...subsystems.nodes].map((n) => n.ref_id);
+  const goalIds = goals.nodes.map((n) => n.ref_id);
+  const orgIds = organizations.nodes.map((n) => n.ref_id);
+  const productIds = products.nodes.map((n) => n.ref_id);
   const metaPromise = client
     .run<{ flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null; people?: PersonProfile[] }>("stadeum/canvas/schematic-flows", {})
     .then((r) => (r && typeof r === "object" ? r : {}))
     .catch(() => ({} as { flows?: FlowMetaRow[]; owners?: OwnerEdge[]; viewer?: ViewerIdentity | null; people?: PersonProfile[] }));
-  if (!own.length) {
+  if (!own.length && !goalIds.length) {
     const metaRes = await metaPromise;
-    return buildSchematic([], [], [], [], liveInitIds, Array.isArray(metaRes.owners) ? metaRes.owners : [], metaRes.viewer ?? null, Array.isArray(metaRes.people) ? metaRes.people : []);
+    return buildSchematic(
+      [],
+      [],
+      [],
+      [],
+      liveInitIds,
+      Array.isArray(metaRes.owners) ? metaRes.owners : [],
+      metaRes.viewer ?? null,
+      Array.isArray(metaRes.people) ? metaRes.people : [],
+      [],
+      organizations.nodes,
+    );
   }
   const [edgeRes, metaRes] = await Promise.all([
-    edgesOf(client, own, [...liveInitIds]),
+    own.length ? edgesOf(client, own, [...liveInitIds]) : Promise.resolve({ edges: [] as RawEdge[], truncated: false }),
     metaPromise,
   ]);
   const flowMeta = Array.isArray(metaRes.flows) ? metaRes.flows : [];
   const owners = Array.isArray(metaRes.owners) ? metaRes.owners : [];
   const viewer = metaRes.viewer ?? null;
   const people = Array.isArray(metaRes.people) ? metaRes.people : [];
+  const personIds = people.map((p) => p.personId).filter(Boolean);
+
+  // Fetch Goal edges (PARENT_OF, OWNS, ABOUT -> Organization/Product, Initiative -[:ABOUT]-> Goal)
+  const goalEdgesPromise = goalIds.length
+    ? edgesOf(client, goalIds, [...productIds, ...orgIds, ...liveInitIds, ...personIds]).then((r) => r.edges)
+    : Promise.resolve([] as RawEdge[]);
+
   // Also include DEPENDS_ON edges among initiatives if any are present in the plan
-  const initDepsEdges: RawEdge[] = [];
-  if (liveInitIds.size > 1) {
-    const depRes = await edgesOf(client, [...liveInitIds], []);
-    for (const e of depRes.edges) {
-      if (e.edge_type === "DEPENDS_ON") initDepsEdges.push(e);
-    }
-  }
-  return buildSchematic(products.nodes, subsystems.nodes, [...edgeRes.edges, ...initDepsEdges], flowMeta, liveInitIds, owners, viewer, people);
+  const initDepsPromise =
+    liveInitIds.size > 1
+      ? edgesOf(client, [...liveInitIds], []).then((r) => r.edges.filter((e) => e.edge_type === "DEPENDS_ON"))
+      : Promise.resolve([] as RawEdge[]);
+
+  const [goalEdges, initDepsEdges] = await Promise.all([goalEdgesPromise, initDepsPromise]);
+
+  return buildSchematic(
+    products.nodes,
+    subsystems.nodes,
+    [...edgeRes.edges, ...goalEdges, ...initDepsEdges],
+    flowMeta,
+    liveInitIds,
+    owners,
+    viewer,
+    people,
+    goals.nodes,
+    organizations.nodes,
+  );
 }
 
 /** Products and recursive Subsystems wired via CONTAINS, FLOWS_TO, BUILDS, HAS_INITIATIVE, and DEPENDS_ON. */
