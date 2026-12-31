@@ -1,10 +1,11 @@
-// Layered engineering schematic view for Product (Level 1) and Subsystem circuit (Level 2).
+// Layered engineering schematic view for Company (Level 0), Product (Level 1), and Subsystem circuit (Level 2).
 // Zero tabs, quiet floating breadcrumb topbar, pan/zoom spatial canvas, and click-through into
 // Infinite Canvas's built-in Initiative view (Level 3).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { ArrowLeft, ArrowRight, Crosshair, Diamond, Minus, Plus, Search } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Crosshair, Diamond, Minus, Plus, Search, X } from "lucide-react";
 import type { Brainstorms } from "../lib/brainstorm";
 import {
+  boardKeyForCompany,
   boardKeyForProduct,
   boardKeyForSubsystem,
   CLAIM_W,
@@ -21,10 +22,12 @@ import type { Act } from "./Details";
 import type { CreateClaimDraft } from "./CreateClaimDialog";
 import {
   cardPriority,
+  layoutCompanySchematic,
   layoutProductDiagram,
   layoutSubsystemCircuit,
   productOfSubsystem,
   subsystemChain,
+  type CompanyTrace,
   type ProductNode,
   type SchematicData,
   type SubsystemNode,
@@ -32,6 +35,7 @@ import {
 } from "../lib/schematic";
 
 export type SchematicTarget =
+  | { kind: "company" }
   | { kind: "product"; id: string }
   | { kind: "subsystem"; id: string; highlightId?: string };
 
@@ -80,6 +84,7 @@ export function SchematicView({
   contributorsByGoal,
   workingGoalIds,
   onHome,
+  onSelectCompany,
   onSelectProduct,
   onSelectSubsystem,
   onOpenInitiative,
@@ -103,6 +108,7 @@ export function SchematicView({
   contributorsByGoal?: Record<string, readonly Contributor[]>;
   workingGoalIds?: ReadonlySet<string>;
   onHome: () => void;
+  onSelectCompany: () => void;
   onSelectProduct: (productId: string) => void;
   onSelectSubsystem: (subsystemId: string, highlightId?: string) => void;
   onOpenInitiative: (initId: string, returnCtx: { kind: "product" | "subsystem"; id: string; label: string }) => void;
@@ -124,6 +130,9 @@ export function SchematicView({
   const dragRef = useRef<{ sx: number; sy: number; cx: number; cy: number; moved: boolean } | null>(null);
   const [hoveredInitId, setHoveredInitId] = useState<string | null>(null);
   const [openCsInitId, setOpenCsInitId] = useState<string | null>(null);
+  const [hoveredL0CardId, setHoveredL0CardId] = useState<string | null>(null);
+  const [selectedL0CardId, setSelectedL0CardId] = useState<string | null>(null);
+  const [selectedL0TraceId, setSelectedL0TraceId] = useState<string | null>(null);
   const [scCtx, setScCtx] = useState<{
     x: number;
     y: number;
@@ -149,6 +158,7 @@ export function SchematicView({
   }, [scCtx]);
 
   const product: ProductNode | null = useMemo(() => {
+    if (target.kind === "company") return null;
     if (target.kind === "product") return schematic.productsById[target.id] ?? null;
     return productOfSubsystem(schematic, target.id);
   }, [target, schematic]);
@@ -163,7 +173,7 @@ export function SchematicView({
     [schematic, subsystem],
   );
 
-  const viewKey = `${target.kind}:${target.id}`;
+  const viewKey = target.kind === "company" ? "company" : `${target.kind}:${target.id}`;
   useLayoutEffect(() => {
     const el = headerRef.current;
     if (!el) {
@@ -181,6 +191,11 @@ export function SchematicView({
     return () => ro.disconnect();
   }, [viewKey, product?.mission, product?.tagline, subsystem?.summary]);
 
+  const l0 = useMemo(
+    () => (target.kind === "company" ? layoutCompanySchematic(schematic, plan, measuredHeaderH) : null),
+    [target.kind, schematic, plan, measuredHeaderH],
+  );
+
   const l1 = useMemo(
     () => (target.kind === "product" && product ? layoutProductDiagram(product, schematic, plan, measuredHeaderH) : null),
     [target.kind, product, schematic, plan, measuredHeaderH],
@@ -192,20 +207,28 @@ export function SchematicView({
   );
 
   const worldSize = useMemo(() => {
+    if (l0) return { w: l0.worldW, h: l0.worldH };
     if (l1) return { w: l1.worldW, h: l1.worldH };
     if (l2) return { w: l2.worldW, h: l2.worldH };
     return { w: 1140, h: 640 };
-  }, [l1, l2]);
+  }, [l0, l1, l2]);
 
   const boardKey = useMemo(
-    () => (target.kind === "product" ? boardKeyForProduct(target.id) : boardKeyForSubsystem(target.id)),
-    [target.kind, target.id],
+    () =>
+      target.kind === "company"
+        ? boardKeyForCompany()
+        : target.kind === "product"
+          ? boardKeyForProduct(target.id)
+          : boardKeyForSubsystem(target.id),
+    [target],
   );
 
   const visibleObjectBoxes = useMemo(() => {
     const out: Record<string, RectBox> = {};
     const hdrH = measuredHeaderH > 0 ? measuredHeaderH : 112;
-    if (target.kind === "product" && product && l1) {
+    if (target.kind === "company" && l0) {
+      for (const c of l0.cards) out[c.id] = { x: c.x, y: c.y, w: c.w, h: c.h };
+    } else if (target.kind === "product" && product && l1) {
       out[product.id] = { x: 0, y: 0, w: l1.worldW, h: hdrH };
       for (const b of l1.boxes) out[b.subsystem.id] = { x: b.x, y: b.y, w: b.w, h: b.h };
     } else if (target.kind === "subsystem" && subsystem && l2) {
@@ -214,7 +237,7 @@ export function SchematicView({
       for (const b of l2.initBoxes) out[b.card.id] = { x: b.x, y: b.y, w: b.w, h: b.h };
     }
     return out;
-  }, [target.kind, product, subsystem, l1, l2, measuredHeaderH]);
+  }, [target.kind, product, subsystem, l0, l1, l2, measuredHeaderH]);
 
   const clientToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -284,12 +307,13 @@ export function SchematicView({
       if (!el) return;
       const vw = el.clientWidth || window.innerWidth;
       const vh = el.clientHeight || window.innerHeight;
-      const topPad = 78;
-      const padX = 44;
+      const topPad = vw < 720 ? 116 : 78;
+      const padX = vw < 720 ? 16 : 44;
       const padBottom = 56;
-      const availW = Math.max(320, vw - padX * 2);
+      const availW = Math.max(240, vw - padX * 2);
       const availH = Math.max(240, vh - topPad - padBottom);
-      const scale = Math.min(1, Math.max(0.38, Math.min(availW / worldSize.w, availH / worldSize.h)));
+      const minScale = vw < 720 ? 0.2 : 0.38;
+      const scale = Math.min(1, Math.max(minScale, Math.min(availW / worldSize.w, availH / worldSize.h)));
       const x = Math.round((vw - worldSize.w * scale) / 2);
       const y = Math.round(topPad + Math.max(0, (availH - worldSize.h * scale) / 2));
       if (animate) {
@@ -303,6 +327,9 @@ export function SchematicView({
 
   useEffect(() => {
     setHoveredInitId(null);
+    setHoveredL0CardId(null);
+    setSelectedL0CardId(null);
+    setSelectedL0TraceId(null);
     const id = requestAnimationFrame(() => fitView(false));
     return () => cancelAnimationFrame(id);
   }, [viewKey, fitView]);
@@ -344,9 +371,17 @@ export function SchematicView({
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
-      if ((e.target as HTMLElement).closest("button, a, input, select, .cl-card-host, .cl-edge-pop, .sb-detail, .sb-create-pop")) return;
+      if (
+        (e.target as HTMLElement).closest(
+          "button, a, input, select, [role='button'], .sc-area-card, .sc-ic.is-clickable, .sc-flow-pop, .cl-card-host, .cl-edge-pop, .sb-detail, .sb-create-pop",
+        )
+      ) {
+        return;
+      }
       if (menuOpen) onCloseMenu?.();
       if (selectedClaimId) onSelectClaim?.(null);
+      setSelectedL0CardId(null);
+      setSelectedL0TraceId(null);
       setScCtx(null);
       e.currentTarget.setPointerCapture(e.pointerId);
       setDragging(true);
@@ -388,17 +423,21 @@ export function SchematicView({
       } else if (product) {
         onSelectProduct(product.id);
       } else {
-        onHome();
+        onSelectCompany();
       }
+    } else if (target.kind === "product") {
+      onSelectCompany();
     } else {
       onHome();
     }
-  }, [target.kind, parentSubsystem, product, onSelectSubsystem, onSelectProduct, onHome]);
+  }, [target.kind, parentSubsystem, product, onSelectSubsystem, onSelectProduct, onSelectCompany, onHome]);
 
   const backLabel =
     target.kind === "subsystem"
-      ? (parentSubsystem?.name ?? product?.name ?? "Home")
-      : "Home";
+      ? (parentSubsystem?.name ?? product?.name ?? "Company")
+      : target.kind === "product"
+        ? "Company"
+        : "Home";
 
   // Keyboard shortcuts: Esc steps up a level, + / - / 0 zoom & fit
   useEffect(() => {
@@ -408,6 +447,11 @@ export function SchematicView({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") {
         if (menuOpen) return;
+        if (selectedL0TraceId || selectedL0CardId) {
+          setSelectedL0TraceId(null);
+          setSelectedL0CardId(null);
+          return;
+        }
         stepUp();
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
@@ -422,7 +466,7 @@ export function SchematicView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menuOpen, stepUp, zoomBy, fitView]);
+  }, [menuOpen, stepUp, zoomBy, fitView, selectedL0TraceId, selectedL0CardId]);
 
   const hotSubIds = useMemo(() => {
     const set = new Set<string>();
@@ -434,8 +478,49 @@ export function SchematicView({
     return set;
   }, [target, hoveredInitId, l2]);
 
+  const activeL0CardId = selectedL0CardId ?? hoveredL0CardId;
+
+  const connectedL0CardIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!l0 || !activeL0CardId) return set;
+    set.add(activeL0CardId);
+    for (const b of l0.bundles) {
+      if (b.from === activeL0CardId) set.add(b.to);
+      else if (b.to === activeL0CardId) set.add(b.from);
+    }
+    return set;
+  }, [l0, activeL0CardId]);
+
+  const visibleL0Traces: CompanyTrace[] = useMemo(() => {
+    if (!l0) return [];
+    if (!activeL0CardId) return l0.traces;
+    const keptDefault = l0.traces.filter(
+      (tr) => tr.tier !== "band" && tr.cardIds.includes(activeL0CardId),
+    );
+    const keptDetail = l0.detailTraces.filter((tr) => tr.cardIds.includes(activeL0CardId));
+    return [...keptDefault, ...keptDetail];
+  }, [l0, activeL0CardId]);
+
+  const selectedL0Trace: CompanyTrace | null = useMemo(() => {
+    if (!l0 || !selectedL0TraceId) return null;
+    return (
+      l0.traces.find((t) => t.id === selectedL0TraceId) ??
+      l0.detailTraces.find((t) => t.id === selectedL0TraceId) ??
+      null
+    );
+  }, [l0, selectedL0TraceId]);
+
+  const selectedL0CardBundles = useMemo(() => {
+    if (!l0 || !selectedL0CardId) return [];
+    return l0.bundles.filter((b) => b.from === selectedL0CardId || b.to === selectedL0CardId);
+  }, [l0, selectedL0CardId]);
+
   return (
-    <div className="sc-shell" data-testid="ic-schematic-view" data-schematic-level={target.kind === "product" ? "1" : "2"}>
+    <div
+      className="sc-shell"
+      data-testid="ic-schematic-view"
+      data-schematic-level={target.kind === "company" ? "0" : target.kind === "product" ? "1" : "2"}
+    >
       {/* Quiet Floating Topbar — Breadcrumb + Search, ZERO Tabs */}
       <header className="sb-topbar has-right">
         <div className="sb-switch-spacer" aria-hidden="true" />
@@ -450,6 +535,14 @@ export function SchematicView({
             <ArrowLeft size={13} />
             {backLabel}
           </button>
+          {target.kind === "company" && (
+            <>
+              <i className="sb-sep" />
+              <span className="sb-btn" style={{ cursor: "default", fontWeight: 600 }}>
+                <span>Company schematic</span>
+              </span>
+            </>
+          )}
           {target.kind === "product" && product && (
             <>
               <i className="sb-sep" />
@@ -512,6 +605,439 @@ export function SchematicView({
           className={`sc-world ${flying ? "is-fly" : ""}`}
           style={{ transform: `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.scale})` }}
         >
+          {/* LEVEL 0 — COMPANY SCHEMATIC (GRAPH-DRIVEN SWIMLANES) */}
+          {target.kind === "company" && l0 && (
+            <>
+              <section
+                ref={headerRef}
+                className="sc-product-header"
+                style={{ width: l0.worldW }}
+                data-testid="ic-schematic-company-header"
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="sc-meta">
+                    <span className="sc-dot is-prog" />
+                    <span className="sc-mono">
+                      SYS-00 · COMPANY SCHEMATIC · {l0.bands.length} {l0.bands.length === 1 ? "BAND" : "BANDS"}
+                    </span>
+                  </div>
+                  <h1 className="sc-product-title">Company Schematic</h1>
+                  <p className="sc-product-mission">
+                    How products and shared subsystems connect across the organization.
+                  </p>
+                </div>
+                <div className="sc-stat-row">
+                  <div className="sc-stat">
+                    <strong>{l0.productCount}</strong>
+                    <span>{l0.productCount === 1 ? "Product" : "Products"}</span>
+                  </div>
+                  <div className="sc-stat is-done">
+                    <strong>{l0.health.live}</strong>
+                    <span>Live</span>
+                  </div>
+                  <div className="sc-stat is-block">
+                    <strong>{l0.health.choke}</strong>
+                    <span>Choke</span>
+                  </div>
+                  <div className="sc-stat is-block">
+                    <strong>{l0.health.open}</strong>
+                    <span>Open Circuit</span>
+                  </div>
+                </div>
+              </section>
+
+              {/* Swimlane Band Frames */}
+              {l0.bands.map((band) => (
+                <div
+                  key={band.key}
+                  className={`sc-band-frame${band.isFallback ? " is-fallback" : ""}${band.isFoundation ? " is-foundation" : ""}`}
+                  data-testid="ic-company-band"
+                  data-band-label={band.label}
+                  data-band-row={band.rowIndex}
+                  style={{ left: band.x, top: band.y, width: band.w, height: band.h }}
+                >
+                  <span className="sc-band-title">
+                    {band.label}
+                    <span className="sc-band-count">{band.cards.length}</span>
+                  </span>
+                </div>
+              ))}
+
+              {/* Rolled-Up Cross-Product Orthogonal Bus Traces */}
+              <svg className="sc-svg" aria-hidden="true">
+                <defs>
+                  <marker id="sc-l0-arrow-live" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--sb-road)" />
+                  </marker>
+                  <marker id="sc-l0-arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--sb-block)" />
+                  </marker>
+                  <marker id="sc-l0-arrow-hi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--sb-prog)" />
+                  </marker>
+                </defs>
+                {visibleL0Traces.map((tr) => {
+                  const isDetail = tr.tier === "detail";
+                  const isSelected = selectedL0TraceId === tr.id;
+                  const cls = isSelected || isDetail
+                    ? `sc-bus-${tr.kind === "live" ? "live" : tr.kind === "manual" ? "manual" : "open"} is-highlight`
+                    : tr.kind === "live"
+                      ? "sc-bus-live"
+                      : tr.kind === "manual"
+                        ? "sc-bus-manual"
+                        : "sc-bus-open";
+                  const marker =
+                    isSelected
+                      ? "url(#sc-l0-arrow-hi)"
+                      : tr.kind === "live"
+                        ? "url(#sc-l0-arrow-live)"
+                        : "url(#sc-l0-arrow-warn)";
+                  const dotColor = isSelected ? "var(--sb-prog)" : tr.kind === "live" ? "var(--sb-road)" : "var(--sb-block)";
+                  return (
+                    <g key={tr.id}>
+                      <path
+                        d={tr.d}
+                        className={cls}
+                        markerStart={tr.bidirectional ? marker : undefined}
+                        markerEnd={marker}
+                      />
+                      {!tr.bidirectional && <circle cx={tr.x1} cy={tr.y1} r={3.5} fill={dotColor} />}
+                      {tr.kind === "manual" && (
+                        <g transform={`translate(${tr.midX}, ${tr.midY})`}>
+                          <rect x={-13} y={-7} width={26} height={14} rx={3} fill="var(--sb-desk)" />
+                          <path
+                            d="M -11 0 L -7 -5 L -3 5 L 1 -5 L 5 5 L 9 -5 L 11 0"
+                            fill="none"
+                            stroke="var(--sb-block)"
+                            strokeWidth={1.8}
+                            strokeLinejoin="round"
+                          />
+                        </g>
+                      )}
+                      {tr.kind === "open" && (
+                        <g transform={`translate(${tr.midX}, ${tr.midY})`}>
+                          <rect x={-13} y={-8} width={26} height={16} rx={3} fill="var(--sb-desk)" />
+                          <circle cx={-8} cy={0} r={2.8} fill="var(--sb-paper)" stroke="var(--sb-block)" strokeWidth={1.8} />
+                          <circle cx={8} cy={0} r={2.8} fill="var(--sb-paper)" stroke="var(--sb-block)" strokeWidth={1.8} />
+                          <line x1={-6} y1={-1} x2={7} y2={-8} stroke="var(--sb-block)" strokeWidth={2} strokeLinecap="round" />
+                        </g>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* Clickable Plain-English Signal Labels on Cross-Product Wires */}
+              {visibleL0Traces.map((tr) =>
+                tr.signal ? (
+                  <button
+                    key={`l0-lbl-${tr.id}`}
+                    type="button"
+                    className={`sc-sig-tag sc-sig-tag-plain sc-sig-tag-btn is-${tr.kind}${selectedL0TraceId === tr.id ? " is-selected" : ""}`}
+                    data-testid="ic-company-flow-label"
+                    title={`${tr.signals.join(" · ")} — click to inspect flows`}
+                    style={{
+                      left: tr.midX,
+                      top: tr.kind === "live" ? (tr.horizontal ? tr.midY - 15 : tr.midY) : tr.midY + 15,
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedL0CardId(null);
+                      setSelectedL0TraceId((cur) => (cur === tr.id ? null : tr.id));
+                    }}
+                  >
+                    {tr.signal}
+                  </button>
+                ) : null,
+              )}
+
+              {/* Empty State */}
+              {l0.cards.length === 0 && (
+                <div
+                  className="sc-empty-inits"
+                  data-testid="ic-company-empty"
+                  style={{ left: 0, top: (measuredHeaderH > 0 ? measuredHeaderH : 112) + 42, width: l0.worldW }}
+                >
+                  No products or shared subsystems mapped yet.
+                </div>
+              )}
+
+              {/* Product & Pinned Subsystem Cards */}
+              {l0.cards.map((card) => {
+                const isDimmed = Boolean(activeL0CardId && !connectedL0CardIds.has(card.id));
+                const isFocused = activeL0CardId === card.id;
+
+                if (card.cardKind === "product" && card.product) {
+                  const p = card.product;
+                  const h = card.health ?? { live: 0, choke: 0, open: 0, total: 0 };
+                  const topSubs = card.topSubsystems ?? [];
+                  const miniCols = topSubs.length <= 1 ? 1 : topSubs.length <= 4 ? 2 : 3;
+                  return (
+                    <div
+                      key={card.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`sc-area-card sc-company-product${isDimmed ? " is-dimmed" : ""}${isFocused ? " is-focused" : ""}`}
+                      data-testid="ic-company-product-card"
+                      data-product-name={p.name}
+                      data-claim-target-id={p.id}
+                      style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType !== "touch" && !selectedL0CardId) setHoveredL0CardId(card.id);
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType !== "touch") setHoveredL0CardId((cur) => (cur === card.id ? null : cur));
+                      }}
+                      onClick={() => onSelectProduct(p.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectProduct(p.id);
+                        }
+                      }}
+                    >
+                      <div className="sc-company-prod-top">
+                        <div className="sc-ic-head">
+                          <span className="sc-ic-ref">PRODUCT</span>
+                          {p.owners.length > 0 ? (
+                            <span className="sc-company-owner">
+                              {p.owners.map((o) => o.personName || o.actor).join(", ")}
+                            </span>
+                          ) : (
+                            <span className="sc-meta">
+                              {p.subsystemIds.length} {p.subsystemIds.length === 1 ? "area" : "areas"}
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="sc-area-name">{p.name}</h2>
+                        <p className="sc-area-summary sc-company-summary-clamp">
+                          {card.summary || "Open product schematic"}
+                        </p>
+                      </div>
+
+                      {topSubs.length > 0 && (
+                        <div
+                          className="sc-mini-sub-grid"
+                          data-testid="ic-company-product-subsystems"
+                          style={{ gridTemplateColumns: `repeat(${miniCols}, minmax(0, 1fr))` }}
+                        >
+                          {topSubs.map((sub) => (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              className={`sc-mini-sub is-${sub.state}`}
+                              data-testid="ic-company-mini-subsystem"
+                              data-subsystem-name={sub.name}
+                              title={`${sub.name} (${subStateLabel(sub.state)}) — open circuit`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectSubsystem(sub.id);
+                              }}
+                            >
+                              <span className={`sc-dot ${subStateDot(sub.state)}`} />
+                              <span className="sc-mini-sub-name">{sub.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="sc-area-foot">
+                        <div className="sc-area-counts" data-testid="ic-product-health">
+                          {h.total > 0 ? (
+                            <span className="sc-health-line">
+                              <span className="sc-health-item is-done">{h.live} live</span>
+                              <span className="sc-health-sep">·</span>
+                              <span className="sc-health-item is-block">{h.choke} choke</span>
+                              <span className="sc-health-sep">·</span>
+                              <span className="sc-health-item">{h.open} open</span>
+                            </span>
+                          ) : (
+                            <span className="sc-pill">0 subsystems</span>
+                          )}
+                          {card.connectionCount > 0 && (
+                            <button
+                              type="button"
+                              className={`sc-conn-pill${selectedL0CardId === card.id ? " is-active" : ""}`}
+                              data-testid="ic-company-conn-badge"
+                              title={`Inspect ${card.connectionCount} cross-product ${card.connectionCount === 1 ? "connection" : "connections"}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedL0TraceId(null);
+                                setSelectedL0CardId((cur) => (cur === card.id ? null : card.id));
+                              }}
+                            >
+                              <ArrowLeftRight size={10} />
+                              {card.connectionCount}
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="sc-area-open"
+                          data-testid="ic-company-open-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectProduct(p.id);
+                          }}
+                        >
+                          OPEN <ArrowRight size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (card.cardKind === "subsystem" && card.subsystem) {
+                  const sub = card.subsystem;
+                  if (card.isBar) {
+                    return (
+                      <div
+                        key={card.id}
+                        role="button"
+                        tabIndex={0}
+                        className={`sc-area-card sc-company-bar is-${sub.state}${isDimmed ? " is-dimmed" : ""}${isFocused ? " is-focused" : ""}`}
+                        data-testid="ic-company-subsystem-bar"
+                        data-subsystem-name={sub.name}
+                        data-claim-target-id={sub.id}
+                        style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+                        onPointerEnter={(e) => {
+                          if (e.pointerType !== "touch" && !selectedL0CardId) setHoveredL0CardId(card.id);
+                        }}
+                        onPointerLeave={(e) => {
+                          if (e.pointerType !== "touch") setHoveredL0CardId((cur) => (cur === card.id ? null : cur));
+                        }}
+                        onClick={() => onSelectSubsystem(sub.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectSubsystem(sub.id);
+                          }
+                        }}
+                      >
+                        <div className="sc-company-bar-main">
+                          <div className="sc-company-bar-head">
+                            <span className="sc-ic-ref">{sub.ref || "SHARED"}</span>
+                            <h2 className="sc-area-name sc-company-bar-name">{sub.name}</h2>
+                            <span className="sc-meta">
+                              <span className={`sc-dot ${subStateDot(sub.state)}`} />
+                              <span>{subStateLabel(sub.state)}</span>
+                            </span>
+                          </div>
+                          {sub.summary && <p className="sc-company-bar-summary">{sub.summary}</p>}
+                        </div>
+                        <div className="sc-company-bar-right">
+                          {card.parentProduct && <span className="sc-pill">{card.parentProduct.name}</span>}
+                          {card.connectionCount > 0 && (
+                            <button
+                              type="button"
+                              className={`sc-conn-pill${selectedL0CardId === card.id ? " is-active" : ""}`}
+                              data-testid="ic-company-conn-badge"
+                              title={`Inspect ${card.connectionCount} cross-product ${card.connectionCount === 1 ? "connection" : "connections"}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedL0TraceId(null);
+                                setSelectedL0CardId((cur) => (cur === card.id ? null : card.id));
+                              }}
+                            >
+                              <ArrowLeftRight size={10} />
+                              {card.connectionCount}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="sc-area-open"
+                            data-testid="ic-company-circuit-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectSubsystem(sub.id);
+                            }}
+                          >
+                            CIRCUIT <ArrowRight size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={card.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`sc-area-card sc-company-sub is-${sub.state}${isDimmed ? " is-dimmed" : ""}${isFocused ? " is-focused" : ""}`}
+                      data-testid="ic-company-subsystem-card"
+                      data-subsystem-name={sub.name}
+                      data-claim-target-id={sub.id}
+                      style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType !== "touch" && !selectedL0CardId) setHoveredL0CardId(card.id);
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType !== "touch") setHoveredL0CardId((cur) => (cur === card.id ? null : cur));
+                      }}
+                      onClick={() => onSelectSubsystem(sub.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectSubsystem(sub.id);
+                        }
+                      }}
+                    >
+                      <div>
+                        <div className="sc-ic-head">
+                          <span className="sc-ic-ref">{sub.ref || "SHARED"}</span>
+                          <span className="sc-meta">
+                            <span className={`sc-dot ${subStateDot(sub.state)}`} />
+                            <span>{subStateLabel(sub.state)}</span>
+                          </span>
+                        </div>
+                        <h2 className="sc-area-name sc-company-sub-name">{sub.name}</h2>
+                        <p className="sc-area-summary sc-company-summary-clamp">{sub.summary}</p>
+                      </div>
+
+                      <div className="sc-area-foot">
+                        <div className="sc-area-counts">
+                          {card.parentProduct && (
+                            <span className="sc-pill">{card.parentProduct.name}</span>
+                          )}
+                          {card.connectionCount > 0 && (
+                            <button
+                              type="button"
+                              className={`sc-conn-pill${selectedL0CardId === card.id ? " is-active" : ""}`}
+                              data-testid="ic-company-conn-badge"
+                              title={`Inspect ${card.connectionCount} ${card.connectionCount === 1 ? "connection" : "connections"}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedL0TraceId(null);
+                                setSelectedL0CardId((cur) => (cur === card.id ? null : card.id));
+                              }}
+                            >
+                              <ArrowLeftRight size={10} />
+                              {card.connectionCount}
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="sc-area-open"
+                          data-testid="ic-company-circuit-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectSubsystem(sub.id);
+                          }}
+                        >
+                          CIRCUIT <ArrowRight size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return null;
+              })}
+            </>
+          )}
+
           {/* LEVEL 1 — PRODUCT BLOCK DIAGRAM */}
           {target.kind === "product" && product && l1 && (
             <>
@@ -885,7 +1411,6 @@ export function SchematicView({
                     .map((sid) => schematic.subsystemsById[sid]?.ref)
                     .filter(Boolean);
                   const prio = cardPriority(card);
-                  const initOwners = schematic.ownersByInitiative?.[card.id] ?? [];
                   const contribs = contributorsByGoal?.[card.id] ?? [];
                   const hasActiveJob = !!workingGoalIds?.has(card.id);
                   return (
@@ -931,16 +1456,9 @@ export function SchematicView({
                         </div>
                         <div className="sc-init-title">{card.title}</div>
                         <div className="sc-init-foot">
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            {initOwners.length > 0 && (
-                              <span className="sc-owner-pill" data-testid="ic-initiative-owner-pill">
-                                Owner: {initOwners.map((o) => o.personName || o.actor).join(", ")}
-                              </span>
-                            )}
-                            <span>
-                              {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
-                              {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
-                            </span>
+                          <span>
+                            {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
+                            {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
                           </span>
                           <span className="sc-area-open">
                             OPEN <ArrowRight size={11} />
@@ -1084,6 +1602,98 @@ export function SchematicView({
           onNavigateTarget={(tid, ttype) => onNavigateTarget?.(tid, ttype)}
           onDelete={(cl) => onDeleteClaim?.(cl)}
         />
+      )}
+
+      {/* Level 0 Flow / Connection Details Popover */}
+      {target.kind === "company" && l0 && (selectedL0Trace || (selectedL0CardId && l0.cardsById[selectedL0CardId])) && (
+        <aside
+          className="sc-flow-pop"
+          data-testid="ic-company-flow-popover"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="sc-flow-pop-head">
+            <div style={{ minWidth: 0 }}>
+              <span className="sc-ic-ref">
+                {selectedL0Trace
+                  ? `${selectedL0Trace.edgeCount} ${selectedL0Trace.edgeCount === 1 ? "FLOW" : "FLOWS"}`
+                  : `${selectedL0CardBundles.length} ${selectedL0CardBundles.length === 1 ? "CONNECTION" : "CONNECTIONS"}`}
+              </span>
+              <h3 className="sc-flow-pop-title">
+                {selectedL0Trace
+                  ? `${l0.cardsById[selectedL0Trace.from]?.name ?? l0.bands.find((b) => b.key === selectedL0Trace.from)?.label ?? selectedL0Trace.from} ${selectedL0Trace.bidirectional ? "↔" : "→"} ${l0.cardsById[selectedL0Trace.to]?.name ?? l0.bands.find((b) => b.key === selectedL0Trace.to)?.label ?? selectedL0Trace.to}`
+                  : l0.cardsById[selectedL0CardId!]!.name}
+              </h3>
+            </div>
+            <button
+              type="button"
+              className="sb-btn"
+              aria-label="Close flow details"
+              onClick={() => {
+                setSelectedL0TraceId(null);
+                setSelectedL0CardId(null);
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div className="sc-flow-pop-body">
+            {selectedL0Trace ? (
+              selectedL0Trace.details.map((d, idx) => (
+                <div key={`${d.fromSubId}-${d.toSubId}-${idx}`} className="sc-flow-row">
+                  <div className="sc-flow-row-top">
+                    <span className={`sc-dot ${d.kind === "live" ? "is-done" : "is-block"}`} />
+                    <span className="sc-flow-sig">{d.signal || "Connection"}</span>
+                  </div>
+                  <div className="sc-flow-endpoints">
+                    <button type="button" className="sc-flow-link" onClick={() => onSelectSubsystem(d.fromSubId)}>
+                      {d.fromSubName}
+                    </button>
+                    <span className="sc-flow-arrow">→</span>
+                    <button type="button" className="sc-flow-link" onClick={() => onSelectSubsystem(d.toSubId)}>
+                      {d.toSubName}
+                    </button>
+                  </div>
+                </div>
+              ))
+            ) : (
+              selectedL0CardBundles.map((bundle) => {
+                const partnerId = bundle.from === selectedL0CardId ? bundle.to : bundle.from;
+                const partner = l0.cardsById[partnerId];
+                return (
+                  <div key={bundle.id} className="sc-flow-group">
+                    <div className="sc-flow-group-head">
+                      <span className="sc-flow-group-partner">
+                        {bundle.bidirectional ? "↔" : bundle.from === selectedL0CardId ? "→" : "←"}{" "}
+                        {partner?.name ?? partnerId}
+                      </span>
+                      <span className="sc-pill">
+                        {bundle.edgeCount} {bundle.edgeCount === 1 ? "flow" : "flows"}
+                      </span>
+                    </div>
+                    {bundle.details.map((d, idx) => (
+                      <div key={`${d.fromSubId}-${d.toSubId}-${idx}`} className="sc-flow-row">
+                        <div className="sc-flow-row-top">
+                          <span className={`sc-dot ${d.kind === "live" ? "is-done" : "is-block"}`} />
+                          <span className="sc-flow-sig">{d.signal || "Connection"}</span>
+                        </div>
+                        <div className="sc-flow-endpoints">
+                          <button type="button" className="sc-flow-link" onClick={() => onSelectSubsystem(d.fromSubId)}>
+                            {d.fromSubName}
+                          </button>
+                          <span className="sc-flow-arrow">→</span>
+                          <button type="button" className="sc-flow-link" onClick={() => onSelectSubsystem(d.toSubId)}>
+                            {d.toSubName}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
       )}
 
       {/* Quiet bottom-right zoom pill */}

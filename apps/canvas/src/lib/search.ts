@@ -44,6 +44,16 @@ export function search(
   const hit = (t: string) => words.every((w) => t.toLowerCase().includes(w));
   const all: Array<Hit & { haystack: string }> = [];
   if (schematic) {
+    if (schematic.products.length > 0) {
+      all.push({
+        id: "__company__",
+        kind: "product",
+        text: "Company schematic",
+        card: null,
+        meta: `${schematic.products.length} ${schematic.products.length === 1 ? "product" : "products"}`,
+        haystack: "company schematic architecture map products overview",
+      });
+    }
     for (const p of schematic.products) {
       all.push({
         id: p.id,

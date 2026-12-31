@@ -85,6 +85,10 @@ export function boardKeyForGoal(goalId: string): string {
   return `goal:${goalId}`;
 }
 
+export function boardKeyForCompany(): string {
+  return "company";
+}
+
 export function boardKeyForProduct(productId: string): string {
   return `product:${productId}`;
 }

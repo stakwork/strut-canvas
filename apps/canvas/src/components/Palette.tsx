@@ -13,6 +13,7 @@ import type { Why } from "../lib/why";
 
 type BrowseEntry =
   | { kind: "home"; id: "__home__"; label: string; meta: string; active: boolean }
+  | { kind: "company"; id: "__company__"; label: string; meta: string; active: boolean }
   | { kind: "product"; id: string; label: string; meta: string; active: boolean }
   | { kind: "goal"; id: string; label: string; meta: string; active: boolean }
   | { kind: "hit"; id: string; label: string; meta: string; hit: Hit; active: boolean };
@@ -32,9 +33,11 @@ export function Palette({
   claims,
   goal,
   activeProductId,
+  activeCompany = false,
   recentGoals,
   close,
   onOpenHome,
+  onOpenCompany,
   onOpenGoal,
   pick,
   zIndex,
@@ -47,9 +50,11 @@ export function Palette({
   claims?: ClaimsData | null;
   goal: string | null;
   activeProductId?: string | null;
+  activeCompany?: boolean;
   recentGoals: string[];
   close: () => void;
   onOpenHome: () => void;
+  onOpenCompany?: () => void;
   onOpenGoal: (goalId: string) => void;
   pick: (hit: Hit) => void;
   zIndex?: number;
@@ -91,24 +96,34 @@ export function Palette({
             id: "__home__",
             label: "All initiatives",
             meta: String(plan.goals.length),
-            active: !goal && !activeProductId,
+            active: !goal && !activeProductId && !activeCompany,
           },
         ],
       },
     ];
 
     if (schematic && schematic.products.length > 0) {
-      out.push({
-        key: "products",
-        title: "Products",
-        testId: "ic-menu-products",
-        entries: schematic.products.map((p) => ({
+      const productEntries: BrowseEntry[] = [
+        {
+          kind: "company",
+          id: "__company__",
+          label: "Company schematic",
+          meta: `${schematic.products.length} ${schematic.products.length === 1 ? "product" : "products"}`,
+          active: activeCompany,
+        },
+        ...schematic.products.map((p) => ({
           kind: "product" as const,
           id: p.id,
           label: p.name,
           meta: `${p.subsystemIds.length} ${p.subsystemIds.length === 1 ? "subsystem" : "subsystems"}`,
           active: activeProductId === p.id,
         })),
+      ];
+      out.push({
+        key: "products",
+        title: "Products",
+        testId: "ic-menu-products",
+        entries: productEntries,
       });
     }
 
@@ -148,7 +163,7 @@ export function Palette({
     }
 
     return out;
-  }, [trimmed, plan, why, b, schematic, claims, goal, activeProductId, recentGoals]);
+  }, [trimmed, plan, why, b, schematic, claims, goal, activeProductId, activeCompany, recentGoals]);
 
   const flat = useMemo(() => groups.flatMap((g) => g.entries), [groups]);
 
@@ -163,6 +178,10 @@ export function Palette({
   const activate = (entry: BrowseEntry) => {
     if (entry.kind === "home") {
       onOpenHome();
+      return;
+    }
+    if (entry.kind === "company") {
+      onOpenCompany?.();
       return;
     }
     if (entry.kind === "product") {

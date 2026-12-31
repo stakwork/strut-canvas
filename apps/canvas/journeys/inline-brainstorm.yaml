@@ -1,4 +1,4 @@
-claim: A person starts a brainstorm inline on an initiative, adds and chooses an option in the full-canvas spatial view, creates the feature card on the map with lineage, and records an outcome review
+claim: A person starts a brainstorm inline on an initiative, adds and chooses an option in the brainstorm modal, creates the feature card on the map with lineage, and records an outcome review
 layer: app
 as: admin
 viewport: desktop
@@ -14,7 +14,7 @@ steps:
   - expect: { selector: ["[data-testid='ic-start-brainstorm-composer']"], text: ["Start brainstorm"], no_errors: true }
   - fill: { selector: "[data-testid='ic-start-brainstorm-input']", value: "How should admins sign in" }
   - tap: { selector: "[data-testid='ic-start-brainstorm-submit']" }
-  - expect: { selector: ["[data-testid='ic-brainstorm-spatial']", "[data-testid='ic-jamie']"], text: ["How should admins sign in?", "Back to map"], no_text: ["Downstream preview", "Create feature cards", "Add first option", "Draft with Jamie"], no_errors: true }
+  - expect: { selector: ["[data-testid='ic-brainstorm-modal']", "[data-testid='ic-brainstorm-spatial']", "[data-testid='ic-bs-modal-close']", "[data-testid='ic-jamie']"], text: ["How should admins sign in?"], no_text: ["Downstream preview", "Create feature cards", "Add first option", "Draft with Jamie"], no_errors: true }
   - tap: { selector: "[aria-label='Close']" }
   - tap: "+ Option"
   - expect: { selector: ["[data-testid='ic-bs-inline-option']"], text: ["New option", "Cancel", "Add option"], no_errors: true }

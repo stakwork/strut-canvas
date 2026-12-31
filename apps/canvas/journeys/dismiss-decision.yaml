@@ -31,7 +31,7 @@ steps:
   - expect: { selector: ["[data-testid='ic-bs-on-map']"], text: ["Local read cache", "Dismiss"], no_errors: true }
   - tap: { selector: "[data-testid^='ic-bs-dismiss-']" }
   - expect: { selector: ["[data-dismissed='true']", "[data-testid^='ic-bs-undo-dismiss-']"], text: ["Should we enable offline mode?", "Dismissed", "was decided", "Undo", "Local read cache"], no_errors: true }
-  - tap: { selector: "[data-testid='ic-bs-back-to-map']" }
+  - tap: { selector: "[data-testid='ic-bs-modal-close']" }
   - expect: { selector: ["[data-testid^='ic-bs-pill-'][data-dismissed='true']", "[data-testid^='ic-bs-pill-undo-']"], text: ["Dismissed", "Undo", "Local read cache"], no_errors: true }
   - tap: { selector: "[data-testid^='ic-bs-pill-undo-']" }
   - expect: { text: ["Decided · 1 on map", "Local read cache"], no_errors: true }

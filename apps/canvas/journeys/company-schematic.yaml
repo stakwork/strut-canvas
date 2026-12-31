@@ -1,0 +1,9 @@
+claim: A person opens the Company Schematic from the Boards menu or deep link, drills into a Product schematic, and returns via the Company breadcrumb
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: { app: ., input: { focus: company } }
+  - expect: { selector: ["[data-testid='ic-schematic-company-header']"], text: ["Company Schematic"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-schematic-back']" }
+  - expect: { text: ["All initiatives"], no_errors: true }

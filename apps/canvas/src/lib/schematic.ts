@@ -1,7 +1,7 @@
 // Pure data model and orthogonal schematic layout for Product & recursive Subsystem nodes.
 // Built strictly from real graph nodes (Product, Subsystem, Initiative) and real graph edges
 // (CONTAINS, FLOWS_TO, BUILDS, HAS_INITIATIVE, DEPENDS_ON) — zero JSON blobs, zero title matching.
-import { progress, type Card, type Plan, type RawEdge, type RawNode } from "./plan";
+import { progress, type Card, type Plan, type RawEdge, type RawNode } from "./plan.ts";
 
 export type SubsystemState = "live" | "choke" | "open";
 export type TraceKind = "live" | "manual" | "open";
@@ -53,6 +53,9 @@ export interface ProductNode {
   tagline: string;
   mission: string;
   status: string;
+  layer: string | null;
+  layerOrder: number | null;
+  order: number | null;
   workspaces: string[];
   subsystemIds: string[];
   initiativeIds: string[];
@@ -68,6 +71,8 @@ export interface SubsystemNode {
   col: number;
   row: number;
   order: number;
+  featuredLayer: string | null;
+  featuredLayerOrder: number | null;
   parentId: string | null;
   parentKind: "product" | "subsystem" | null;
   childIds: string[];
@@ -164,6 +169,9 @@ export function buildSchematic(
       tagline: propStr(n, "tagline"),
       mission: propStr(n, "mission") || propStr(n, "description"),
       status: propStr(n, "status") || "active",
+      layer: propStr(n, "layer") || null,
+      layerOrder: propNum(n, "layer_order"),
+      order: propNum(n, "order"),
       workspaces,
       subsystemIds: [],
       initiativeIds: [],
@@ -195,6 +203,8 @@ export function buildSchematic(
       col,
       row,
       order,
+      featuredLayer: propStr(n, "featured_layer") || null,
+      featuredLayerOrder: propNum(n, "featured_layer_order"),
       parentId: null,
       parentKind: null,
       childIds: [],
@@ -833,3 +843,1175 @@ export function layoutSubsystemCircuit(subsystem: SubsystemNode, data: Schematic
     openCount: children.filter((c) => c.state === "open").length,
   };
 }
+
+export interface SubsystemHealthCounts {
+  live: number;
+  choke: number;
+  open: number;
+  total: number;
+}
+
+/** Recursively count live / choke / open Subsystems contained by a Product. */
+export function productSubsystemHealth(data: SchematicData, productId: string): SubsystemHealthCounts {
+  const product = data.productsById[productId];
+  if (!product) return { live: 0, choke: 0, open: 0, total: 0 };
+  const seen = new Set<string>();
+  let live = 0;
+  let choke = 0;
+  let open = 0;
+  const walk = (sid: string) => {
+    if (seen.has(sid)) return;
+    seen.add(sid);
+    const s = data.subsystemsById[sid];
+    if (!s) return;
+    if (s.state === "live") live += 1;
+    else if (s.state === "choke") choke += 1;
+    else open += 1;
+    for (const cid of s.childIds) walk(cid);
+  };
+  for (const sid of product.subsystemIds) walk(sid);
+  return { live, choke, open, total: live + choke + open };
+}
+
+export interface CompanyCardBox {
+  id: string;
+  cardKind: "product" | "subsystem";
+  name: string;
+  summary: string;
+  order: number;
+  bandKey: string;
+  bandIndex: number;
+  bandRowIndex: number;
+  row: number;
+  col: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  isBar?: boolean;
+  product?: ProductNode;
+  health?: SubsystemHealthCounts;
+  topSubsystems?: SubsystemNode[];
+  subsystem?: SubsystemNode;
+  parentProduct?: ProductNode | null;
+  connectionCount: number;
+  hiddenConnectionCount: number;
+}
+
+export interface CompanyBandBox {
+  key: string;
+  label: string;
+  isFallback: boolean;
+  isFoundation: boolean;
+  minOrder: number;
+  rowIndex: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cards: CompanyCardBox[];
+}
+
+export interface CompanyFlowDetail {
+  fromSubId: string;
+  fromSubName: string;
+  toSubId: string;
+  toSubName: string;
+  fromCardId: string;
+  toCardId: string;
+  signal: string;
+  kind: TraceKind;
+}
+
+export interface CompanyFlowEdge {
+  id: string;
+  from: string;
+  to: string;
+  signal: string;
+  signals: string[];
+  details: CompanyFlowDetail[];
+  kind: TraceKind;
+  edgeCount: number;
+}
+
+export interface CompanyFlowBundle {
+  id: string;
+  a: string;
+  b: string;
+  from: string;
+  to: string;
+  bidirectional: boolean;
+  signal: string;
+  signals: string[];
+  details: CompanyFlowDetail[];
+  kind: TraceKind;
+  edgeCount: number;
+  inDefaultView: boolean;
+  rowSpan: number;
+}
+
+export interface CompanyTrace extends OrthoTrace {
+  from: string;
+  to: string;
+  bidirectional?: boolean;
+  signals: string[];
+  details: CompanyFlowDetail[];
+  edgeCount: number;
+  tier: "default" | "band" | "detail";
+  cardIds: string[];
+}
+
+export interface CompanySchematicLayout {
+  bands: CompanyBandBox[];
+  cards: CompanyCardBox[];
+  cardsById: Record<string, CompanyCardBox>;
+  flows: CompanyFlowEdge[];
+  bundles: CompanyFlowBundle[];
+  traces: CompanyTrace[];
+  detailTraces: CompanyTrace[];
+  worldW: number;
+  worldH: number;
+  productCount: number;
+  pinnedCount: number;
+  health: SubsystemHealthCounts;
+}
+
+const L0_PRODUCT_MIN_W = 360;
+const L0_PRODUCT_SINGLE_MAX_W = 640;
+const L0_PRODUCT_BASE_H = 158;
+const L0_MINI_H = 44;
+const L0_MINI_GAP = 8;
+const L0_SUB_W = 248;
+const L0_SUB_H = 152;
+const L0_BAR_H = 82;
+const L0_PRODUCT_GAP_X = 128;
+const L0_SUB_GAP_X = 20;
+const L0_SIDE_BAND_GAP_X = 128;
+const L0_CARD_GAP_Y = 24;
+const L0_BAND_PAD_X = 26;
+const L0_SIDE_BAND_PAD_X = 22;
+const L0_BAND_PAD_TOP = 32;
+const L0_BAND_PAD_BOTTOM = 22;
+const L0_BAND_GAP_Y = 92;
+const L0_MAX_COLS = 5;
+const L0_MIN_WORLD_W = 1340;
+
+/** Resolve the Level 0 card id that represents a Subsystem: the closest pinned
+ *  ancestor (or itself) on Level 0, falling back to its root Product. */
+function level0OwnerOfSubsystem(
+  data: SchematicData,
+  subsystemId: string,
+  featuredIds: ReadonlySet<string>,
+): string | null {
+  const seen = new Set<string>();
+  let cur: SubsystemNode | undefined = data.subsystemsById[subsystemId];
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (featuredIds.has(cur.id)) return cur.id;
+    if (cur.parentKind === "product" && cur.parentId) {
+      return data.productsById[cur.parentId]?.id ?? null;
+    }
+    cur = cur.parentId ? data.subsystemsById[cur.parentId] : undefined;
+  }
+  return null;
+}
+
+function combineFlowKinds(kinds: readonly TraceKind[]): TraceKind {
+  if (kinds.length === 0) return "live";
+  const allLive = kinds.every((k) => k === "live");
+  if (allLive) return "live";
+  const allOpen = kinds.every((k) => k === "open");
+  if (allOpen) return "open";
+  return "manual";
+}
+
+function summarizeSignals(signals: readonly string[], maxItems = 1): string {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const s of signals) {
+    const t = s.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(t);
+    }
+  }
+  if (unique.length === 0) return "";
+  if (unique.length <= maxItems) return unique.join(" · ");
+  const head = unique.slice(0, maxItems).join(" · ");
+  return `${head} · +${unique.length - maxItems}`;
+}
+
+function productCardHeight(topSubCount: number): number {
+  if (topSubCount <= 0) return L0_PRODUCT_BASE_H;
+  const cols = topSubCount <= 1 ? 1 : topSubCount <= 4 ? 2 : 3;
+  const rows = Math.ceil(topSubCount / cols);
+  return L0_PRODUCT_BASE_H + 10 + rows * L0_MINI_H + (rows - 1) * L0_MINI_GAP;
+}
+
+/** Check whether two cards in the same visual row are horizontally adjacent with room for a label. */
+function areHorizontallyAdjacent(
+  a: CompanyCardBox,
+  b: CompanyCardBox,
+  allCards: readonly CompanyCardBox[],
+): { adjacent: boolean; gap: number; left: CompanyCardBox; right: CompanyCardBox } {
+  const left = a.x <= b.x ? a : b;
+  const right = a.x <= b.x ? b : a;
+  if (a.bandRowIndex !== b.bandRowIndex || Math.abs(a.y - b.y) > 40) {
+    return { adjacent: false, gap: 0, left, right };
+  }
+  const gap = right.x - (left.x + left.w);
+  if (gap < 64) return { adjacent: false, gap, left, right };
+  // Ensure no other card lies horizontally between left and right on the same row.
+  const blocked = allCards.some(
+    (c) =>
+      c.id !== left.id &&
+      c.id !== right.id &&
+      c.bandRowIndex === left.bandRowIndex &&
+      c.x >= left.x + left.w - 4 &&
+      c.x + c.w <= right.x + 4,
+  );
+  return { adjacent: !blocked, gap, left, right };
+}
+
+/** Route bundled Level 0 flows into calm default traces + non-crossing detail traces. */
+function routeCompanyBundles(
+  bundles: CompanyFlowBundle[],
+  bands: CompanyBandBox[],
+  cards: CompanyCardBox[],
+  byId: Record<string, CompanyCardBox>,
+  worldW: number,
+  worldBottomY: number,
+): { traces: CompanyTrace[]; detailTraces: CompanyTrace[] } {
+  const bandsByRow = new Map<number, CompanyBandBox[]>();
+  for (const b of bands) {
+    let arr = bandsByRow.get(b.rowIndex);
+    if (!arr) {
+      arr = [];
+      bandsByRow.set(b.rowIndex, arr);
+    }
+    arr.push(b);
+  }
+  const foundationBand = bands.find((b) => b.isFoundation) ?? null;
+  const foundationCardIds = new Set(foundationBand ? foundationBand.cards.map((c) => c.id) : []);
+
+  const traces: CompanyTrace[] = [];
+  const detailTraces: CompanyTrace[] = [];
+
+  // Track which upper cards receive aggregated foundation band connectors in the default view.
+  const foundationToUpper = new Map<
+    string,
+    {
+      upperCard: CompanyCardBox;
+      details: CompanyFlowDetail[];
+      signals: string[];
+      kinds: TraceKind[];
+      hasUp: boolean;
+      hasDown: boolean;
+      cardIds: Set<string>;
+      edgeCount: number;
+    }
+  >();
+
+  // Collect adjacent-row non-bar, non-foundation bundles for channel staggering.
+  const adjRowNormal: CompanyFlowBundle[] = [];
+  const detailOnlyBundles: CompanyFlowBundle[] = [];
+
+  for (const b of bundles) {
+    const ca = byId[b.from];
+    const cb = byId[b.to];
+    if (!ca || !cb || ca.id === cb.id) continue;
+
+    const aIsFound = foundationCardIds.has(ca.id);
+    const bIsFound = foundationCardIds.has(cb.id);
+    const touchesFoundation = aIsFound || bIsFound;
+
+    // 1. Same-row horizontally adjacent with generous gap -> calm horizontal arrow.
+    if (ca.bandRowIndex === cb.bandRowIndex) {
+      const horiz = areHorizontallyAdjacent(ca, cb, cards);
+      if (horiz.adjacent && !touchesFoundation) {
+        const goRight = cb.x >= ca.x;
+        const y = Math.round((ca.y + ca.h / 2 + cb.y + cb.h / 2) / 2);
+        const startInset = b.bidirectional ? 6 : 0;
+        const endInset = 6;
+        const x1 = goRight ? ca.x + ca.w + startInset : ca.x - startInset;
+        const x2 = goRight ? cb.x - endInset : cb.x + cb.w + endInset;
+        const trace: CompanyTrace = {
+          id: b.id,
+          from: b.from,
+          to: b.to,
+          bidirectional: b.bidirectional,
+          d: `M ${x1} ${y} H ${x2}`,
+          x1,
+          y1: y,
+          x2,
+          y2: y,
+          midX: Math.round((x1 + x2) / 2),
+          midY: y,
+          horizontal: true,
+          signal: b.signal,
+          signals: b.signals,
+          details: b.details,
+          kind: b.kind,
+          edgeCount: b.edgeCount,
+          tier: "default",
+          cardIds: [ca.id, cb.id],
+        };
+        b.inDefaultView = true;
+        traces.push(trace);
+        continue;
+      }
+      detailOnlyBundles.push(b);
+      continue;
+    }
+
+    // 2. Adjacent-row bundles (rowSpan === 1)
+    if (b.rowSpan === 1) {
+      // 2a. Foundation band -> row directly above: aggregate into calm band-level connector per upper card,
+      //     and keep individual card-to-card trace in detailTraces for hover/click!
+      if (touchesFoundation && foundationBand) {
+        const upperCard = aIsFound ? cb : ca;
+        const foundCard = aIsFound ? ca : cb;
+        let bucket = foundationToUpper.get(upperCard.id);
+        if (!bucket) {
+          bucket = {
+            upperCard,
+            details: [],
+            signals: [],
+            kinds: [],
+            hasUp: false,
+            hasDown: false,
+            cardIds: new Set([upperCard.id]),
+            edgeCount: 0,
+          };
+          foundationToUpper.set(upperCard.id, bucket);
+        }
+        bucket.cardIds.add(foundCard.id);
+        bucket.details.push(...b.details);
+        bucket.signals.push(...b.signals);
+        bucket.kinds.push(b.kind);
+        bucket.edgeCount += b.edgeCount;
+        if (b.bidirectional) {
+          bucket.hasUp = true;
+          bucket.hasDown = true;
+        } else if (b.from === foundCard.id) {
+          bucket.hasUp = true;
+        } else {
+          bucket.hasDown = true;
+        }
+        detailOnlyBundles.push(b);
+        continue;
+      }
+
+      // 2b. One side is a full-width connector bar -> pure straight vertical line aligned with partner center X!
+      if (ca.isBar || cb.isBar) {
+        const bar = ca.isBar ? ca : cb;
+        const other = ca.isBar ? cb : ca;
+        const goDown = cb.bandRowIndex > ca.bandRowIndex;
+        const rawX = Math.round(other.x + other.w / 2);
+        const x = Math.max(bar.x + 48, Math.min(bar.x + bar.w - 48, rawX));
+        const startInset = b.bidirectional ? 6 : 0;
+        const endInset = 6;
+        const y1 = goDown ? ca.y + ca.h + startInset : ca.y - startInset;
+        const y2 = goDown ? cb.y - endInset : cb.y + cb.h + endInset;
+        const trace: CompanyTrace = {
+          id: b.id,
+          from: b.from,
+          to: b.to,
+          bidirectional: b.bidirectional,
+          d: `M ${x} ${y1} V ${y2}`,
+          x1: x,
+          y1,
+          x2: x,
+          y2,
+          midX: x,
+          midY: Math.round((y1 + y2) / 2),
+          horizontal: false,
+          signal: b.signal,
+          signals: b.signals,
+          details: b.details,
+          kind: b.kind,
+          edgeCount: b.edgeCount,
+          tier: "default",
+          cardIds: [ca.id, cb.id],
+        };
+        b.inDefaultView = true;
+        traces.push(trace);
+        continue;
+      }
+
+      // 2c. General adjacent-row card-to-card
+      b.inDefaultView = true;
+      adjRowNormal.push(b);
+      continue;
+    }
+
+    // 3. Skip-row bundles (rowSpan >= 2) -> keep default view calm, reveal cleanly via outer gutters on hover/select.
+    detailOnlyBundles.push(b);
+  }
+
+  // Emit aggregated foundation band-level connectors (straight vertical lines from foundation band top to each upper card)
+  if (foundationBand) {
+    for (const [upperId, bucket] of foundationToUpper) {
+      const u = bucket.upperCard;
+      const x = Math.round(u.x + u.w / 2);
+      const bidir = bucket.hasUp && bucket.hasDown;
+      const upFromFound = bucket.hasUp || !bucket.hasDown;
+      const startInset = bidir ? 6 : 0;
+      const endInset = 6;
+      const y1 = upFromFound ? foundationBand.y - startInset : u.y + u.h + startInset;
+      const y2 = upFromFound ? u.y + u.h + endInset : foundationBand.y - endInset;
+      traces.push({
+        id: `l0-band-${foundationBand.key}-${upperId}`,
+        from: upFromFound ? foundationBand.key : upperId,
+        to: upFromFound ? upperId : foundationBand.key,
+        bidirectional: bidir,
+        d: `M ${x} ${y1} V ${y2}`,
+        x1: x,
+        y1,
+        x2: x,
+        y2,
+        midX: x,
+        midY: Math.round((y1 + y2) / 2),
+        horizontal: false,
+        signal: summarizeSignals(bucket.signals, 1),
+        signals: bucket.signals,
+        details: bucket.details,
+        kind: combineFlowKinds(bucket.kinds),
+        edgeCount: bucket.edgeCount,
+        tier: "band",
+        cardIds: [...bucket.cardIds],
+      });
+    }
+  }
+
+  // Route general adjacent-row bundles strictly inside the inter-row gap (zero card crossings).
+  const gapBuckets = new Map<number, CompanyFlowBundle[]>();
+  for (const b of adjRowNormal) {
+    const ch = Math.min(byId[b.from]!.bandRowIndex, byId[b.to]!.bandRowIndex);
+    let arr = gapBuckets.get(ch);
+    if (!arr) {
+      arr = [];
+      gapBuckets.set(ch, arr);
+    }
+    arr.push(b);
+  }
+  for (const [ch, list] of gapBuckets) {
+    const upperBands = bandsByRow.get(ch) ?? [];
+    const lowerBands = bandsByRow.get(ch + 1) ?? [];
+    const gapTop = upperBands.reduce((m, band) => Math.max(m, band.y + band.h), 0);
+    const gapBottom = lowerBands.reduce((m, band) => Math.min(m, band.y), Number.POSITIVE_INFINITY);
+    const usableBottom = Number.isFinite(gapBottom) ? gapBottom : gapTop + L0_BAND_GAP_Y;
+    list.forEach((b, idx) => {
+      const ca = byId[b.from]!;
+      const cb = byId[b.to]!;
+      const goDown = cb.bandRowIndex > ca.bandRowIndex;
+      const startInset = b.bidirectional ? 6 : 0;
+      const endInset = 6;
+      const x1 = Math.round(ca.x + ca.w / 2);
+      const x2 = Math.round(cb.x + cb.w / 2);
+      const y1 = goDown ? ca.y + ca.h + startInset : ca.y - startInset;
+      const y2 = goDown ? cb.y - endInset : cb.y + cb.h + endInset;
+      if (Math.abs(x1 - x2) < 6) {
+        traces.push({
+          id: b.id,
+          from: b.from,
+          to: b.to,
+          bidirectional: b.bidirectional,
+          d: `M ${x1} ${y1} V ${y2}`,
+          x1,
+          y1,
+          x2: x1,
+          y2,
+          midX: x1,
+          midY: Math.round((y1 + y2) / 2),
+          horizontal: false,
+          signal: b.signal,
+          signals: b.signals,
+          details: b.details,
+          kind: b.kind,
+          edgeCount: b.edgeCount,
+          tier: "default",
+          cardIds: [ca.id, cb.id],
+        });
+      } else {
+        const step = list.length <= 2 ? 20 : 14;
+        const offset = list.length === 1 ? 0 : Math.round((idx - (list.length - 1) / 2) * step);
+        const midY = Math.max(gapTop + 14, Math.min(usableBottom - 14, Math.round((gapTop + usableBottom) / 2 + offset)));
+        traces.push({
+          id: b.id,
+          from: b.from,
+          to: b.to,
+          bidirectional: b.bidirectional,
+          d: `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`,
+          x1,
+          y1,
+          x2,
+          y2,
+          midX: Math.round((x1 + x2) / 2),
+          midY,
+          horizontal: true,
+          signal: b.signal,
+          signals: b.signals,
+          details: b.details,
+          kind: b.kind,
+          edgeCount: b.edgeCount,
+          tier: "default",
+          cardIds: [ca.id, cb.id],
+        });
+      }
+    });
+  }
+
+  // Route detail-only bundles (revealed on card hover/select) with GUARANTEED zero card crossings:
+  // - Same-row dense cards: shallow bus below the band.
+  // - Adjacent-row foundation->upper: cleanly through the inter-row gap.
+  // - Skip-row (rowSpan >= 2): cleanly via left/right outer gutters outside [0, worldW].
+  let leftGutterIdx = 0;
+  let rightGutterIdx = 0;
+  let foundGapIdx = 0;
+  let sameRowBelowIdx = 0;
+
+  const isOuterCardOnSide = (card: CompanyCardBox, side: "left" | "right"): boolean => {
+    const rowCards = cards.filter((c) => c.bandRowIndex === card.bandRowIndex);
+    if (side === "left") {
+      return rowCards.every((c) => c.id === card.id || c.x >= card.x + card.w - 4);
+    }
+    return rowCards.every((c) => c.id === card.id || c.x + c.w <= card.x + 4);
+  };
+
+  for (const b of detailOnlyBundles) {
+    const ca = byId[b.from]!;
+    const cb = byId[b.to]!;
+    const startInset = b.bidirectional ? 6 : 0;
+    const endInset = 6;
+
+    // Same-row dense cards (e.g. two cards in Connect): route in bottom gutter below the row.
+    if (ca.bandRowIndex === cb.bandRowIndex) {
+      const rowBands = bandsByRow.get(ca.bandRowIndex) ?? [];
+      const rowBottom = rowBands.reduce((m, band) => Math.max(m, band.y + band.h), Math.max(ca.y + ca.h, cb.y + cb.h));
+      const busY = Math.round(rowBottom + 18 + sameRowBelowIdx * 20);
+      sameRowBelowIdx += 1;
+      const x1 = Math.round(ca.x + ca.w / 2);
+      const x2 = Math.round(cb.x + cb.w / 2);
+      const y1 = ca.y + ca.h + startInset;
+      const y2 = cb.y + cb.h + endInset;
+      detailTraces.push({
+        id: `detail-${b.id}`,
+        from: b.from,
+        to: b.to,
+        bidirectional: b.bidirectional,
+        d: `M ${x1} ${y1} V ${busY} H ${x2} V ${y2}`,
+        x1,
+        y1,
+        x2,
+        y2,
+        midX: Math.round((x1 + x2) / 2),
+        midY: busY,
+        horizontal: true,
+        signal: b.signal,
+        signals: b.signals,
+        details: b.details,
+        kind: b.kind,
+        edgeCount: b.edgeCount,
+        tier: "detail",
+        cardIds: [ca.id, cb.id],
+      });
+      continue;
+    }
+
+    // Adjacent-row foundation card <-> upper card: route strictly inside the inter-row gap.
+    if (b.rowSpan === 1) {
+      const upper = ca.bandRowIndex < cb.bandRowIndex ? ca : cb;
+      const lower = ca.bandRowIndex < cb.bandRowIndex ? cb : ca;
+      const upperBands = bandsByRow.get(upper.bandRowIndex) ?? [];
+      const lowerBands = bandsByRow.get(lower.bandRowIndex) ?? [];
+      const gapTop = upperBands.reduce((m, band) => Math.max(m, band.y + band.h), upper.y + upper.h);
+      const gapBottom = lowerBands.reduce((m, band) => Math.min(m, band.y), lower.y);
+      const midY = Math.max(
+        gapTop + 12,
+        Math.min(gapBottom - 12, Math.round(gapTop + 16 + (foundGapIdx % 4) * 14)),
+      );
+      foundGapIdx += 1;
+      const goDown = cb.bandRowIndex > ca.bandRowIndex;
+      const x1 = Math.round(ca.x + ca.w / 2);
+      const x2 = Math.round(cb.x + cb.w / 2);
+      const y1 = goDown ? ca.y + ca.h + startInset : ca.y - startInset;
+      const y2 = goDown ? cb.y - endInset : cb.y + cb.h + endInset;
+      const d = Math.abs(x1 - x2) < 6 ? `M ${x1} ${y1} V ${y2}` : `M ${x1} ${y1} V ${midY} H ${x2} V ${y2}`;
+      detailTraces.push({
+        id: `detail-${b.id}`,
+        from: b.from,
+        to: b.to,
+        bidirectional: b.bidirectional,
+        d,
+        x1,
+        y1,
+        x2,
+        y2,
+        midX: Math.round((x1 + x2) / 2),
+        midY,
+        horizontal: Math.abs(x1 - x2) >= 6,
+        signal: b.signal,
+        signals: b.signals,
+        details: b.details,
+        kind: b.kind,
+        edgeCount: b.edgeCount,
+        tier: "detail",
+        cardIds: [ca.id, cb.id],
+      });
+      continue;
+    }
+
+    // Skip-row (rowSpan >= 2): route via nearest outer side gutter (left < 0 or right > worldW) so it NEVER crosses any card.
+    const avgCenterX = (ca.x + ca.w / 2 + cb.x + cb.w / 2) / 2;
+    const side: "left" | "right" = avgCenterX <= worldW / 2 ? "left" : "right";
+    const gutterX =
+      side === "left"
+        ? -26 - leftGutterIdx++ * 20
+        : worldW + 26 + rightGutterIdx++ * 20;
+
+    // Build path from ca to gutterX, vertically along gutterX, then into cb.
+    const exitToGutter = (card: CompanyCardBox, inset: number): { sx: number; sy: number; toGutter: string; gutterY: number } => {
+      if (isOuterCardOnSide(card, side)) {
+        const sx = side === "left" ? card.x - inset : card.x + card.w + inset;
+        const sy = Math.round(card.y + card.h / 2);
+        return { sx, sy, toGutter: `H ${gutterX}`, gutterY: sy };
+      }
+      // Interior card: exit vertically into its own empty gap (bottom gutter if last row, else gap above).
+      const rowBands = bandsByRow.get(card.bandRowIndex) ?? [];
+      const isLastRow = card.bandRowIndex === Math.max(...bands.map((bb) => bb.rowIndex));
+      const sx = Math.round(card.x + card.w / 2);
+      if (isLastRow) {
+        const sy = card.y + card.h + inset;
+        const laneY = Math.round(worldBottomY + 14 + ((leftGutterIdx + rightGutterIdx) % 4) * 14);
+        return { sx, sy, toGutter: `V ${laneY} H ${gutterX}`, gutterY: laneY };
+      }
+      const bandTop = rowBands.reduce((m, band) => Math.min(m, band.y), card.y);
+      const sy = card.y - inset;
+      const laneY = Math.round(bandTop - 16);
+      return { sx, sy, toGutter: `V ${laneY} H ${gutterX}`, gutterY: laneY };
+    };
+
+    const enterFromGutter = (card: CompanyCardBox, inset: number): { ex: number; ey: number; fromGutter: string; gutterY: number } => {
+      if (isOuterCardOnSide(card, side)) {
+        const ex = side === "left" ? card.x - inset : card.x + card.w + inset;
+        const ey = Math.round(card.y + card.h / 2);
+        return { ex, ey, fromGutter: `V ${ey} H ${ex}`, gutterY: ey };
+      }
+      const rowBands = bandsByRow.get(card.bandRowIndex) ?? [];
+      const isLastRow = card.bandRowIndex === Math.max(...bands.map((bb) => bb.rowIndex));
+      const ex = Math.round(card.x + card.w / 2);
+      if (isLastRow) {
+        const ey = card.y + card.h + inset;
+        const laneY = Math.round(worldBottomY + 14 + ((leftGutterIdx + rightGutterIdx) % 4) * 14);
+        return { ex, ey, fromGutter: `V ${laneY} H ${ex} V ${ey}`, gutterY: laneY };
+      }
+      const bandTop = rowBands.reduce((m, band) => Math.min(m, band.y), card.y);
+      const ey = card.y - inset;
+      const laneY = Math.round(bandTop - 16);
+      return { ex, ey, fromGutter: `V ${laneY} H ${ex} V ${ey}`, gutterY: laneY };
+    };
+
+    const start = exitToGutter(ca, startInset);
+    const end = enterFromGutter(cb, endInset);
+    const d = `M ${start.sx} ${start.sy} ${start.toGutter} ${end.fromGutter}`;
+    detailTraces.push({
+      id: `detail-${b.id}`,
+      from: b.from,
+      to: b.to,
+      bidirectional: b.bidirectional,
+      d,
+      x1: start.sx,
+      y1: start.sy,
+      x2: end.ex,
+      y2: end.ey,
+      midX: gutterX,
+      midY: Math.round((start.gutterY + end.gutterY) / 2),
+      horizontal: false,
+      signal: b.signal,
+      signals: b.signals,
+      details: b.details,
+      kind: b.kind,
+      edgeCount: b.edgeCount,
+      tier: "detail",
+      cardIds: [ca.id, cb.id],
+    });
+  }
+
+  return { traces, detailTraces };
+}
+
+/** Build the 100% generic, graph-driven Level 0 Company Schematic layout.
+ *  Zero hardcoded band or product names:
+ *  - Bands come strictly from Product.layer and Subsystem.featured_layer.
+ *  - Bands sharing the same finite layer_order / featured_layer_order sit side by side in one row.
+ *  - A middle single-item subsystem band renders as a full-width horizontal connector bar.
+ *  - Product cards embed their top-level Subsystem areas as clickable mini-blocks.
+ *  - Cross-card FLOWS_TO edges are bundled per pair (with bidirectional merging) and routed without crossing any card. */
+export function layoutCompanySchematic(
+  data: SchematicData,
+  _plan: Plan,
+  measuredHeaderH?: number,
+): CompanySchematicLayout {
+  const fallbackHeaderH = 112;
+  const headerH = measuredHeaderH && measuredHeaderH > 0 ? measuredHeaderH : fallbackHeaderH;
+
+  interface PendingCard {
+    id: string;
+    cardKind: "product" | "subsystem";
+    name: string;
+    summary: string;
+    order: number;
+    bandName: string | null;
+    bandOrder: number | null;
+    product?: ProductNode;
+    health?: SubsystemHealthCounts;
+    topSubsystems?: SubsystemNode[];
+    subsystem?: SubsystemNode;
+    parentProduct?: ProductNode | null;
+  }
+
+  const pending: PendingCard[] = [];
+  const featuredIds = new Set<string>();
+
+  for (const p of data.products) {
+    const topSubsystems = p.subsystemIds
+      .map((sid) => data.subsystemsById[sid])
+      .filter((s): s is SubsystemNode => Boolean(s));
+    pending.push({
+      id: p.id,
+      cardKind: "product",
+      name: p.name,
+      summary: p.tagline || p.mission,
+      order: p.order ?? 999,
+      bandName: p.layer?.trim() || null,
+      bandOrder: p.layerOrder,
+      product: p,
+      health: productSubsystemHealth(data, p.id),
+      topSubsystems,
+    });
+  }
+
+  for (const s of data.subsystems) {
+    const fl = s.featuredLayer?.trim() || null;
+    if (!fl) continue;
+    featuredIds.add(s.id);
+    pending.push({
+      id: s.id,
+      cardKind: "subsystem",
+      name: s.name,
+      summary: s.summary,
+      order: s.order,
+      bandName: fl,
+      bandOrder: s.featuredLayerOrder,
+      subsystem: s,
+      parentProduct: productOfSubsystem(data, s.id),
+    });
+  }
+
+  // Group into explicit bands (case-insensitive key, preserving first display casing) + optional unlayered fallback band.
+  interface BandSpec {
+    key: string;
+    label: string;
+    isFallback: boolean;
+    minOrder: number;
+    minItemOrder: number;
+    items: PendingCard[];
+  }
+
+  const explicitMap = new Map<string, BandSpec>();
+  const unlayered: PendingCard[] = [];
+
+  for (const item of pending) {
+    if (!item.bandName) {
+      unlayered.push(item);
+      continue;
+    }
+    const key = item.bandName.toLowerCase();
+    let bucket = explicitMap.get(key);
+    if (!bucket) {
+      bucket = {
+        key,
+        label: item.bandName,
+        isFallback: false,
+        minOrder: Number.POSITIVE_INFINITY,
+        minItemOrder: Number.POSITIVE_INFINITY,
+        items: [],
+      };
+      explicitMap.set(key, bucket);
+    }
+    if (item.bandOrder !== null && item.bandOrder < bucket.minOrder) {
+      bucket.minOrder = item.bandOrder;
+    }
+    if (item.order < bucket.minItemOrder) {
+      bucket.minItemOrder = item.order;
+    }
+    bucket.items.push(item);
+  }
+
+  const sortedExplicit = [...explicitMap.values()].sort((a, b) => {
+    if (a.minOrder !== b.minOrder) return a.minOrder - b.minOrder;
+    if (a.minItemOrder !== b.minItemOrder) return a.minItemOrder - b.minItemOrder;
+    return a.label.localeCompare(b.label);
+  });
+
+  // Group bands with the SAME finite minOrder into side-by-side BandRows!
+  // Bands with omitted layer_order (Infinity) stay in their own individual rows sorted alphabetically.
+  const bandRows: BandSpec[][] = [];
+  for (const spec of sortedExplicit) {
+    spec.items.sort((a, bItem) => {
+      if (a.order !== bItem.order) return a.order - bItem.order;
+      return a.name.localeCompare(bItem.name);
+    });
+    const prevRow = bandRows[bandRows.length - 1];
+    if (
+      Number.isFinite(spec.minOrder) &&
+      prevRow &&
+      prevRow.length > 0 &&
+      prevRow[0]!.minOrder === spec.minOrder
+    ) {
+      prevRow.push(spec);
+    } else {
+      bandRows.push([spec]);
+    }
+  }
+
+  if (unlayered.length > 0) {
+    unlayered.sort((a, bItem) => {
+      if (a.order !== bItem.order) return a.order - bItem.order;
+      return a.name.localeCompare(bItem.name);
+    });
+    bandRows.push([
+      {
+        key: "__ungrouped__",
+        label: sortedExplicit.length > 0 ? "Other products" : "Products",
+        isFallback: true,
+        minOrder: Number.POSITIVE_INFINITY,
+        minItemOrder: Number.POSITIVE_INFINITY,
+        items: unlayered,
+      },
+    ]);
+  }
+
+  // Compute uniform world width wide enough for every band row.
+  let widestRowW = L0_MIN_WORLD_W;
+  for (const rowSpecs of bandRows) {
+    if (rowSpecs.length === 1) {
+      const b = rowSpecs[0]!;
+      const cols = Math.min(L0_MAX_COLS, Math.max(1, b.items.length));
+      const allSubs = b.items.every((it) => it.cardKind === "subsystem");
+      const gapX = allSubs && cols >= 3 ? L0_SUB_GAP_X : L0_PRODUCT_GAP_X;
+      for (let r = 0; r < b.items.length; r += cols) {
+        const slice = b.items.slice(r, r + cols);
+        const rowW =
+          slice.reduce((acc, it) => acc + (it.cardKind === "product" ? L0_PRODUCT_MIN_W : L0_SUB_W), 0) +
+          Math.max(0, slice.length - 1) * gapX +
+          L0_BAND_PAD_X * 2;
+        if (rowW > widestRowW) widestRowW = rowW;
+      }
+    } else {
+      const minMultiW =
+        rowSpecs.reduce((acc, b) => {
+          const cols = Math.min(3, Math.max(1, b.items.length));
+          const cardMin = b.items[0]?.cardKind === "product" ? L0_PRODUCT_MIN_W : L0_SUB_W;
+          return acc + cols * cardMin + Math.max(0, cols - 1) * L0_SUB_GAP_X + L0_SIDE_BAND_PAD_X * 2;
+        }, 0) +
+        (rowSpecs.length - 1) * L0_SIDE_BAND_GAP_X;
+      if (minMultiW > widestRowW) widestRowW = minMultiW;
+    }
+  }
+  const worldW = widestRowW;
+
+  const bands: CompanyBandBox[] = [];
+  const cards: CompanyCardBox[] = [];
+  const cardsById: Record<string, CompanyCardBox> = {};
+
+  let curY = headerH + 38;
+  let globalRow = 0;
+  let bandIndex = 0;
+
+  bandRows.forEach((rowSpecs, bandRowIndex) => {
+    const bandTop = curY;
+    const isSideBySide = rowSpecs.length > 1;
+    const isMiddleSingleSubBar =
+      !isSideBySide &&
+      bandRowIndex > 0 &&
+      bandRowIndex < bandRows.length - 1 &&
+      rowSpecs[0]!.items.length === 1 &&
+      rowSpecs[0]!.items[0]!.cardKind === "subsystem";
+
+    // Allocate horizontal widths to each band in this row.
+    const totalSideGaps = isSideBySide ? (rowSpecs.length - 1) * L0_SIDE_BAND_GAP_X : 0;
+    const weights = rowSpecs.map((s) => Math.max(1, Math.min(3, s.items.length)));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+    let bandX = 0;
+    const rowBandBoxes: CompanyBandBox[] = [];
+    let maxBandH = 0;
+    let maxSubRows = 1;
+
+    rowSpecs.forEach((spec, sIdx) => {
+      const bandW = isSideBySide
+        ? sIdx === rowSpecs.length - 1
+          ? worldW - bandX
+          : Math.round(((worldW - totalSideGaps) * weights[sIdx]!) / totalWeight)
+        : worldW;
+      const padX = isSideBySide ? L0_SIDE_BAND_PAD_X : L0_BAND_PAD_X;
+      const innerW = bandW - padX * 2;
+      const cols = Math.min(isSideBySide ? 3 : L0_MAX_COLS, Math.max(1, spec.items.length));
+      const allSubs = spec.items.every((it) => it.cardKind === "subsystem");
+      const gapX =
+        spec.items.length <= 2 && !allSubs
+          ? L0_PRODUCT_GAP_X
+          : allSubs && spec.items.length >= 3
+            ? L0_SUB_GAP_X
+            : 32;
+
+      const bandCards: CompanyCardBox[] = [];
+      let rowY = bandTop + L0_BAND_PAD_TOP;
+      let subRows = 0;
+
+      for (let i = 0; i < spec.items.length; i += cols) {
+        const slice = spec.items.slice(i, i + cols);
+        const slotCount = slice.length;
+        const cardHList = slice.map((it) => {
+          if (isMiddleSingleSubBar) return L0_BAR_H;
+          if (it.cardKind === "product") return productCardHeight(it.topSubsystems?.length ?? 0);
+          return L0_SUB_H;
+        });
+        const rowH = cardHList.reduce((m, h) => Math.max(m, h), 0);
+
+        // Compute card widths so cards fill their band cleanly without awkward floating whitespace.
+        let cardW: number;
+        if (isMiddleSingleSubBar) {
+          cardW = innerW;
+        } else if (slotCount === 1 && !isSideBySide && slice[0]!.cardKind === "product") {
+          cardW = Math.min(L0_PRODUCT_SINGLE_MAX_W, innerW);
+        } else {
+          cardW = Math.floor((innerW - Math.max(0, slotCount - 1) * gapX) / slotCount);
+        }
+
+        const totalContentW = slotCount * cardW + Math.max(0, slotCount - 1) * gapX;
+        let x = bandX + padX + Math.round((innerW - totalContentW) / 2);
+
+        slice.forEach((it, colIdx) => {
+          const box: CompanyCardBox = {
+            id: it.id,
+            cardKind: it.cardKind,
+            name: it.name,
+            summary: it.summary,
+            order: it.order,
+            bandKey: spec.key,
+            bandIndex,
+            bandRowIndex,
+            row: globalRow + subRows,
+            col: colIdx,
+            x,
+            y: rowY,
+            w: cardW,
+            h: rowH,
+            ...(isMiddleSingleSubBar ? { isBar: true } : {}),
+            ...(it.product
+              ? { product: it.product, health: it.health, topSubsystems: it.topSubsystems ?? [] }
+              : {}),
+            ...(it.subsystem ? { subsystem: it.subsystem, parentProduct: it.parentProduct } : {}),
+            connectionCount: 0,
+            hiddenConnectionCount: 0,
+          };
+          bandCards.push(box);
+          cards.push(box);
+          cardsById[box.id] = box;
+          x += cardW + gapX;
+        });
+
+        rowY += rowH + L0_CARD_GAP_Y;
+        subRows += 1;
+      }
+
+      const bandH =
+        spec.items.length > 0
+          ? rowY - L0_CARD_GAP_Y + L0_BAND_PAD_BOTTOM - bandTop
+          : 96;
+
+      if (bandH > maxBandH) maxBandH = bandH;
+      if (subRows > maxSubRows) maxSubRows = subRows;
+
+      const bandBox: CompanyBandBox = {
+        key: spec.key,
+        label: spec.label,
+        isFallback: spec.isFallback,
+        isFoundation: false,
+        minOrder: spec.minOrder,
+        rowIndex: bandRowIndex,
+        x: bandX,
+        y: bandTop,
+        w: bandW,
+        h: bandH,
+        cards: bandCards,
+      };
+      rowBandBoxes.push(bandBox);
+      bands.push(bandBox);
+      bandIndex += 1;
+      bandX += bandW + L0_SIDE_BAND_GAP_X;
+    });
+
+    // Equalize heights of side-by-side bands and single-card heights inside them for crisp symmetry.
+    if (isSideBySide) {
+      for (const b of rowBandBoxes) {
+        b.h = maxBandH;
+        if (b.cards.length === 1) {
+          b.cards[0]!.h = maxBandH - L0_BAND_PAD_TOP - L0_BAND_PAD_BOTTOM;
+        }
+      }
+    }
+
+    globalRow += maxSubRows;
+    curY = bandTop + maxBandH + L0_BAND_GAP_Y;
+  });
+
+  // Roll up cross-product / cross-card FLOWS_TO edges with full underlying flow details.
+  const agg = new Map<
+    string,
+    { from: string; to: string; signals: string[]; details: CompanyFlowDetail[]; kinds: TraceKind[]; edgeCount: number }
+  >();
+  for (const f of data.flows) {
+    const fromOwner = level0OwnerOfSubsystem(data, f.from, featuredIds);
+    const toOwner = level0OwnerOfSubsystem(data, f.to, featuredIds);
+    if (!fromOwner || !toOwner || fromOwner === toOwner) continue;
+    if (!cardsById[fromOwner] || !cardsById[toOwner]) continue;
+    const key = `${fromOwner}|${toOwner}`;
+    let entry = agg.get(key);
+    if (!entry) {
+      entry = { from: fromOwner, to: toOwner, signals: [], details: [], kinds: [], edgeCount: 0 };
+      agg.set(key, entry);
+    }
+    const sig = f.signal.trim();
+    if (sig) entry.signals.push(sig);
+    entry.details.push({
+      fromSubId: f.from,
+      fromSubName: data.subsystemsById[f.from]?.name ?? f.from,
+      toSubId: f.to,
+      toSubName: data.subsystemsById[f.to]?.name ?? f.to,
+      fromCardId: fromOwner,
+      toCardId: toOwner,
+      signal: sig,
+      kind: f.kind,
+    });
+    entry.kinds.push(f.kind);
+    entry.edgeCount += 1;
+  }
+
+  const flows: CompanyFlowEdge[] = [...agg.entries()].map(([key, e]) => ({
+    id: `l0-${key}`,
+    from: e.from,
+    to: e.to,
+    signal: summarizeSignals(e.signals, 1),
+    signals: e.signals,
+    details: e.details,
+    kind: combineFlowKinds(e.kinds),
+    edgeCount: e.edgeCount,
+  }));
+
+  // Bundle opposing directed flows between the same pair of cards into one bidirectional-aware bundle.
+  const bundleMap = new Map<string, CompanyFlowBundle>();
+  for (const fl of flows) {
+    const [a, b] = fl.from < fl.to ? [fl.from, fl.to] : [fl.to, fl.from];
+    const pairKey = `${a}::${b}`;
+    const existing = bundleMap.get(pairKey);
+    const rowSpan = Math.abs(cardsById[fl.from]!.bandRowIndex - cardsById[fl.to]!.bandRowIndex);
+    if (!existing) {
+      bundleMap.set(pairKey, {
+        id: `l0-bundle-${pairKey}`,
+        a,
+        b,
+        from: fl.from,
+        to: fl.to,
+        bidirectional: false,
+        signal: fl.signal,
+        signals: [...fl.signals],
+        details: [...fl.details],
+        kind: fl.kind,
+        edgeCount: fl.edgeCount,
+        inDefaultView: false,
+        rowSpan,
+      });
+    } else {
+      existing.bidirectional = true;
+      existing.signals.push(...fl.signals);
+      existing.details.push(...fl.details);
+      existing.edgeCount += fl.edgeCount;
+      existing.kind = combineFlowKinds([existing.kind, fl.kind]);
+      existing.signal = summarizeSignals(existing.signals, 1);
+    }
+  }
+  const bundles = [...bundleMap.values()];
+
+  // Detect a bottom shared foundation band generically:
+  // last band row (when >= 3 rows), single band of >= 3 subsystem cards connecting to >= 2 upper band rows.
+  if (bandRows.length >= 3) {
+    const lastRowIdx = bandRows.length - 1;
+    const lastRowBands = bands.filter((b) => b.rowIndex === lastRowIdx);
+    if (lastRowBands.length === 1) {
+      const candidate = lastRowBands[0]!;
+      const allSubs = candidate.cards.length >= 3 && candidate.cards.every((c) => c.cardKind === "subsystem");
+      if (allSubs) {
+        const candIds = new Set(candidate.cards.map((c) => c.id));
+        const targetUpperRows = new Set<number>();
+        for (const b of bundles) {
+          if (candIds.has(b.from) && !candIds.has(b.to)) {
+            targetUpperRows.add(cardsById[b.to]!.bandRowIndex);
+          } else if (candIds.has(b.to) && !candIds.has(b.from)) {
+            targetUpperRows.add(cardsById[b.from]!.bandRowIndex);
+          }
+        }
+        if (targetUpperRows.size >= 2) {
+          candidate.isFoundation = true;
+        }
+      }
+    }
+  }
+
+  const worldBottomY = bands.length > 0 ? curY - L0_BAND_GAP_Y : headerH + 120;
+  const { traces, detailTraces } = routeCompanyBundles(bundles, bands, cards, cardsById, worldW, worldBottomY);
+
+  // Populate per-card connection counts (total partner cards + hidden cross-band/detail partner cards).
+  for (const b of bundles) {
+    const ca = cardsById[b.from];
+    const cb = cardsById[b.to];
+    if (!ca || !cb) continue;
+    ca.connectionCount += 1;
+    cb.connectionCount += 1;
+    if (!b.inDefaultView) {
+      ca.hiddenConnectionCount += 1;
+      cb.hiddenConnectionCount += 1;
+    }
+  }
+
+  const health: SubsystemHealthCounts = {
+    live: data.subsystems.filter((s) => s.state === "live").length,
+    choke: data.subsystems.filter((s) => s.state === "choke").length,
+    open: data.subsystems.filter((s) => s.state === "open").length,
+    total: data.subsystems.length,
+  };
+
+  const maxTraceBottom = traces.reduce((m, t) => Math.max(m, t.midY + 24, t.y1, t.y2), 0);
+  const worldH = Math.max(bands.length > 0 ? worldBottomY + 36 : headerH + 160, maxTraceBottom + 24);
+
+  return {
+    bands,
+    cards,
+    cardsById,
+    flows,
+    bundles,
+    traces,
+    detailTraces,
+    worldW,
+    worldH,
+    productCount: data.products.length,
+    pinnedCount: featuredIds.size,
+    health,
+  };
+}
+
