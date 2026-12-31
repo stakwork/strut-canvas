@@ -146,8 +146,10 @@ test("milestone right-click includes Start brainstorm, Add feature, Add next mil
   const spec = buildContextMenuSpec(target!, { plan, goalId: "i1" });
   assert.deepEqual(idsOf(spec), [
     "start-brainstorm",
+    "add-claim",
     "add-feature",
     "add-next-milestone",
+    "add-parallel-track",
     "change-status",
     "brainstorm-jamie",
     "ask-jamie",
@@ -163,7 +165,9 @@ test("initiative right-click shows Open its map only on the home map, plus Start
   assert.deepEqual(idsOf(onHome), [
     "open-map",
     "start-brainstorm",
+    "add-claim",
     "add-milestone",
+    "add-parallel-track",
     "change-status",
     "brainstorm-jamie",
     "ask-jamie",
@@ -173,7 +177,9 @@ test("initiative right-click shows Open its map only on the home map, plus Start
   const insideMap = buildContextMenuSpec(target!, { plan, goalId: "i1" });
   assert.deepEqual(idsOf(insideMap), [
     "start-brainstorm",
+    "add-claim",
     "add-milestone",
+    "add-parallel-track",
     "change-status",
     "brainstorm-jamie",
     "ask-jamie",
@@ -186,13 +192,13 @@ test("question right-click includes Open brainstorm, Add option, Work through it
   const target = resolveContextTarget({ plan, brainstorms: sampleBrainstorms(), clickedId: "q1", goalId: "i1" });
   assert.equal(target?.kind, "question");
   const spec = buildContextMenuSpec(target!, { plan, goalId: "i1" });
-  assert.deepEqual(idsOf(spec), ["open-brainstorm-pill", "add-option", "work-through-jamie", "delete"]);
+  assert.deepEqual(idsOf(spec), ["open-brainstorm-pill", "add-claim", "add-option", "work-through-jamie", "delete"]);
   const dismissItem = spec.sections.flat().find((i) => i.id === "delete")!;
   assert.equal(dismissItem.label, "Dismiss");
   assert.equal(dismissItem.disabled, undefined);
 
   const inBsSpec = buildContextMenuSpec(target!, { plan, goalId: "i1", inBrainstorm: true });
-  assert.deepEqual(idsOf(inBsSpec), ["add-option", "work-through-jamie", "delete"]);
+  assert.deepEqual(idsOf(inBsSpec), ["add-claim", "add-option", "work-through-jamie", "delete"]);
   assert.equal(inBsSpec.sections.flat().find((i) => i.id === "delete")?.label, "Dismiss");
 
   // Dismissed decision offers Undo dismiss instead of Dismiss

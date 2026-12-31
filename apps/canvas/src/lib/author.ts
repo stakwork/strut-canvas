@@ -47,7 +47,7 @@ export function sourceOf(p: Record<string, unknown> | undefined): Source | undef
 
 const PEOPLE = new Set(["human", "person", "user"]);
 const AGENTS: Record<string, string> = { jamie: "Jamie", model: "Jamie", agent: "Jamie", strut: "Strut" };
-const ACTOR_HASH_RE = /-[0-9a-f]{12,}$/i;
+const ACTOR_HASH_RE = /-(?:[0-9a-f]{12,}|c[a-z0-9]{20,})$/i;
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
