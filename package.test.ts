@@ -372,6 +372,128 @@ describe("stadeum/canvas", () => {
     assert.equal(r.removed.length, 1);
   });
 
+  it("enforces DEPENDS_ON PR sequencing, supports stacked-PR mode, and surfaces open repo PRs", async () => {
+    const repo = "https://example.com/team/core";
+    const init = await canvas({
+      plan: {
+        new_initiative: { name: "PR sequencing test" },
+        brief: { title: "Why", text: "Sequence conflicting PRs cleanly." },
+        stories: [{ text: "As a dev I want conflict-free PRs", requirements: ["Gate dependent PRs until prerequisites merge or stack"] }],
+        milestones: ["M1"],
+        features: [
+          { milestone: "M1", name: "Prereq A", satisfies: ["Gate dependent PRs until prerequisites merge or stack"] },
+          { milestone: "M1", name: "Prereq B", satisfies: ["Gate dependent PRs until prerequisites merge or stack"], depends_on: ["Prereq A"] },
+          { milestone: "M1", name: "Dependent C", satisfies: ["Gate dependent PRs until prerequisites merge or stack"], depends_on: ["Prereq A", "Prereq B"] },
+          { milestone: "M1", name: "Sibling D", satisfies: ["Gate dependent PRs until prerequisites merge or stack"] },
+          { milestone: "M1", name: "Done Prereq", satisfies: ["Gate dependent PRs until prerequisites merge or stack"] },
+          { milestone: "M1", name: "After Done", satisfies: ["Gate dependent PRs until prerequisites merge or stack"], depends_on: ["Done Prereq"] },
+        ],
+        architectures: [
+          { feature: "Prereq A", name: "Core schema", builds_in: "repo", repos: [repo] },
+          { feature: "Prereq B", name: "Queue layer", builds_in: "repo", repos: [repo] },
+          { feature: "Dependent C", name: "CLI wiring", builds_in: "repo", repos: [repo] },
+          { feature: "Sibling D", name: "Docs update", builds_in: "repo", repos: [repo] },
+          { feature: "Done Prereq", name: "Base helper", builds_in: "repo", repos: [repo] },
+          { feature: "After Done", name: "Helper consumer", builds_in: "repo", repos: [repo] },
+        ],
+      },
+    });
+    const byName = (name: string) => {
+      const hit = init.written.find((w: { node_type: string; name: string }) => w.node_type === "Feature" && w.name === name);
+      assert.ok(hit, `missing feature ${name}`);
+      return hit.ref_id as string;
+    };
+    const fA = byName("Prereq A");
+    const fB = byName("Prereq B");
+    const fC = byName("Dependent C");
+    const fD = byName("Sibling D");
+    const fDone = byName("Done Prereq");
+    const fAfterDone = byName("After Done");
+
+    // 1. Unmerged prerequisites with no open PR yet: dry_run reports blocked & !can_stack; real run refuses.
+    const waitNoPr = await run(IMPLEMENT, { feature: fC, dry_run: true });
+    assert.equal(waitNoPr.blocked, true);
+    assert.equal(waitNoPr.sequencing.mode, "wait");
+    assert.equal(waitNoPr.sequencing.can_stack, false);
+    assert.match(waitNoPr.reason, /Prereq A/);
+    await assert.rejects(run(IMPLEMENT, { feature: fC }), /prerequisite_unmerged/);
+    await assert.rejects(run(IMPLEMENT, { feature: fC, stack: true }), /has no open PR branch yet/);
+
+    // Helper to record a job with a PR artifact linked to a feature.
+    const linkPr = async (featureRef: string, jobId: string, pr: { url: string; repo: string; number: number; state: string; head: string; base: string; title: string }) => {
+      const wfName = `test/pr-${jobId}`;
+      const yaml = `steps:\n  - id: out\n    type: pack\n    config:\n      text: ${JSON.stringify(pr.title)}\n      artifacts:\n        - title: ${JSON.stringify(pr.title)}\n          kind: pull_request\n          url: ${JSON.stringify(pr.url)}\n          content: ${JSON.stringify(JSON.stringify(pr))}\n`;
+      await strut.workspace.publishWorkflowByContent(wfName, yaml);
+      const r1 = await strut.run(wfName, {}, { actor: "ada", principal: "ada", job: jobId, title: pr.title });
+      assert.equal(r1.status, "success", JSON.stringify(r1.error));
+      const linkWf = `test/link-${jobId}`;
+      await strut.workspace.publishWorkflowByContent(linkWf, `steps:\n  - id: s\n    type: about/link\n    config: ${JSON.stringify({ node: featureRef, job: jobId })}\n`);
+      const r2 = await strut.run(linkWf, {}, { actor: "ada", principal: "ada" });
+      assert.equal(r2.status, "success", JSON.stringify(r2.error));
+    };
+
+    // 2. Open PRs on A and B (B depends on A): wait mode still refuses; stack mode picks tip B's head branch.
+    await linkPr(fA, "job-seq-a", {
+      url: "https://example.com/team/core/pull/101",
+      repo: "https://example.com/team/core",
+      number: 101,
+      state: "open",
+      head: "feat/prereq-a",
+      base: "main",
+      title: "team/core#101 Core schema",
+    });
+    await linkPr(fB, "job-seq-b", {
+      url: "https://example.com/team/core/pull/102",
+      repo: "https://example.com/team/core",
+      number: 102,
+      state: "open",
+      head: "feat/prereq-b",
+      base: "feat/prereq-a",
+      title: "team/core#102 Queue layer",
+    });
+
+    const waitWithPr = await run(IMPLEMENT, { feature: fC, dry_run: true });
+    assert.equal(waitWithPr.blocked, true);
+    assert.equal(waitWithPr.sequencing.mode, "wait");
+    assert.equal(waitWithPr.sequencing.can_stack, true);
+    assert.match(waitWithPr.reason, /stack: true/);
+    assert.match(waitWithPr.reason, /feat\/prereq-b/);
+    await assert.rejects(run(IMPLEMENT, { feature: fC }), /prerequisite_unmerged/);
+
+    const stacked = await run(IMPLEMENT, { feature: fC, stack: true, dry_run: true });
+    assert.equal(stacked.blocked, false);
+    assert.equal(stacked.sequencing.mode, "stack");
+    assert.equal(stacked.base_branch, "feat/prereq-b");
+    assert.equal(stacked.stacked_on.length, 1);
+    assert.equal(stacked.stacked_on[0].head, "feat/prereq-b");
+    assert.equal(stacked.stacked_on[0].pr_number, 102);
+    assert.match(stacked.prompt, /Stacked PR mode \(base branch: `feat\/prereq-b`\)/);
+    assert.match(stacked.prompt, /base: "feat\/prereq-b"/);
+    assert.match(stacked.prompt, /retarget/i);
+
+    // 3. Disjoint sibling D in the same repo is NOT blocked, and sees open PRs in its prompt for conflict awareness.
+    const sibling = await run(IMPLEMENT, { feature: fD, dry_run: true });
+    assert.equal(sibling.blocked, false);
+    assert.equal(sibling.sequencing.mode, "default");
+    assert.equal(sibling.base_branch, null);
+    assert.ok(sibling.sequencing.open_prs.length >= 2, JSON.stringify(sibling.sequencing.open_prs));
+    assert.match(sibling.prompt, /Open PRs currently active in target repo/);
+    assert.match(sibling.prompt, /#101/);
+    assert.match(sibling.prompt, /#102/);
+
+    // 4. Merged/done prerequisite unblocks dependent feature cleanly onto default branch.
+    await ops({ op: "edit", ref_id: fDone, field: "status", value: "done" });
+    const ready = await run(IMPLEMENT, { feature: fAfterDone, dry_run: true });
+    assert.equal(ready.blocked, false);
+    assert.equal(ready.sequencing.mode, "default");
+    assert.equal(ready.base_branch, null);
+
+    // 5. Strut builds bypass repo PR gating.
+    const strutMode = await run(IMPLEMENT, { feature: fC, builds_in: "strut", dry_run: true });
+    assert.equal(strutMode.blocked, false);
+    assert.equal(strutMode.sequencing.mode, "none");
+  });
+
   it("keeps a recorded call's facts beside its transcript, lists it, and stores its summary", async () => {
     const CALL = "call-rec1";
     const SUMMARIZE = "stadeum/canvas/summarize";
