@@ -3,7 +3,7 @@
 // run (or the change feed) replaces it with what the graph holds; a refused
 // act reads the graph again and the toast says why. Each returns null when
 // the act changes nothing it knows how to draw. Pure.
-import { stateOf, wouldCreateCycle, type Card, type OpsInput, type Plan } from "./plan";
+import { isCompletionMilestone, stateOf, wouldCreateCycle, type Card, type OpsInput, type Plan } from "./plan";
 import type { Why } from "./why";
 import type { Brainstorms, OutcomeVerdict } from "./brainstorm";
 
@@ -52,6 +52,8 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
         if (parsed && typeof parsed === "object") {
           if (typeof parsed.track === "string" && parsed.track.trim()) extra["track"] = parsed.track.trim();
           if (typeof parsed.track_parent === "string" && parsed.track_parent.trim()) extra["track_parent"] = parsed.track_parent.trim();
+          if (typeof parsed.kind === "string" && parsed.kind.trim()) extra["kind"] = parsed.kind.trim().toLowerCase();
+          if (typeof parsed.description === "string" && parsed.description.trim()) extra["description"] = parsed.description.trim();
         }
       } catch {
         // Ignore non-JSON value.
@@ -68,10 +70,23 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
       by: "person",
       props: { name: title, status: "planned", ...extra },
     };
+    const existingKids = plan.kids[parent.id] ?? [];
+    const isComp = extra["kind"] === "completion";
+    let nextKids: string[];
+    if (!isComp && !extra["track"] && !extra["track_parent"]) {
+      const firstCompIdx = existingKids.findIndex((id) => isCompletionMilestone(plan.cards[id]));
+      if (firstCompIdx >= 0) {
+        nextKids = [...existingKids.slice(0, firstCompIdx), tempId, ...existingKids.slice(firstCompIdx)];
+      } else {
+        nextKids = [...existingKids, tempId];
+      }
+    } else {
+      nextKids = [...existingKids, tempId];
+    }
     return {
       ...plan,
       cards: { ...plan.cards, [tempId]: nextCard },
-      kids: { ...plan.kids, [parent.id]: [...(plan.kids[parent.id] ?? []), tempId] },
+      kids: { ...plan.kids, [parent.id]: nextKids },
       parent: { ...plan.parent, [tempId]: parent.id },
     };
   }
@@ -171,7 +186,7 @@ export function patchPlan(plan: Plan, input: OpsInput): Plan | null {
         if (!Number.isFinite(n) || (c.role === "work" && (!Number.isInteger(n) || n < 1))) return null;
         next = { ...c, seq: n, props: { ...c.props, sequence: n } };
       }
-    } else if ((input.field === "track" || input.field === "track_parent") && !input.value.trim()) {
+    } else if ((input.field === "track" || input.field === "track_parent" || input.field === "kind") && !input.value.trim()) {
       const props = { ...c.props };
       delete props[input.field];
       next = { ...c, props };

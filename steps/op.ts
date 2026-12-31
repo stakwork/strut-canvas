@@ -40,7 +40,7 @@ const EDITABLE: Record<string, string[]> = {
   [BRIEF]: ["text", "name"],
   [STORY]: ["text", "name"],
   [REQUIREMENT]: ["text", "name"],
-  [MILESTONE]: ["name", "sequence", "status", "description", "due_date", "track", "track_parent"],
+  [MILESTONE]: ["name", "sequence", "status", "description", "due_date", "track", "track_parent", "kind"],
   [FEATURE]: ["name", "status", "description", "sequence"],
   [ARCHITECTURE]: ["name", "description", "diagram", "builds_in", "repos"],
   [QUESTION]: ["text", "name"],
@@ -48,7 +48,7 @@ const EDITABLE: Record<string, string[]> = {
   [CLAIM]: ["claim_text", "name"],
 };
 /** Fields a person may empty; the rest need a value. */
-const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent"]);
+const CLEARABLE = new Set(["diagram", "description", "target_date", "due_date", "repos", "priority", "track", "track_parent", "kind"]);
 const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 // A feature's sequence is optional (unset by default), so a person may clear it; a milestone's is required.
 const clearable = (type: string, field: string) => CLEARABLE.has(field) || (type === FEATURE && field === "sequence");
@@ -83,6 +83,7 @@ async function ensureMilestoneTrackSchema(ctx: any) {
       attributes: {
         track: "?string",
         track_parent: "?string",
+        kind: "?string",
       },
     },
     WHO,
@@ -1064,7 +1065,7 @@ export default defineStep({
           if (n.node_type === INITIATIVE && field === "priority" && /attribute is not declared/i.test(msg)) {
             await call(ctx, "graph/create-schema", { type: INITIATIVE, attributes: { priority: "?string" } }, WHO);
             await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
-          } else if (n.node_type === MILESTONE && (field === "track" || field === "track_parent") && /attribute is not declared/i.test(msg)) {
+          } else if (n.node_type === MILESTONE && (field === "track" || field === "track_parent" || field === "kind") && /attribute is not declared/i.test(msg)) {
             await ensureMilestoneTrackSchema(ctx);
             await call(ctx, "graph/edit-node", { ref_id: n.ref_id, node_data: data }, WHO);
           } else {
@@ -1137,6 +1138,30 @@ export default defineStep({
           const ms = await linked(ctx, par.ref_id, HAS_MILESTONE, "forward", { who: WHO });
           const got = await getNodes(ctx, ms.map((m) => m.ref_id), WHO);
           const liveMs = [...got.values()].filter((m) => live(m.properties));
+          let trackName = "";
+          let trackParent = "";
+          let milestoneKind = "";
+          let milestoneDesc = "";
+          if (cfg.value?.trim()) {
+            const rawVal = cfg.value.trim();
+            if (rawVal.startsWith("{")) {
+              try {
+                const parsed = JSON.parse(rawVal) as { track?: unknown; track_parent?: unknown; kind?: unknown; description?: unknown };
+                trackName = String(parsed.track ?? "").trim();
+                trackParent = String(parsed.track_parent ?? "").trim();
+                milestoneKind = String(parsed.kind ?? "").trim().toLowerCase();
+                milestoneDesc = String(parsed.description ?? "").trim();
+              } catch {
+                trackName = rawVal;
+              }
+            } else {
+              trackName = rawVal;
+            }
+          }
+          if (trackParent) {
+            const parentMs = liveMs.find((m) => m.ref_id === trackParent);
+            if (!parentMs) throw new Error(`${WHO}: track_parent "${trackParent}" is not a live milestone in this initiative`);
+          }
           const afterId = cfg.target?.trim() || "";
           const afterNode = afterId ? liveMs.find((m) => m.ref_id === afterId) : undefined;
           let seq: number;
@@ -1149,28 +1174,25 @@ export default defineStep({
                 call(ctx, "graph/edit-node", { ref_id: m.ref_id, node_data: { sequence: (Number(m.properties["sequence"]) || 0) + 1 } }, WHO),
               ),
             );
+          } else if (milestoneKind !== "completion" && !trackName && !trackParent) {
+            // Keep any Completion milestone at the end of the main road when extending with a regular milestone.
+            const completionMs = liveMs
+              .filter((m) => String(m.properties["kind"] ?? "").trim().toLowerCase() === "completion")
+              .sort((a, b) => (Number(a.properties["sequence"]) || 0) - (Number(b.properties["sequence"]) || 0));
+            if (completionMs.length > 0) {
+              const firstCompSeq = Number(completionMs[0]!.properties["sequence"]) || (liveMs.length);
+              seq = Math.max(1, firstCompSeq);
+              const toShift = liveMs.filter((m) => (Number(m.properties["sequence"]) || 0) >= seq);
+              await Promise.all(
+                toShift.map((m) =>
+                  call(ctx, "graph/edit-node", { ref_id: m.ref_id, node_data: { sequence: (Number(m.properties["sequence"]) || 0) + 1 } }, WHO),
+                ),
+              );
+            } else {
+              seq = Math.max(0, ...liveMs.map((m) => Number(m.properties["sequence"]) || 0)) + 1;
+            }
           } else {
             seq = Math.max(0, ...liveMs.map((m) => Number(m.properties["sequence"]) || 0)) + 1;
-          }
-          let trackName = "";
-          let trackParent = "";
-          if (cfg.value?.trim()) {
-            const rawVal = cfg.value.trim();
-            if (rawVal.startsWith("{")) {
-              try {
-                const parsed = JSON.parse(rawVal) as { track?: unknown; track_parent?: unknown };
-                trackName = String(parsed.track ?? "").trim();
-                trackParent = String(parsed.track_parent ?? "").trim();
-              } catch {
-                trackName = rawVal;
-              }
-            } else {
-              trackName = rawVal;
-            }
-          }
-          if (trackParent) {
-            const parentMs = liveMs.find((m) => m.ref_id === trackParent);
-            if (!parentMs) throw new Error(`${WHO}: track_parent "${trackParent}" is not a live milestone in this initiative`);
           }
           data = {
             name: text,
@@ -1178,6 +1200,8 @@ export default defineStep({
             status: "planned",
             ...(trackName ? { track: trackName } : {}),
             ...(trackParent ? { track_parent: trackParent } : {}),
+            ...(milestoneKind ? { kind: milestoneKind } : {}),
+            ...(milestoneDesc ? { description: milestoneDesc } : {}),
             ...stamp(),
           };
         }

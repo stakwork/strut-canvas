@@ -1,0 +1,19 @@
+claim: A person defines a Completion milestone with an achievement description on an initiative and extends the roadmap with a new milestone subtly below the box
+layer: app
+as: admin
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: ["+ Initiative"], no_errors: true }
+  - tap: "+ Initiative"
+  - expect: { selector: ["[data-testid='ic-new-initiative']"], no_errors: true }
+  - fill: { selector: "input[aria-label='Name']", value: "Ship Completion Box" }
+  - press: Enter
+  - expect: { text: ["Ship Completion Box", "Define Done", "+ Extend with milestone"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-completion-placeholder']" }
+  - expect: { selector: ["[data-testid='ic-new-completion']"], no_errors: true }
+  - fill: { selector: "textarea[aria-label='Achievement description']", value: "A published Strut app with live verification" }
+  - tap: { selector: "[data-testid='ic-save-completion']" }
+  - expect: { selector: ["[data-testid='ic-completion-milestone']"], text: ["A published Strut app with live verification", "+ Extend with milestone"], no_errors: true }
+  - tap: { selector: "[data-testid='ic-add-milestone-node']" }
+  - expect: { text: ["New milestone", "A published Strut app with live verification"], no_errors: true }

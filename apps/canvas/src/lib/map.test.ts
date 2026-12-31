@@ -301,3 +301,24 @@ test("parallel tracks place an add-milestone box at the end of each track line",
   assert.ok(alphaAdd && alphaAdd.x > layout.spots["m3"]!.x, "Alpha add-milestone box sits after M3");
   assert.ok(betaAdd && betaAdd.x > layout.spots["m4"]!.x, "Beta add-milestone box sits after M4");
 });
+
+test("completion milestone sits at the end of the road and terminates without a trailing add spot", () => {
+  const comp: RawNode = {
+    ref_id: "mc",
+    name: "Done",
+    properties: { name: "Done", status: "planned", sequence: 3, kind: "completion", description: "A live Strut app" },
+  };
+  const p = buildPlan(
+    {
+      goal: [goal("g")],
+      group: [comp, ms("m1", "M1", 1), ms("m2", "M2", 2)],
+      work: [],
+    },
+    ["m1", "m2", "mc"].map((t) => ({ source: "g", target: t, edge_type: "HAS_MILESTONE" })),
+  );
+  const layout = goalMap(p, "g");
+  assert.ok(layout.spots["mc"], "completion milestone is placed on the map");
+  assert.ok(layout.spots["mc"]!.x > layout.spots["m2"]!.x, "completion milestone sits after regular milestones");
+  assert.equal(layout.spots[ADD_MILESTONE_SPOT], undefined, "no trailing add spot to the right of a completion milestone");
+});
+

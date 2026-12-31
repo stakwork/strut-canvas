@@ -17,7 +17,7 @@
 // `ops` run as the viewer; Jamie is strut/jamie's own Thread.
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Diamond, Loader2 } from "lucide-react";
+import { CheckCircle2, Diamond, Loader2 } from "lucide-react";
 import { useAppState, useHost, useNames, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "sonner";
@@ -41,7 +41,7 @@ import { activeGoalIdsFor, collectWorkingCards } from "./lib/activeJobs";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { ParallelTracksModal } from "./components/ParallelTracksModal";
-import { addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
 import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, removeActiveBrainstorm, rootOfAsk, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot } from "./lib/brainstorm";
@@ -51,7 +51,7 @@ import { AuthorDirectory } from "./components/Byline";
 import { buildPersonIndex, initiativeContributors, milestoneContributors, type Contributor } from "./lib/contributors";
 import { formatInitiativeRunning } from "./lib/duration";
 import { ContributorStack } from "./components/ContributorStack";
-import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot, type TrackEdgeLabel } from "./lib/map";
+import { ADD_MILESTONE_SPOT, anchorHintForPoint, boundsOf, CARD_W, COMPLETION_W, GROUP_W, goalMap, homeMap, MINI_TILE_W, TILE_H, TILE_W, type MapLayout, type Spot, type TrackEdgeLabel } from "./lib/map";
 import {
   canReverseDep,
   computeMilestoneDrop,
@@ -160,6 +160,10 @@ function metaOf(plan: Plan, c: Card): string {
     const seq = typeof c.props["sequence"] === "number" ? ` · Step ${c.seq}` : "";
     const stateText = c.status === "dropped" ? "Dropped" : isWaiting(plan, c.id) ? "Waiting" : STATE_WORD[c.state];
     return `${ROLE_WORD.work}${seq} · ${stateText}`;
+  }
+  if (c.role === "group" && isCompletionMilestone(c)) {
+    const stateText = c.status === "dropped" ? "Dropped" : c.state === "idle" ? "Target" : STATE_WORD[c.state];
+    return `Completion · ${stateText}${done}`;
   }
   const msNum = c.role === "group" && Number.isFinite(c.seq) && c.seq < Number.MAX_SAFE_INTEGER ? `M${c.seq} · ` : "";
   const stateText = c.status === "dropped" ? "Dropped" : STATE_WORD[c.state];
@@ -1280,6 +1284,32 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
     if (d) await act({ op: "edit", ref_id: id, field: PLAN.description, value: d }, "Saving the description");
     setWhere(id);
     setPicked(id);
+  };
+  /** Inline popover for defining an initiative's Completion milestone ("Done" box). */
+  const [newCompletion, setNewCompletion] = useState<{ goalId: string; title: string; desc: string; x?: number; y?: number; saving?: boolean } | null>(null);
+  const openNewCompletion = (goalId: string, pt?: { x: number; y: number }) => {
+    takeControl();
+    setCtx(null);
+    setMenu(null);
+    setPickedArc(null);
+    setNewCompletion({ goalId, title: "Done", desc: "", x: pt?.x, y: pt?.y });
+  };
+  const cancelNewCompletion = () => setNewCompletion(null);
+  const submitNewCompletion = async () => {
+    const c = newCompletion;
+    if (!c || c.saving || !plan) return;
+    const initCard = plan.cards[c.goalId];
+    if (!initCard || initCard.pencil) return;
+    const title = c.title.trim() || "Done";
+    const desc = c.desc.trim();
+    setNewCompletion({ ...c, saving: true });
+    const out = await act(
+      addMilestoneRequest(PLAN, title, initCard, { kind: "completion", ...(desc ? { description: desc } : {}) }),
+      "Adding completion milestone",
+    );
+    setNewCompletion(null);
+    const id = out && typeof out["ref_id"] === "string" ? out["ref_id"] : null;
+    if (id) setPicked(id);
   };
   /** Inline rename state for a parallel track label placed over a branching road edge. */
   const [editingTrack, setEditingTrack] = useState<{ label: TrackEdgeLabel; draft: string } | null>(null);
@@ -3783,20 +3813,40 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const on = (picked === id ? " sb-on" : "") + (presenter.fresh.has(id) || freshCreatedIds.has(id) ? " sb-fresh" : "");
               if (id === ADD_MILESTONE_SPOT && goal && plan.cards[goal] && !plan.cards[goal]!.pencil) {
                 return (
-                  <button
+                  <div
                     key={id}
-                    type="button"
-                    data-id={id}
-                    data-testid="ic-add-milestone-node"
-                    data-track-end-track=""
-                    data-track-end-parent=""
-                    className="sb-add-ms-node"
-                    style={{ left: s.x, top: s.y, width: s.w, height: s.h }}
-                    title="Add a milestone to this initiative"
-                    onClick={() => void addCard("group", plan.cards[goal])}
+                    className="sb-completion-host"
+                    style={{ left: s.x, top: s.y, width: s.w ?? COMPLETION_W }}
                   >
-                    + Milestone
-                  </button>
+                    <button
+                      type="button"
+                      data-id={id}
+                      data-testid="ic-completion-placeholder"
+                      className="sb-card sb-group sb-card-in-host sb-completion sb-completion-empty"
+                      title="Define when this initiative is considered Done"
+                      onClick={(e) => openNewCompletion(goal, { x: e.clientX, y: e.clientY })}
+                    >
+                      <span className="sb-meta">
+                        <CheckCircle2 className="sb-completion-ico" aria-hidden="true" />
+                        Completion · Done
+                      </span>
+                      <span className="sb-title">Define Done</span>
+                      <span className="sb-completion-desc sb-completion-prompt">
+                        What is the achievement? An app, concrete change, plan, or video…
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="ic-add-milestone-node"
+                      data-track-end-track=""
+                      data-track-end-parent=""
+                      className="sb-extend-ms"
+                      title="Extend with a new milestone"
+                      onClick={() => void addCard("group", plan.cards[goal])}
+                    >
+                      + Extend with milestone
+                    </button>
+                  </div>
                 );
               }
               const c = plan.cards[id];
@@ -4048,9 +4098,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const draft = c.role === "goal" && c.state === "idle" && !dropped ? " sb-draft" : "";
               const faded = layout.faded.includes(id) ? " sb-faded" : "";
               const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => brainstormSummary(b!, q).open).length;
+              const isComp = isCompletionMilestone(c);
+              const compDesc = isComp && typeof c.props["description"] === "string" ? c.props["description"].trim() : "";
               const cardContributors = !c.pencil && (c.role === "goal" || c.role === "group") ? (contributorsByCard[id] ?? []) : [];
-              const hasAddBtn = c.role === "group" && !!goal && !c.pencil;
-              const canDragMs = c.role === "group" && !!goal && !c.pencil && !id.startsWith("__pending_");
+              const hasAddBtn = c.role === "group" && !isComp && !!goal && !c.pencil;
+              const canDragMs = c.role === "group" && !isComp && !!goal && !c.pencil && !id.startsWith("__pending_");
               const isMsDragging = msDrag?.milestoneId === id;
               const isMsHover = msDrag?.target?.kind === "milestone" && msDrag.target.targetId === id;
               const msDropCls = isMsHover
@@ -4062,16 +4114,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 : "";
               const isFeatAcceptMs = canDragMs && !!seqDrag && seqDrag.groupId !== id;
               const isFeatDropOnMs = isFeatAcceptMs && seqDrag!.target?.kind === "milestone" && seqDrag!.target.groupId === id;
-              const useHost = hasAddBtn || cardContributors.length > 0;
+              const useHost = hasAddBtn || cardContributors.length > 0 || (isComp && !!goal && !c.pencil);
               const cardBtn = (
                 <button
                   key={useHost ? undefined : id}
                   type="button"
                   data-id={id}
                   data-milestone-id={canDragMs ? id : undefined}
+                  data-completion-milestone={isComp ? "true" : undefined}
+                  data-testid={isComp ? "ic-completion-milestone" : undefined}
                   data-active-job={isWorking ? "true" : undefined}
-                  className={`sb-card sb-${c.role} sb-s-${c.state}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
-                  style={useHost ? undefined : { left: s.x, top: s.y }}
+                  className={`sb-card sb-${c.role} sb-s-${c.state}${isComp ? " sb-completion" : ""}${isComp && c.state === "done" ? " sb-completion-done" : ""}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
+                  style={useHost ? undefined : { left: s.x, top: s.y, ...(isComp ? { width: s.w ?? COMPLETION_W } : {}) }}
                   aria-pressed={id === goal ? sheet : undefined}
                   onPointerDown={canDragMs ? (e) => startMsDrag(e, id) : undefined}
                   // On its own map, the initiative opens why it exists: its brief, stories and requirements.
@@ -4085,7 +4139,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 >
                   {isWorking && <span className="sb-active-bar" data-testid="ic-active-job-bar" aria-hidden="true" />}
                   <span className="sb-meta">
-                    {c.role === "group" && <i className={`sb-dot sb-s-${c.state}`} />}
+                    {isComp ? (
+                      <CheckCircle2 className="sb-completion-ico" aria-hidden="true" />
+                    ) : (
+                      c.role === "group" && <i className={`sb-dot sb-s-${c.state}`} />
+                    )}
                     {metaOf(plan, c)}
                     {id === goal && storyCount > 0 && ` · ${storyCount} ${storyCount === 1 ? "story" : "stories"}`}
                     {linkedN > 0 && ` · ${linkedN} linked`}
@@ -4106,6 +4164,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     )}
                   </span>
                   <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
+                  {isComp && (
+                    <span className={`sb-completion-desc${compDesc ? "" : " sb-completion-prompt"}`}>
+                      {compDesc || "Describe the achievement (app, concrete change, plan, video…)"}
+                    </span>
+                  )}
                   {cardBrainstorm && (
                     <span
                       role="button"
@@ -4151,8 +4214,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 return (
                   <div
                     key={id}
-                    className={`sb-card-host${cardContributors.length > 0 ? " has-contributors" : ""}${openContributorCard === id ? " is-cs-open" : ""}`}
-                    style={{ left: s.x, top: s.y }}
+                    className={`sb-card-host${isComp ? " sb-completion-host" : ""}${cardContributors.length > 0 ? " has-contributors" : ""}${openContributorCard === id ? " is-cs-open" : ""}`}
+                    style={{ left: s.x, top: s.y, ...(isComp ? { width: s.w ?? COMPLETION_W } : {}) }}
                   >
                     {cardBtn}
                     {cardContributors.length > 0 && (
@@ -4177,6 +4240,22 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                         }}
                       >
                         +
+                      </button>
+                    )}
+                    {isComp && goal && plan.cards[goal] && !plan.cards[goal]!.pencil && (
+                      <button
+                        type="button"
+                        data-testid="ic-add-milestone-node"
+                        data-track-end-track=""
+                        data-track-end-parent=""
+                        className="sb-extend-ms"
+                        title="Extend with a new milestone before completion"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void addCard("group", plan.cards[goal]);
+                        }}
+                      >
+                        + Extend with milestone
                       </button>
                     )}
                   </div>
@@ -4859,6 +4938,83 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   Add a description
                 </button>
               )}
+            </div>
+          </div>
+        );
+      })()}
+      {newCompletion && (() => {
+        const vw = desk.current?.clientWidth ?? window.innerWidth;
+        const vh = desk.current?.clientHeight ?? window.innerHeight;
+        const W = 320, H = 220;
+        const cx = newCompletion.x ?? vw / 2, cy = newCompletion.y ?? vh / 2;
+        const left = Math.max(12, Math.min(cx - W / 2, vw - W - 12));
+        const top = Math.max(12, Math.min(cy - H / 2, vh - H - 12));
+        return (
+          <div
+            className="sb-newinit-scrim"
+            data-testid="ic-new-completion-scrim"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) cancelNewCompletion();
+            }}
+          >
+            <div
+              className="sb-newinit sb-completion-pop"
+              role="dialog"
+              aria-label="Define Done"
+              data-testid="ic-new-completion"
+              style={{ left, top, width: W }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") cancelNewCompletion();
+              }}
+            >
+              <span className="sb-meta sb-completion-pop-head">
+                <CheckCircle2 className="sb-completion-ico" aria-hidden="true" />
+                Completion milestone
+              </span>
+              <input
+                className="sb-newinit-name"
+                aria-label="Completion title"
+                placeholder="Done"
+                value={newCompletion.title}
+                onChange={(e) => setNewCompletion({ ...newCompletion, title: e.target.value })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void submitNewCompletion();
+                  }
+                }}
+              />
+              <textarea
+                autoFocus
+                className="sb-newinit-desc"
+                aria-label="Achievement description"
+                placeholder="What makes this done? e.g. an app, concrete change or code, a plan, or a video"
+                rows={3}
+                value={newCompletion.desc}
+                onChange={(e) => setNewCompletion({ ...newCompletion, desc: e.target.value })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void submitNewCompletion();
+                  }
+                }}
+              />
+              <div className="sb-completion-pop-actions">
+                <button type="button" className="sb-btn sb-small" onClick={cancelNewCompletion}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="sb-btn sb-small sb-completion-save"
+                  disabled={!!newCompletion.saving}
+                  data-testid="ic-save-completion"
+                  onClick={() => void submitNewCompletion()}
+                >
+                  {newCompletion.saving ? "Saving…" : "Save completion"}
+                </button>
+              </div>
             </div>
           </div>
         );

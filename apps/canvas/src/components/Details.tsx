@@ -8,6 +8,7 @@ import {
   addDepRequest,
   editRequest,
   initiativeWorkIds,
+  isCompletionMilestone,
   isWaiting,
   milestoneTag,
   removeDepRequest,
@@ -803,7 +804,8 @@ export function CardDetailsPanel({
   const unfinished = waiting ? waitingOn(plan, card.id) : [];
   const author = authorOf(card.props);
   const hasAuthor = !!authorName(author);
-  const roleLabel = card.role === "goal" ? "Initiative" : card.role === "group" ? "Milestone" : "Feature";
+  const isCompletion = card.role === "group" && (str(p["kind"]).toLowerCase() === "completion" || (p["kind"] === undefined && isCompletionMilestone(card)));
+  const roleLabel = card.role === "goal" ? "Initiative" : card.role === "group" ? (isCompletion ? "Completion" : "Milestone") : "Feature";
 
   const handleDepJump = (targetId: string) => {
     keepDepsTabRef.current = true;
@@ -971,6 +973,28 @@ export function CardDetailsPanel({
           )}
 
           {card.role === "group" && (
+            <label className={`sb-da-chip sb-da-kind${isCompletion ? " sb-da-kind-completion" : ""}`} title="Milestone type">
+              <span>Type</span>
+              <select
+                aria-label="Milestone type"
+                data-testid="ic-milestone-kind"
+                value={isCompletion ? "completion" : ""}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  void write(
+                    { kind: next },
+                    { kind: next || undefined },
+                    next === "completion" ? "Marking as Completion milestone" : "Setting as standard milestone",
+                  );
+                }}
+              >
+                <option value="">Milestone</option>
+                <option value="completion">Completion</option>
+              </select>
+            </label>
+          )}
+
+          {card.role === "group" && !isCompletion && (
             <label className="sb-da-chip sb-da-track" title="Track name (shown over the edge from the parent milestone)">
               <span>Track</span>
               <input
@@ -1071,9 +1095,9 @@ export function CardDetailsPanel({
               <Editable
                 long
                 className="sb-edit-text"
-                label="Description"
+                label={isCompletion ? "Achievement" : "Description"}
                 value={str(p[roles.description])}
-                placeholder="Add a description"
+                placeholder={isCompletion ? "Briefly describe what makes this done — e.g. an app, concrete change or code, a plan, or a video" : "Add a description"}
                 onSave={(description) => void write({ description }, { [roles.description]: description }, "Saving the description")}
               />
 

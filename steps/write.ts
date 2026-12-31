@@ -106,7 +106,7 @@ const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 const EDITABLE: Record<string, string[]> = {
   Initiative: ["name", "description", ...FLAGS],
   Brief: ["text", "name"], UserStory: ["text", "name"], Requirement: ["text", "name"],
-  Milestone: ["name", "description", "sequence", "track", "track_parent", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason"], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
+  Milestone: ["name", "description", "sequence", "track", "track_parent", "kind", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason"], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
 };
 function normPriority(raw: any): string {
   const s = String(raw ?? "").trim().toLowerCase();
@@ -278,7 +278,9 @@ export default defineStep({
         const name = nonEmpty(typeof m === "string" ? m : m?.name, "a milestone name");
         const track = typeof m === "object" && m?.track !== undefined && m?.track !== null ? String(m.track).trim() : "";
         const trackParentSpec = typeof m === "object" && m?.track_parent !== undefined && m?.track_parent !== null ? String(m.track_parent).trim() : "";
-        return { name, track, trackParentSpec };
+        const kind = typeof m === "object" && m?.kind !== undefined && m?.kind !== null ? String(m.kind).trim().toLowerCase() : "";
+        const description = typeof m === "object" && m?.description !== undefined && m?.description !== null ? String(m.description).trim() : "";
+        return { name, track, trackParentSpec, kind, description };
       });
       // 1-based: the first is 1, new ones go at the end (the whole set is renumbered 1..n below)
       let seq = model.milestones.length ? model.milestones.reduce((mx: number, m: any) => Math.max(mx, Number(m.sequence) || 0), 0) + 1 : 1;
@@ -296,10 +298,12 @@ export default defineStep({
           status: "planned",
           ...(item.track ? { track: item.track } : {}),
           ...(trackParentRef ? { track_parent: trackParentRef } : {}),
+          ...(item.kind ? { kind: item.kind } : {}),
+          ...(item.description ? { description: item.description } : {}),
           ...stamp(),
         };
         const p = mk(initRef, "HAS_MILESTONE", "Milestone", mData);
-        model.milestones.push({ ref: p, name: item.name, sequence: seq, ...(item.track ? { track: item.track } : {}), ...(trackParentRef ? { track_parent: trackParentRef } : {}), features: [] });
+        model.milestones.push({ ref: p, name: item.name, sequence: seq, ...(item.track ? { track: item.track } : {}), ...(trackParentRef ? { track_parent: trackParentRef } : {}), ...(item.kind ? { kind: item.kind } : {}), features: [] });
         seq += 1;
       }
     }
@@ -536,7 +540,7 @@ export default defineStep({
         if (!allowed.includes(k)) throw new Error(`canvas: field "${k0}" cannot be edited on ${n.type} (allowed: ${allowed.join(", ")}). Requirement status is a person's act (accept/drop). Nothing was written.`);
         const clearSeq = n.type === "Feature" && k === "sequence" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         const clearPrio = n.type === "Initiative" && k === "priority" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
-        const clearTrack = n.type === "Milestone" && (k === "track" || k === "track_parent") && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        const clearTrack = n.type === "Milestone" && (k === "track" || k === "track_parent" || k === "kind") && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         if (k === "sequence" && !clearSeq) {
           const num = Number(e.value);
           if (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(num) || (n.type === "Feature" && (!Number.isInteger(num) || num < 1))) {
@@ -801,7 +805,7 @@ export default defineStep({
       return d;
     };
     const ensureMilestoneTrackSchema = async () => {
-      await call(ctx, "graph/create-schema", { type: "Milestone", attributes: { track: "?string", track_parent: "?string" } });
+      await call(ctx, "graph/create-schema", { type: "Milestone", attributes: { track: "?string", track_parent: "?string", kind: "?string" } });
     };
     const writeNode = async (parent: string | null, edge: string | null, type: string, data: Record<string, any>) => {
       const d = finalCreate(type, data);
@@ -817,7 +821,7 @@ export default defineStep({
         const msg = String(r && typeof r === "object" ? JSON.stringify(r) : r);
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
-          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent")) { await ensureMilestoneTrackSchema(); continue; }
+          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent" || m[2] === "kind")) { await ensureMilestoneTrackSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }
@@ -847,7 +851,7 @@ export default defineStep({
         const msg = String(r);
         const m = msg.match(/(\w+)\.(\w+): attribute is not declared/);
         if (m) {
-          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent")) { await ensureMilestoneTrackSchema(); continue; }
+          if (m[1] === "Milestone" && (m[2] === "track" || m[2] === "track_parent" || m[2] === "kind")) { await ensureMilestoneTrackSchema(); continue; }
           if (tol.has(m[2]) && m[2] in d) { delete d[m[2]]; dropped.push(`${type}.${m[2]}`); continue; }
           throw gapError(m[1], m[2]);
         }

@@ -175,6 +175,12 @@ export function buildPlan(nodes: Record<Role, RawNode[]>, edges: RawEdge[], role
     const base = orderOf(cards);
     kids[id]!.sort((x, y) => {
       const a = cards[x]!, b = cards[y]!;
+      if (a.role === "group" && b.role === "group") {
+        const ac = isCompletionMilestone(a) ? 1 : 0;
+        const bc = isCompletionMilestone(b) ? 1 : 0;
+        if (ac !== bc) return ac - bc;
+        return base(x, y);
+      }
       if (a.role !== "work" || b.role !== "work") return base(x, y);
       const sa = typeof a.props["sequence"] === "number", sb = typeof b.props["sequence"] === "number";
       if (sa !== sb) return sa ? -1 : 1;
@@ -390,6 +396,21 @@ export interface ParallelTrackSummary {
   milestones: Card[];
 }
 
+/** True when a milestone card is a Completion milestone ("Done" box at the end of an initiative). */
+export function isCompletionMilestone(card: Card | undefined): boolean {
+  if (!card || card.role !== "group") return false;
+  return String(card.props["kind"] ?? "").trim().toLowerCase() === "completion";
+}
+
+/** First live Completion milestone under `goalId`, or null when the initiative has none yet. */
+export function completionMilestoneOf(plan: Plan, goalId: string): Card | null {
+  for (const id of plan.kids[goalId] ?? []) {
+    const c = plan.cards[id];
+    if (c && !c.pencil && isCompletionMilestone(c)) return c;
+  }
+  return null;
+}
+
 /** The track name on a milestone, or "" when on the default single road. */
 export function milestoneTrack(card: Card | undefined): string {
   if (!card || card.role !== "group") return "";
@@ -444,16 +465,23 @@ export function addRequest(roles: Roles, role: Role, title: string, under?: Card
   return { op: "add", kind: roles.make[role].kind, text: title, ...(under ? { parent: under.id } : {}) };
 }
 
-/** Add a milestone, optionally on a named parallel track branching from a parent milestone. */
+/** Add a milestone, optionally on a named parallel track or as a Completion milestone with an achievement description. */
 export function addMilestoneRequest(
   roles: Roles,
   title: string,
   initiative: Card,
-  opts?: { afterId?: string; track?: string; trackParent?: string },
+  opts?: { afterId?: string; track?: string; trackParent?: string; kind?: "completion"; description?: string },
 ): OpsInput {
   const track = opts?.track?.trim() || "";
   const trackParent = opts?.trackParent?.trim() || "";
-  const value = track || trackParent ? JSON.stringify({ ...(track ? { track } : {}), ...(trackParent ? { track_parent: trackParent } : {}) }) : undefined;
+  const kind = opts?.kind?.trim() || "";
+  const description = opts?.description?.trim() || "";
+  const payload: Record<string, string> = {};
+  if (track) payload["track"] = track;
+  if (trackParent) payload["track_parent"] = trackParent;
+  if (kind) payload["kind"] = kind;
+  if (description) payload["description"] = description;
+  const value = Object.keys(payload).length ? JSON.stringify(payload) : undefined;
   return {
     op: "add",
     kind: roles.make.group.kind,
@@ -484,6 +512,7 @@ export type Fact =
   | { sequence: string }
   | { track: string }
   | { track_parent: string }
+  | { kind: string }
   | { blocked: boolean; reason?: string };
 
 export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
@@ -492,6 +521,7 @@ export function editRequest(roles: Roles, card: Card, fact: Fact): OpsInput {
   if ("sequence" in fact) return { op: "edit", ref_id: card.id, field: "sequence", value: fact.sequence };
   if ("track" in fact) return { op: "edit", ref_id: card.id, field: "track", value: fact.track };
   if ("track_parent" in fact) return { op: "edit", ref_id: card.id, field: "track_parent", value: fact.track_parent };
+  if ("kind" in fact) return { op: "edit", ref_id: card.id, field: "kind", value: fact.kind };
   if ("due" in fact) {
     const field = roles.due[card.role];
     if (!field) throw new Error(`A ${card.role} has no date to set`);

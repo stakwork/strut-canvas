@@ -10,7 +10,7 @@
 // Pure.
 import { asksIn, brainstormSummary, type AnchorHint, type Brainstorms } from "./brainstorm";
 import type { CardArtifact } from "./artifacts";
-import { milestoneTrack, milestoneTrackParent, type Plan, type State } from "./plan";
+import { isCompletionMilestone, milestoneTrack, milestoneTrackParent, type Plan, type State } from "./plan";
 
 export interface Spot {
   x: number;
@@ -172,6 +172,7 @@ export interface MapLayout {
 /** A goal or group card's width, a work tile's size, and the minimum road span between two groups. */
 export const CARD_W = 264;
 export const GROUP_W = 224;
+export const COMPLETION_W = 244;
 export const TILE_W = 176;
 export const TILE_H = 58;
 export const MINI_TILE_W = 188;
@@ -649,11 +650,13 @@ export function goalMap(
 
     stopPlans.forEach((sp, i) => {
       stopById.set(sp.id, sp);
+      const isComp = isCompletionMilestone(plan.cards[sp.id]);
+      const cardW = isComp ? COMPLETION_W : GROUP_W;
       const cx = centers[i]!;
-      const x = Math.round(cx - GROUP_W / 2);
-      out.spots[sp.id] = { x, y: -44 };
-      if (prev) out.roads.push({ a: prev, b: { x, y: 0 }, kind: plan.cards[sp.id]!.state });
-      prev = { x: x + GROUP_W, y: 0 };
+      const x = Math.round(cx - cardW / 2);
+      out.spots[sp.id] = isComp ? { x, y: -52, w: COMPLETION_W } : { x, y: -44 };
+      if (prev) out.roads.push({ a: prev, b: { x, y: 0 }, kind: isComp ? (plan.cards[sp.id]!.state === "done" ? "done" : "done") : plan.cards[sp.id]!.state });
+      prev = { x: x + cardW, y: 0 };
       placeStopPlot(sp, cx, 0);
     });
   } else {
@@ -725,10 +728,12 @@ export function goalMap(
         else lastRightBelow = cx + sp.plotW / 2;
       }
       stopById.set(sp.id, sp);
-      const x = Math.round(cx - GROUP_W / 2);
-      out.spots[sp.id] = { x, y: -44 };
-      out.roads.push({ a: trunkPrev, b: { x, y: 0 }, kind: plan.cards[sp.id]!.state });
-      trunkPrev = { x: x + GROUP_W, y: 0 };
+      const isComp = isCompletionMilestone(plan.cards[sp.id]);
+      const cardW = isComp ? COMPLETION_W : GROUP_W;
+      const x = Math.round(cx - cardW / 2);
+      out.spots[sp.id] = isComp ? { x, y: -52, w: COMPLETION_W } : { x, y: -44 };
+      out.roads.push({ a: trunkPrev, b: { x, y: 0 }, kind: isComp ? "done" : plan.cards[sp.id]!.state });
+      trunkPrev = { x: x + cardW, y: 0 };
       placeStopPlot(sp, cx, 0);
     }
 
@@ -945,9 +950,11 @@ export function goalMap(
     }
   }
 
-  if (prev) {
+  const lastRoadStopId = groups.length ? groups[groups.length - 1] : null;
+  const endsWithCompletion = !!lastRoadStopId && isCompletionMilestone(plan.cards[lastRoadStopId]);
+  if (prev && !endsWithCompletion) {
     const addX = Math.round(prev.x + 96);
-    out.spots[ADD_MILESTONE_SPOT] = { x: addX, y: -26, w: 156, h: 52 };
+    out.spots[ADD_MILESTONE_SPOT] = { x: addX, y: -52, w: COMPLETION_W, h: 112 };
     out.roads.push({ a: prev, b: { x: addX, y: 0 }, kind: "idle" });
   }
 
@@ -967,7 +974,7 @@ export function goalMap(
     // Keep the road centerline corridor clear so pills never sit on top of horizontal road connectors.
     if (groups.length && centers.length) {
       const roadLeft = -(CARD_W + 116);
-      const roadRight = (out.spots[ADD_MILESTONE_SPOT]?.x ?? centers[centers.length - 1]! + GROUP_W / 2) + 156;
+      const roadRight = (out.spots[ADD_MILESTONE_SPOT]?.x ?? centers[centers.length - 1]! + COMPLETION_W / 2) + COMPLETION_W;
       occupied.push({ x: roadLeft, y: -50, w: roadRight - roadLeft, h: 112 });
     }
     for (const rc of roadCorridors) occupied.push(rc);

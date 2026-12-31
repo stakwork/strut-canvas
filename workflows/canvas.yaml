@@ -160,13 +160,6 @@ steps:
     depends: apply
     config:
       root: "{{ apply.root }}"
-  - id: b_card
-    type: prd
-    depends: after
-    config:
-      auto: true
-      initiative: "{{ ctx.initiative_ref }}"
-      job: "{{ input.job || $job }}"
   - id: bs_result
     type: pack
     depends: after
@@ -200,26 +193,15 @@ steps:
       prompt: "{{ input.prompt }}"
       created_by_kind: "{{ input.created_by_kind }}"
       allow_human: "{{ input.allow_human }}"
-  - id: w_card
-    type: prd
-    depends: write
-    config:
-      auto: true
-      initiative: "{{ write.initiative_ref || ctx.initiative_ref }}"
-      job: "{{ input.job || $job }}"
-      also: "{{ write.artifacts }}"
   - id: result
     type: pack
-    depends: [read_out, bs_result, b_card, write, w_card, card]
+    depends: [read_out, bs_result, write, card]
     config:
       action: "{{ read_out?.action || bs_result?.action || write?.action || card?.action }}"
       text: "{{ read_out?.text || bs_result?.text || write?.text || card?.text }}"
-      requirements_card: "{{ w_card?.text || b_card?.text }}"
-      artifacts: "{{ w_card?.artifacts || write?.artifacts || b_card?.artifacts || card?.artifacts }}"
-      card_skipped: "{{ w_card?.skipped || b_card?.skipped }}"
+      artifacts: "{{ write?.artifacts || card?.artifacts }}"
       prd: "{{ card?.prd }}"
       applied: "{{ card?.applied }}"
-      by: "{{ card?.by }}"
       root: "{{ read_out?.root || bs_result?.root }}"
       outline: "{{ read_out?.outline || bs_result?.outline }}"
       next_open: "{{ read_out?.next_open || bs_result?.next_open }}"
@@ -230,7 +212,6 @@ steps:
       requirements: "{{ read_out?.requirements }}"
       brainstorms: "{{ read_out?.brainstorms }}"
       written: "{{ bs_result?.written || write?.written }}"
-      dependencies: "{{ write?.dependencies }}"
       skipped: "{{ write?.skipped }}"
       similar: "{{ write?.similar }}"
       touched: "{{ write?.touched }}"

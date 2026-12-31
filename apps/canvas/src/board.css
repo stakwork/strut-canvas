@@ -1578,6 +1578,135 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
   outline: none;
 }
 
+/* Completion milestone ("Done" box at the end of an initiative) and subtle extend action below it */
+.sb-completion-host {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.sb-card.sb-completion {
+  width: 100%;
+  padding: 13px 15px 14px;
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in srgb, var(--sb-done) 48%, var(--sb-line));
+  background: color-mix(in srgb, var(--sb-done) 9%, var(--sb-paper));
+  box-shadow: inset 0 3px 0 0 var(--sb-done), var(--sb-shadow);
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+.sb-card.sb-completion:hover {
+  border-color: var(--sb-done);
+  background: color-mix(in srgb, var(--sb-done) 13%, var(--sb-paper));
+}
+.sb-card.sb-completion.sb-completion-done {
+  border-color: var(--sb-done);
+  background: color-mix(in srgb, var(--sb-done) 18%, var(--sb-paper));
+  box-shadow: inset 0 3px 0 0 var(--sb-done), 0 0 0 1px color-mix(in srgb, var(--sb-done) 28%, transparent), var(--sb-shadow);
+}
+.sb-card.sb-completion.sb-completion-empty {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--sb-done) 52%, var(--sb-line));
+  background: color-mix(in srgb, var(--sb-done) 6%, var(--sb-paper));
+  box-shadow: inset 0 3px 0 0 color-mix(in srgb, var(--sb-done) 62%, transparent), var(--sb-shadow);
+}
+.sb-card.sb-completion.sb-completion-empty:hover,
+.sb-card.sb-completion.sb-completion-empty:focus-visible {
+  border-style: solid;
+  border-color: var(--sb-done);
+  background: color-mix(in srgb, var(--sb-done) 11%, var(--sb-paper));
+  box-shadow: inset 0 3px 0 0 var(--sb-done), var(--sb-shadow);
+  transform: translateY(-1px);
+}
+.sb-card.sb-completion .sb-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: color-mix(in srgb, var(--sb-done) 88%, var(--sb-ink));
+  font-weight: 600;
+}
+.sb-completion-ico {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--sb-done);
+}
+.sb-completion-desc {
+  display: -webkit-box;
+  margin-top: 6px;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  font: 400 12px/1.4 ui-sans-serif, system-ui, sans-serif;
+  color: color-mix(in srgb, var(--sb-ink) 74%, var(--sb-muted));
+}
+.sb-completion-desc.sb-completion-prompt {
+  color: var(--sb-muted);
+}
+.sb-extend-ms {
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sb-muted);
+  font: 500 11.5px/1.2 ui-sans-serif, system-ui, sans-serif;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.sb-completion-host:hover .sb-extend-ms,
+.sb-extend-ms:hover,
+.sb-extend-ms:focus-visible {
+  opacity: 1;
+}
+.sb-extend-ms:hover,
+.sb-extend-ms:focus-visible {
+  background: color-mix(in srgb, var(--sb-paper) 88%, transparent);
+  border-color: var(--sb-line);
+  color: var(--sb-ink);
+  outline: none;
+}
+.sb-completion-pop {
+  border: 1.5px solid color-mix(in srgb, var(--sb-done) 45%, var(--sb-line));
+  box-shadow: inset 0 3px 0 0 var(--sb-done), var(--sb-shadow);
+}
+.sb-completion-pop-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: color-mix(in srgb, var(--sb-done) 88%, var(--sb-ink));
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.sb-completion-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+.sb-btn.sb-completion-save {
+  background: var(--sb-done);
+  color: #fff;
+  border-color: var(--sb-done);
+}
+.sb-btn.sb-completion-save:hover {
+  background: color-mix(in srgb, var(--sb-done) 88%, #000);
+}
+.sb-da-kind select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  outline: none;
+}
+.sb-da-kind.sb-da-kind-completion {
+  border-color: color-mix(in srgb, var(--sb-done) 48%, var(--sb-line));
+  background: color-mix(in srgb, var(--sb-done) 11%, var(--sb-paper));
+  color: color-mix(in srgb, var(--sb-done) 85%, var(--sb-ink));
+}
+
 .sb-dep-hit {
   fill: none;
   stroke: transparent;
