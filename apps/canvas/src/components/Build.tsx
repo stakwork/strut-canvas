@@ -125,14 +125,27 @@ export function BuildPanel({
   const parsedPaste = useMemo(() => parsePastedWork(query), [query]);
 
   /** First what it would start (a dry run of `implement`), then — on the person's yes — the job itself. */
-  const look = async (builds_in?: BuildsIn) => {
+  const look = async (builds_in?: BuildsIn, stack = false) => {
     setStarting(true);
     try {
-      const out = await runToEnd(client, "stadeum/canvas/implement", { feature: card.id, dry_run: true, ...(builds_in ? { builds_in } : {}) });
+      const out = await runToEnd(client, "stadeum/canvas/implement", {
+        feature: card.id,
+        dry_run: true,
+        ...(builds_in ? { builds_in } : {}),
+        ...(stack ? { stack: true } : {}),
+      });
+      const seq = (out["sequencing"] && typeof out["sequencing"] === "object" ? out["sequencing"] : {}) as Record<string, unknown>;
+      const openPrs = Array.isArray(seq["open_prs"]) ? seq["open_prs"] : [];
       setPreview({
         title: String(out["title"] ?? card.title),
         builds_in: out["builds_in"] === "strut" ? "strut" : "repo",
         repos: Array.isArray(out["repos"]) ? (out["repos"] as unknown[]).map(String) : [],
+        stack: Boolean(stack && !out["blocked"]),
+        blocked: Boolean(out["blocked"]),
+        can_stack: Boolean(seq["can_stack"]),
+        reason: typeof out["reason"] === "string" && out["reason"] ? out["reason"] : undefined,
+        base_branch: typeof out["base_branch"] === "string" && out["base_branch"] ? out["base_branch"] : undefined,
+        open_prs_count: openPrs.length,
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err), { duration: 10_000 });
@@ -146,7 +159,17 @@ export function BuildPanel({
     const id = `impl:${card.id}`;
     toast.loading(p.builds_in === "strut" ? "Starting a builder job" : "Starting a Code Change job", { id });
     try {
-      const out = await runToEnd(client, "stadeum/canvas/implement", { feature: card.id, builds_in: p.builds_in }, `impl:${card.id}`);
+      const out = await runToEnd(
+        client,
+        "stadeum/canvas/implement",
+        {
+          feature: card.id,
+          builds_in: p.builds_in,
+          ...(p.stack ? { stack: true } : {}),
+          ...(p.base_branch ? { base_branch: p.base_branch } : {}),
+        },
+        `impl:${card.id}`,
+      );
       toast.success(String(out["text"] ?? "Job started."), { id });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err), { id, duration: 10_000 });
