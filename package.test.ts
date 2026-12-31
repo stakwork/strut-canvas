@@ -116,10 +116,9 @@ describe("stadeum/canvas", () => {
       serveUi: false,
       enableChat: false,
       autoResume: false,
-      // The app grants these and compiles in strut/jamie's chat (which imports strut/views).
+      // The app grants these (including system workflow prd-choice-points) and compiles in strut/jamie's chat (which imports strut/views).
       orchestrator: true,
       builder: true,
-      systemWorkflows: false,
       browserWorkflows: false,
       privacyWorkflows: false,
       mediaWorkflows: false,

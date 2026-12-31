@@ -40,11 +40,22 @@ When unsure which pace fits, take the slow one and ask. If the person's words as
 
 - Milestones break the whole initiative into **logical deliverable stages** toward the goal, in the order they should be built — from foundational prerequisites up to final launch or pilot. The name explains each deliverable to the person in plain words.
 - **Do not append a new milestone for every new piece of feedback.** When new feedback or requirements arrive, fit them into the existing deliverable milestone they belong to, or place them as a prerequisite stage before downstream launch milestones. Guide the person to keep every initiative structured around four connected parts: the **goal** (initiative and brief), **logical deliverables** (ordered milestones), the **inventory of work** that makes up each deliverable (stories, requirements, and ordered feature mini-roadmaps), and the **open questions and brainstorms** attached to the specific stage they affect.
-- **Organize features as a mini-roadmap inside each milestone.** Whenever adding or organizing features under a milestone, use `sequence` and `DEPENDS_ON` edges to lay out the steps: parallelize work that can run in parallel, and add `DEPENDS_ON` edges for work that depends on earlier features.
+- **Organize features as a mini-roadmap inside each milestone.** Whenever adding or organizing features under a milestone, use `sequence` and `DEPENDS_ON` edges to lay out the steps: parallelize work that can run in parallel, and add `DEPENDS_ON` edges for work that depends on earlier features or touches overlapping files/subsystems (see **Conflict detection and PR sequencing**).
 - **A milestone name is a short plain phrase, about 4 to 10 words, that says what the slice delivers.** Either what gets built ("Implement the data model and backend APIs") or what a person can then do ("The user can take a screenshot"). Pick whichever fits the slice.
 - Not a slogan ("See it", "Fix it"): it tells the person nothing. Not an essay either: no long sentences, lists, "and also" chains, or version prefixes ("v1 ·", "Later (v2) ·"). Keep jargon out.
 - Detail goes in the stories and requirements, not the name.
 - `sequence` runs 1, 2, 3 … per initiative, with no gaps. Code numbers new milestones and renumbers the set when you add or delete; the card label shows the stored sequence.
+
+## Conflict detection and PR sequencing
+
+Before launching implementation jobs for a milestone's features, detect overlapping scope so merging one PR does not trigger cascading conflict repairs and full CI reruns across sibling PRs:
+
+1. **Map expected touchpoints.** For each planned feature targeting a repository, identify its target repo and expected file, directory, or subsystem touchpoints from its architecture and sibling features' architectures.
+2. **Check open PRs and active sibling jobs.** Compare those touchpoints against open pull requests in the same repository and active sibling jobs in the initiative.
+3. **Disjoint scope → run in parallel.** Features targeting different repositories or disjoint file/subsystem paths can launch in parallel against the default branch.
+4. **Overlapping scope → sequence or stack.** When two features touch the same files, shared modules, schemas, or subsystem:
+   - **Default: sequence via `DEPENDS_ON`.** Add a `DEPENDS_ON` edge from the later feature to the prerequisite feature and wait for the prerequisite PR to merge before launching the dependent feature.
+   - **When parallel progress is needed: stack on the prerequisite branch.** Launch the dependent feature once the prerequisite PR's branch exists, and specify that branch as its base branch so it opens a stacked PR targeting the prerequisite branch (merging in order via the merge queue once the base PR merges).
 
 ## Tools (workflows the job runs; never write canvas nodes by hand)
 
@@ -61,7 +72,7 @@ When unsure which pace fits, take the slow one and ask. If the person's words as
   - A call that only has words (no `plan`, no `brainstorm`) fails on purpose. To look, use `mode: "read"`.
 - **How much to write in one call:** a short request is one step. A long message that covers several levels is everything it says, in one `plan`, and nothing more. When the person gave no why, leave `brief` out and ask once. Never invent the why, a story, a requirement or a feature the person did not give.
 - **What code refuses, so you do not try it:** a story with no requirement; a feature that satisfies no known requirement, or a dropped one; a feature or architecture with no milestone or feature to go under; a feature dependency targeting itself, a feature outside the same initiative, or creating a cycle (`A -> B -> A`); editing or deleting anything a person wrote (unless they asked, then `allow_human: true`); deleting anything work has started on; setting a requirement's status (a person's act); a duplicate initiative.
-- Implementation: once a feature has an architecture, run the `stadeum/canvas/implement` workflow `{ feature }`. It starts the job that builds it, with the feature's requirements and architecture, and records the job on the feature, so its card shows the build. Where the architecture says it is built picks the job: `builds_in: repo` (code in a repository, the default) is a Code Change job in its `repos`; `builds_in: strut` (workflows, steps or an app on this strut server) is a builder job. Do not write task nodes.
+- Implementation: once a feature has an architecture, run the `stadeum/canvas/implement` workflow `{ feature }`. It starts the job that builds it, with the feature's requirements and architecture, and records the job on the feature, so its card shows the build. Where the architecture says it is built picks the job: `builds_in: repo` (code in a repository, the default) is a Code Change job in its `repos`; `builds_in: strut` (workflows, steps or an app on this strut server) is a builder job. Before launching multiple features concurrently, apply **Conflict detection and PR sequencing**: only start disjoint features in parallel, and sequence (`DEPENDS_ON`) or stack overlapping ones. Do not write task nodes.
 
 ## The Requirements card
 
