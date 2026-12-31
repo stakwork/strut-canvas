@@ -14,6 +14,7 @@ import {
   isWaiting,
   milestoneTag,
   removeDepRequest,
+  setOwnerRequest,
   stateOf,
   waitingOn,
   wouldCreateCycle,
@@ -23,6 +24,7 @@ import {
   type Plan,
   type Roles,
 } from "../lib/plan";
+import type { OwnerRef, PersonProfile } from "../lib/schematic";
 import { suggestionDiffers, type CardArtifact, type CardJob, type CardLink, type CardWork, type SuggestedStatus } from "../lib/read";
 import { artifactKindLabel, artifactReactKey, curateArtifacts } from "../lib/artifacts";
 import type { Architecture } from "../lib/why";
@@ -48,6 +50,71 @@ export const words = (status: string) => {
   const s = status.replace(/_/g, " ").toLowerCase();
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
+
+/** Compact Owner selector chip for an Initiative (Person -[:OWNS]-> Initiative). */
+export function OwnerPicker({
+  initiativeId,
+  owners,
+  people,
+  act,
+}: {
+  initiativeId: string;
+  owners?: readonly OwnerRef[];
+  people?: readonly PersonProfile[];
+  act: Act;
+}) {
+  const storedOwnerId = owners?.[0]?.personId ?? "";
+  const [ownerDraft, setOwnerDraft] = useState<string | null>(null);
+  useEffect(() => {
+    setOwnerDraft(null);
+  }, [initiativeId, storedOwnerId]);
+  const activeOwnerId = ownerDraft ?? storedOwnerId;
+  const ownerOptions = useMemo(() => {
+    const byId = new Map<string, { personId: string; label: string }>();
+    for (const person of people ?? []) {
+      if (!person.personId) continue;
+      const label = (person.name || person.actor || person.personId).trim();
+      if (!label) continue;
+      byId.set(person.personId, { personId: person.personId, label });
+    }
+    for (const o of owners ?? []) {
+      if (!o.personId || byId.has(o.personId)) continue;
+      const label = (o.personName || o.actor || o.personId).trim();
+      if (label) byId.set(o.personId, { personId: o.personId, label });
+    }
+    return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }, [people, owners]);
+
+  return (
+    <label className={`sb-da-chip sb-da-owner${activeOwnerId ? " sb-da-owner-set" : ""}`} title="Initiative owner">
+      <span>Owner</span>
+      <select
+        aria-label="Owner"
+        data-testid="ic-initiative-owner"
+        value={activeOwnerId}
+        onChange={(e) => {
+          const nextId = e.target.value;
+          const nextPerson = ownerOptions.find((o) => o.personId === nextId);
+          const prev = ownerDraft;
+          setOwnerDraft(nextId);
+          void act(
+            setOwnerRequest(initiativeId, nextId),
+            nextPerson ? `Setting owner to ${nextPerson.label}` : "Clearing owner",
+          ).then((ok) => {
+            if (!ok) setOwnerDraft(prev);
+          });
+        }}
+      >
+        <option value="">Unassigned</option>
+        {ownerOptions.map((o) => (
+          <option key={o.personId} value={o.personId}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 /** A line of text a person rewrites in place: press it, type, Enter (⌘Enter on a long one) or click away to keep, Escape to drop. */
 export function Editable({ value, placeholder, long, className, label, onSave, hand }: { value: string; placeholder: string; long?: boolean; className?: string; label: string; onSave: (next: string) => void; hand?: boolean }) {
@@ -602,6 +669,8 @@ export function CardDetailsPanel({
   onTabChange,
   showArch: controlledShowArch,
   onShowArchChange,
+  owners,
+  people,
 }: {
   card: Card;
   plan: Plan;
@@ -650,6 +719,8 @@ export function CardDetailsPanel({
   onTabChange?: (tab: DetailsTabId) => void;
   showArch?: boolean;
   onShowArchChange?: (show: boolean) => void;
+  owners?: readonly OwnerRef[];
+  people?: readonly PersonProfile[];
 }) {
   const [typed, setTyped] = useState<Record<string, unknown>>({});
   const [busySuggest, setBusySuggest] = useState(false);
@@ -931,6 +1002,10 @@ export function CardDetailsPanel({
               ))}
             </select>
           </span>
+
+          {card.role === "goal" && (
+            <OwnerPicker initiativeId={card.id} owners={owners} people={people} act={act} />
+          )}
 
           {card.role === "work" && (
             <label className="sb-da-chip sb-da-step" title="Step order">

@@ -15,7 +15,7 @@ export interface OwnerRef {
 
 export interface OwnerEdge extends OwnerRef {
   targetId: string;
-  targetType: "Product" | "Subsystem";
+  targetType: "Product" | "Subsystem" | "Initiative";
 }
 
 export interface ViewerIdentity {
@@ -102,8 +102,10 @@ export interface SchematicData {
   buildsByInitiative: Record<string, string[]>;
   /** Initiative -[:DEPENDS_ON]-> Initiative edges. */
   initDepsByInit: Record<string, string[]>;
-  /** Person -[:OWNS]-> Product / Subsystem ownership edges. */
+  /** Person -[:OWNS]-> Product / Subsystem / Initiative ownership edges. */
   owners: OwnerEdge[];
+  /** Direct Person -[:OWNS]-> Initiative owners keyed by Initiative ref_id. */
+  ownersByInitiative: Record<string, OwnerRef[]>;
   /** Signed-in viewer identity resolved on the server. */
   viewer: ViewerIdentity | null;
   /** Known Person nodes from the graph (name, actor, altNames, imageUrl). */
@@ -293,6 +295,7 @@ export function buildSchematic(
       return sa.name.localeCompare(sb.name);
     });
 
+  const ownersByInitiative: Record<string, OwnerRef[]> = {};
   for (const o of owners) {
     const ref: OwnerRef = { personId: o.personId, personName: o.personName, actor: o.actor };
     if (o.targetType === "Product" && productsById[o.targetId]) {
@@ -302,6 +305,11 @@ export function buildSchematic(
     } else if (o.targetType === "Subsystem" && subsystemsById[o.targetId]) {
       if (!subsystemsById[o.targetId]!.owners.some((x) => x.personId === o.personId)) {
         subsystemsById[o.targetId]!.owners.push(ref);
+      }
+    } else if (o.targetType === "Initiative" && liveInitIds.has(o.targetId)) {
+      const list = (ownersByInitiative[o.targetId] ??= []);
+      if (!list.some((x) => x.personId === o.personId)) {
+        list.push(ref);
       }
     }
   }
@@ -320,6 +328,7 @@ export function buildSchematic(
     buildsByInitiative,
     initDepsByInit,
     owners,
+    ownersByInitiative,
     viewer,
     people,
   };
@@ -344,6 +353,9 @@ export function ownedScopeForViewer(data: SchematicData): {
   const ownedSubsystems = data.subsystems.filter((s) => s.owners.some(matches));
 
   const initiativeIds = new Set<string>();
+  for (const [iid, list] of Object.entries(data.ownersByInitiative ?? {})) {
+    if (list.some(matches)) initiativeIds.add(iid);
+  }
   for (const p of ownedProducts) {
     for (const iid of p.initiativeIds) initiativeIds.add(iid);
     for (const sid of p.subsystemIds) {

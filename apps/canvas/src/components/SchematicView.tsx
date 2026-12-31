@@ -885,6 +885,7 @@ export function SchematicView({
                     .map((sid) => schematic.subsystemsById[sid]?.ref)
                     .filter(Boolean);
                   const prio = cardPriority(card);
+                  const initOwners = schematic.ownersByInitiative?.[card.id] ?? [];
                   const contribs = contributorsByGoal?.[card.id] ?? [];
                   const hasActiveJob = !!workingGoalIds?.has(card.id);
                   return (
@@ -930,9 +931,16 @@ export function SchematicView({
                         </div>
                         <div className="sc-init-title">{card.title}</div>
                         <div className="sc-init-foot">
-                          <span>
-                            {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
-                            {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            {initOwners.length > 0 && (
+                              <span className="sc-owner-pill" data-testid="ic-initiative-owner-pill">
+                                Owner: {initOwners.map((o) => o.personName || o.actor).join(", ")}
+                              </span>
+                            )}
+                            <span>
+                              {milestonesCount} {milestonesCount === 1 ? "milestone" : "milestones"}
+                              {featuresTotal > 0 ? ` · ${featuresDone}/${featuresTotal} features` : ""}
+                            </span>
                           </span>
                           <span className="sc-area-open">
                             OPEN <ArrowRight size={11} />

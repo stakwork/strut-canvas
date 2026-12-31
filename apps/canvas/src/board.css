@@ -1693,13 +1693,24 @@ button.tv-work:hover { background: color-mix(in srgb, var(--sb-prog) 18%, var(--
 .sb-btn.sb-completion-save:hover {
   background: color-mix(in srgb, var(--sb-done) 88%, #000);
 }
-.sb-da-kind select {
+.sb-da-kind select,
+.sb-da-owner select {
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
   outline: none;
+  max-width: 150px;
+}
+.sb-da-owner.sb-da-owner-set {
+  border-color: rgba(105, 89, 64, 0.28);
+  background: #f2eadc;
+  color: var(--sb-ink);
+}
+.sb-card-owner {
+  align-self: flex-start;
+  margin-top: 6px;
 }
 .sb-da-kind.sb-da-kind-completion {
   border-color: color-mix(in srgb, var(--sb-done) 48%, var(--sb-line));

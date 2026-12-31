@@ -3468,6 +3468,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           items={topThree}
           inset={inset}
           contributorsByGoal={contributorsByCard}
+          ownersByGoal={schematic?.ownersByInitiative}
           onOpenInitiative={(id) => {
             takeControl();
             setMenu(null);
@@ -4213,6 +4214,11 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       ))}
                     </span>
                   )}
+                  {c.role === "goal" && !c.pencil && (schematic?.ownersByInitiative?.[id]?.length ?? 0) > 0 && (
+                    <span className="sc-owner-pill sb-card-owner" data-testid="ic-initiative-owner-pill">
+                      Owner: {schematic!.ownersByInitiative[id]!.map((o) => o.personName || o.actor).join(", ")}
+                    </span>
+                  )}
                   {c.role === "goal" && !c.pencil && (() => {
                     const running = formatInitiativeRunning(c);
                     return running ? (
@@ -4866,6 +4872,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onScroll={drawThreads}
           briefExpanded={briefExpanded}
           onBriefExpandedChange={setBriefExpanded}
+          owners={schematic?.ownersByInitiative?.[goal]}
+          people={schematic?.people}
           zIndex={zOf("why")}
           onFocusOverlay={() => focusOverlay("why")}
         />
@@ -5115,6 +5123,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onTabChange={setDetailsTab}
           showArch={detailsShowArch}
           onShowArchChange={setDetailsShowArch}
+          owners={pickedCard.role === "goal" ? schematic?.ownersByInitiative?.[pickedCard.id] : undefined}
+          people={schematic?.people}
         />
       )}
       {/* A question is answered on the tree itself, never in a panel beside it. */}

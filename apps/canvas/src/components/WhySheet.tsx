@@ -11,7 +11,8 @@ import type { Plan } from "../lib/plan";
 import { fontOf } from "../lib/font";
 import { Byline } from "./Byline";
 import { parseStory, workFor, type Why } from "../lib/why";
-import { Editable, type Act } from "./Details";
+import type { OwnerRef, PersonProfile } from "../lib/schematic";
+import { Editable, OwnerPicker, type Act } from "./Details";
 import { FromCall } from "./Transcript";
 import { LinkedText } from "./CanvasRef";
 
@@ -61,6 +62,8 @@ export function WhySheet({
   onFocusOverlay,
   briefExpanded,
   onBriefExpandedChange,
+  owners,
+  people,
 }: {
   plan: Plan;
   why: Why;
@@ -78,6 +81,8 @@ export function WhySheet({
   onFocusOverlay?: () => void;
   briefExpanded?: boolean;
   onBriefExpandedChange?: (expanded: boolean) => void;
+  owners?: readonly OwnerRef[];
+  people?: readonly PersonProfile[];
 }) {
   const [internalWhole, setInternalWhole] = useState(false);
   const whole = briefExpanded ?? internalWhole;
@@ -103,6 +108,9 @@ export function WhySheet({
           ✕
         </button>
         <h2>{plan.cards[goal]!.title}</h2>
+        <div style={{ gridColumn: "1 / -1", marginTop: 6, display: "flex", alignItems: "center", gap: 6 }}>
+          <OwnerPicker initiativeId={goal} owners={owners} people={people} act={act} />
+        </div>
       </header>
       {briefId ? (
         <>

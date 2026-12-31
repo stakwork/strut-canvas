@@ -576,3 +576,8 @@ export function removeDepRequest(fromId: string, toId: string): OpsInput {
 export function moveFeatureRequest(featureId: string, milestoneId: string): OpsInput {
   return { op: "move_feature", ref_id: featureId, target: milestoneId };
 }
+
+/** Assign or clear the Person owner of an Initiative (empty personId clears). */
+export function setOwnerRequest(initiativeId: string, personId: string): OpsInput {
+  return { op: "set_owner", ref_id: initiativeId, target: personId };
+}

@@ -536,11 +536,12 @@ export async function runToEnd(client: StrutClient, workflow: string, input: Rec
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/^stadeum\/canvas\/op:\s*/, "");
 
 /** The reads of the graph: what a write may change. The viewer's jobs, proposals and Jamie's turns are not. */
-const GRAPH_READS: ReadonlySet<string> = new Set(["plan", "brainstorms", "why", "tree", "work", "card-work", "claims"]);
+const GRAPH_READS: ReadonlySet<string> = new Set(["plan", "brainstorms", "why", "tree", "work", "card-work", "claims", "schematic"]);
 const PLAN_READS: ReadonlySet<string> = new Set(["plan", "work", "card-work"]);
 const WHY_READS: ReadonlySet<string> = new Set(["why", "card-work"]);
 const TREE_READS: ReadonlySet<string> = new Set(["brainstorms", "tree"]);
 const CLAIMS_READS: ReadonlySet<string> = new Set(["claims"]);
+const SCHEMATIC_READS: ReadonlySet<string> = new Set(["schematic"]);
 export const readAgain = (qc: QueryClient, reads: ReadonlySet<string> = GRAPH_READS) =>
   qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "ic" && reads.has(String(q.queryKey[1])) });
 
@@ -553,6 +554,7 @@ export function readsOfTypes(types: readonly string[]): ReadonlySet<string> {
     ...(touched.has("why") ? WHY_READS : []),
     ...(touched.has("brainstorm") ? TREE_READS : []),
     ...(touched.has("claims") ? CLAIMS_READS : []),
+    ...(touched.has("schematic") ? SCHEMATIC_READS : []),
   ]);
 }
 
@@ -560,6 +562,8 @@ export function readsOfTypes(types: readonly string[]): ReadonlySet<string> {
  *  reads queue one behind another: a milestone added reads the plan again, not the brainstorms and the why too. */
 function readsFor(qc: QueryClient, input: OpsInput): ReadonlySet<string> {
   switch (input.op) {
+    case "set_owner":
+      return SCHEMATIC_READS;
     case "add_claim":
     case "move_claim":
     case "link_claim":

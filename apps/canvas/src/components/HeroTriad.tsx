@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { heroTriadReasonLine, type PriorityInitiative } from "../lib/priority";
 import type { Contributor } from "../lib/contributors";
+import type { OwnerRef } from "../lib/schematic";
 import { ContributorStack } from "./ContributorStack";
 
 export interface HeroTriadProps {
   items: readonly PriorityInitiative[];
   inset: number;
   contributorsByGoal?: Record<string, readonly Contributor[]>;
+  ownersByGoal?: Record<string, readonly OwnerRef[]>;
   onOpenInitiative: (goalId: string) => void;
   onOpenQuestion: (questionId: string) => void;
   onDismissQuestion?: (questionId: string) => void;
@@ -19,6 +21,7 @@ export function HeroTriad({
   items,
   inset,
   contributorsByGoal,
+  ownersByGoal,
   onOpenInitiative,
   onOpenQuestion,
   onDismissQuestion,
@@ -86,6 +89,11 @@ export function HeroTriad({
                   Priority #{activeHero.rank} ·{" "}
                   <span className={`ht-st-${activeHero.statusTone}`}>{activeHero.statusLabel}</span>
                 </span>
+                {ownersByGoal?.[activeHero.id]?.length ? (
+                  <span className="sc-owner-pill" data-testid="ic-initiative-owner-pill">
+                    Owner: {ownersByGoal[activeHero.id]!.map((o) => o.personName || o.actor).join(", ")}
+                  </span>
+                ) : null}
               </div>
               <div className="ht-hero-top-right">
                 {contributorsByGoal?.[activeHero.id]?.length ? (
