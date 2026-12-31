@@ -41,6 +41,7 @@ export default defineStep({
     };
     const slim = (n: any) => {
       const o: any = { ref_id: n.ref_id, type: n.node_type, name: n.name };
+      if (n.node_type === "Person" && n.properties?.actor !== undefined) o.actor = n.properties.actor;
       for (const k of PROPS) if (n.properties?.[k] !== undefined) o[k] = n.properties[k];
       return o;
     };
@@ -92,11 +93,12 @@ export default defineStep({
     // A level at a time, each level's reads together: a Canvas Planning job reads before every write, and an
     // initiative with a dozen features is some forty reads.
     const each = async <T,>(list: T[], f: (x: T) => Promise<any[]>) => Object.fromEntries(await Promise.all(list.map(async (x: any) => [x.ref_id ?? x, await f(x)])));
-    const [briefs, stories, milestones, loose] = await Promise.all([
+    const [briefs, stories, milestones, loose, ownerLinks] = await Promise.all([
       nb(initRef, "HAS_BRIEF", "forward"),
       nb(initRef, "HAS_STORY", "forward"),
       nb(initRef, "HAS_MILESTONE", "forward"),
       nb(initRef, "HAS_FEATURE", "forward"),
+      nb(initRef, "OWNS", "reverse", "Person").catch(() => []),
     ]);
     const [storyReqs, msFeatures] = await Promise.all([each(stories, (s: any) => nb(s.ref_id, "HAS_REQUIREMENT", "forward")), each(milestones, (m: any) => nb(m.ref_id, "HAS_FEATURE", "forward"))]) as [Record<string, any[]>, Record<string, any[]>];
     const allFeatures = [...Object.values(msFeatures).flat(), ...loose];
@@ -107,7 +109,7 @@ export default defineStep({
       Promise.all(levels.map(async ([lab, ref]) => [lab, await nb(ref, "ABOUT", "reverse", "Question")] as const)),
     ]) as [Record<string, any[]>, Record<string, any[]>, Array<readonly [string, any[]]>];
     const brainstormRoots: Record<string, any[]> = Object.fromEntries(roots);
-    [initRef, ...briefs.map((x) => x.ref_id), ...stories.map((x) => x.ref_id), ...Object.values(storyReqs).flat().map((x) => x.ref_id),
+    [initRef, ...ownerLinks.map((x) => x.ref_id), ...briefs.map((x) => x.ref_id), ...stories.map((x) => x.ref_id), ...Object.values(storyReqs).flat().map((x) => x.ref_id),
       ...milestones.map((x) => x.ref_id), ...allFeatures.map((x) => x.ref_id), ...Object.values(featArch).flat().map((x) => x.ref_id),
       ...Object.values(brainstormRoots).flat().map((x) => x.ref_id)].forEach((r) => need.add(r));
     const refs = [...need];
@@ -138,7 +140,12 @@ export default defineStep({
         blocksMap.get(e.target)!.add(e.source);
       }
     }
-    initiative.node = g(initRef);
+    const initOwners = ownerLinks
+      .filter(on)
+      .map((p) => g(p.ref_id))
+      .filter((p) => p && p.type === "Person")
+      .map((p) => ({ ref_id: p.ref_id, name: p.name, ...(p.actor ? { actor: p.actor } : {}) }));
+    initiative.node = g(initRef) ? { ...g(initRef), owners: initOwners, owner: initOwners[0] ?? null } : g(initRef);
     initiative.briefs = briefs.filter(on).map((b) => g(b.ref_id));
     initiative.stories = stories.filter(on).map((s) => ({ ...g(s.ref_id), requirements: storyReqs[s.ref_id].filter(on).map((r) => g(r.ref_id)) }));
     const feat = (f: any) => ({

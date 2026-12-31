@@ -102,10 +102,10 @@ const findStampKeys = (x: any, path = "plan", out: string[] = []): string[] => {
 };
 const IMMUTABLE_ON_UPDATE = ["created_at", "created_by", "author", "created_by_kind"];
 const ACTION_KEYS = ["action_required", "action_why", "action_label", "action_url", "action_details"] as const;
-const FLAGS = ["status", "blocked", "blocked_reason", "priority", ...ACTION_KEYS];
+const FLAGS = ["status", "blocked", "blocked_reason", "priority", "owner", ...ACTION_KEYS];
 const PRIORITY_VALUES = new Set(["p0", "p1", "p2"]);
 const EDITABLE: Record<string, string[]> = {
-  Initiative: ["name", "description", ...FLAGS],
+  Initiative: ["name", "description", "status", "blocked", "blocked_reason", "priority", "owner"],
   Brief: ["text", "name"], UserStory: ["text", "name"], Requirement: ["text", "name"],
   Milestone: ["name", "description", "sequence", "track", "track_parent", "kind", "status", "blocked", "blocked_reason"], Feature: ["name", "description", "sequence", "status", "blocked", "blocked_reason", ...ACTION_KEYS], Architecture: ["name", "description", "diagram", "builds_in", "repos"],
 };
@@ -169,6 +169,34 @@ export default defineStep({
       const hit = await initiativeNamed(ctx, name, self, "canvas");
       return hit ? { id: hit.ref_id, name: hit.name } : null;
     };
+    const resolvePerson = async (rawSpec: string): Promise<{ ref_id: string; name: string }> => {
+      const spec = rawSpec.trim();
+      try {
+        const byId: any = await call(ctx, "graph/graph-get", { ref_id: spec });
+        if (byId && typeof byId === "object" && byId.node_type === "Person" && live(byId.properties)) {
+          return { ref_id: String(byId.ref_id), name: String(byId.properties?.name ?? byId.name ?? byId.ref_id).trim() };
+        }
+      } catch { /* try query */ }
+      const res: any = await call(ctx, "graph/query", {
+        cypher: "MATCH (p:Person) WHERE p.removed_at IS NULL RETURN p.ref_id AS ref_id, p.name AS name, p.actor AS actor, p.alt_names AS alt_names",
+        maxRows: 500,
+      });
+      const rows = rowsOf(res);
+      const low = spec.toLowerCase();
+      const matches = rows.filter((r: any) => {
+        const actor = typeof r?.actor === "string" ? r.actor.trim().toLowerCase() : "";
+        const name = typeof r?.name === "string" ? r.name.trim().toLowerCase() : "";
+        const alts = Array.isArray(r?.alt_names) ? r.alt_names.map((a: any) => String(a ?? "").trim().toLowerCase()) : [];
+        return actor === low || name === low || alts.includes(low);
+      });
+      if (matches.length === 1) {
+        return { ref_id: String(matches[0].ref_id), name: String(matches[0].name ?? matches[0].ref_id).trim() };
+      }
+      if (matches.length > 1) {
+        throw new Error(`canvas: owner "${spec}" matches multiple people (${matches.map((m: any) => `${m.name} (${m.ref_id})`).join(", ")}); pass a Person ref_id. Nothing was written.`);
+      }
+      throw new Error(`canvas: owner "${spec}" matches no live Person. Nothing was written.`);
+    };
     const P = {
       new_initiative: plan.new_initiative && String(plan.new_initiative.name ?? "").trim() ? plan.new_initiative : null,
       brief: plan.brief && String(plan.brief.text ?? "").trim() ? plan.brief : null,
@@ -222,7 +250,12 @@ export default defineStep({
       if (dup) throw new Error(`canvas: DUPLICATE_INITIATIVE: an initiative named "${dup.name}" already exists (ref ${dup.id}). Nothing was written. Do not rename it or add a number yourself: ask the person whether they mean that one, or what to call the new one.`);
       const prioRaw = P.new_initiative.priority;
       const prio = prioRaw !== undefined && prioRaw !== null && String(prioRaw).trim() !== "" ? normPriority(prioRaw) : undefined;
+      const ownerRaw = P.new_initiative.owner;
+      const initOwner = ownerRaw !== undefined && ownerRaw !== null && String(ownerRaw).trim() !== "" ? await resolvePerson(String(ownerRaw)) : null;
       cmds.push({ k: "create", ph: model.ref, parent: null, edge: null, type: "Initiative", data: { name, status: "planned", ...(prio ? { priority: prio } : {}), ...stamp() }, label: name });
+      if (initOwner) {
+        cmds.push({ k: "set_owner", ref: model.ref, personRef: initOwner.ref_id, personName: initOwner.name, label: name });
+      }
     }
     const initRef = model.ref;
 
@@ -543,6 +576,12 @@ export default defineStep({
         const clearPrio = n.type === "Initiative" && k === "priority" && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         const clearTrack = n.type === "Milestone" && (k === "track" || k === "track_parent" || k === "kind") && (e.value === null || e.value === undefined || String(e.value).trim() === "");
         const clearAction = n.type === "Feature" && (ACTION_KEYS as readonly string[]).includes(k) && (e.value === null || e.value === undefined || String(e.value).trim() === "");
+        if (n.type === "Initiative" && k === "owner") {
+          const ownerSpec = e.value === null || e.value === undefined ? "" : String(e.value).trim();
+          const person = ownerSpec ? await resolvePerson(ownerSpec) : null;
+          cmds.push({ k: "set_owner", ref, personRef: person?.ref_id ?? null, personName: person?.name ?? "", label: String(n.name) });
+          continue;
+        }
         if (k === "sequence" && !clearSeq) {
           const num = Number(e.value);
           if (e.value === null || e.value === undefined || String(e.value).trim() === "" || !Number.isFinite(num) || (n.type === "Feature" && (!Number.isInteger(num) || num < 1))) {
@@ -901,6 +940,21 @@ export default defineStep({
           if (typeof d === "string") throw new Error(`canvas: could not remove dependency "${cmd.fromName}" -[DEPENDS_ON]-> "${cmd.toName}": ${d}`);
           depUnlinkedDone.push({ from, to });
           depChanges.push({ op: "removed", from: { ref_id: from, name: cmd.fromName }, to: { ref_id: to, name: cmd.toName } });
+        } else if (cmd.k === "set_owner") {
+          const targetRef = R(cmd.ref) as string;
+          const existingOwners = await nbr(targetRef, "OWNS", "reverse").catch(() => []);
+          const alreadyHas = !!cmd.personRef && existingOwners.some((p: any) => p.ref_id === cmd.personRef);
+          const others = existingOwners.filter((p: any) => p.ref_id !== cmd.personRef);
+          if (cmd.personRef && !alreadyHas) {
+            const r = await call(ctx, "graph/create-triplet", { source_ref_id: cmd.personRef, edge_type: "OWNS", target_ref_id: targetRef, create_schema_if_missing: true });
+            if (!(r && typeof r === "object" && r.edge_ref_id)) throw new Error(`canvas: could not link owner "${cmd.personName}" -[OWNS]-> "${cmd.label}": ${String(r)}`);
+          }
+          for (const p of others) {
+            await call(ctx, "graph/delete-edge", { source_ref_id: p.ref_id, edge_type: "OWNS", target_ref_id: targetRef });
+          }
+          if (!cmd.ref.startsWith("$")) {
+            addArtifact(targetRef, "Initiative", cmd.label, "updated");
+          }
         } else if (cmd.k === "patch") {
           await patchNode(cmd.ref, cmd.type, cmd.data, "update", cmd.del);
           if (cmd.data.blocked !== undefined || cmd.data.status !== undefined) {

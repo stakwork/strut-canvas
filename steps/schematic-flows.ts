@@ -9,7 +9,7 @@ async function call(ctx: any, type: string, cfg: any) {
 export default defineStep({
   type: "stadeum/canvas/schematic-flows",
   description:
-    "Read FLOWS_TO edge metadata (signal, kind) between live Subsystem nodes, Person -[:OWNS]-> Product/Subsystem ownership edges, and the current signed-in viewer's Person identity for the Infinite Canvas.",
+    "Read FLOWS_TO edge metadata (signal, kind) between live Subsystem nodes, Person -[:OWNS]-> Product/Subsystem/Initiative ownership edges, and the current signed-in viewer's Person identity for the Infinite Canvas.",
   effect: "read",
   input: z.object({}),
   output: z.object({
@@ -27,7 +27,7 @@ export default defineStep({
         personName: z.string(),
         actor: z.string(),
         targetId: z.string(),
-        targetType: z.enum(["Product", "Subsystem"]),
+        targetType: z.enum(["Product", "Subsystem", "Initiative"]),
       }),
     ),
     viewer: z
@@ -77,15 +77,15 @@ export default defineStep({
       personName: string;
       actor: string;
       targetId: string;
-      targetType: "Product" | "Subsystem";
+      targetType: "Product" | "Subsystem" | "Initiative";
     }> = [];
     try {
       const res = (await call(ctx, "graph/query", {
         cypher:
           "MATCH (p:Person)-[:OWNS]->(t) " +
-          "WHERE (t:Product OR t:Subsystem) AND t.removed_at IS NULL " +
+          "WHERE (t:Product OR t:Subsystem OR t:Initiative) AND t.removed_at IS NULL " +
           "RETURN p.ref_id AS personId, p.name AS personName, p.actor AS actor, t.ref_id AS targetId, " +
-          "CASE WHEN t:Product THEN 'Product' ELSE 'Subsystem' END AS targetType",
+          "CASE WHEN t:Product THEN 'Product' WHEN t:Subsystem THEN 'Subsystem' ELSE 'Initiative' END AS targetType",
         maxRows: 500,
       })) as { rows?: Array<Record<string, unknown>> } | null;
       const rows = Array.isArray(res?.rows) ? res!.rows : [];
@@ -96,7 +96,12 @@ export default defineStep({
           personName: typeof r["personName"] === "string" ? r["personName"] : "",
           actor: typeof r["actor"] === "string" ? r["actor"] : "",
           targetId: String(r["targetId"]),
-          targetType: r["targetType"] === "Subsystem" ? "Subsystem" : "Product",
+          targetType:
+            r["targetType"] === "Subsystem"
+              ? "Subsystem"
+              : r["targetType"] === "Initiative"
+                ? "Initiative"
+                : "Product",
         }));
     } catch {
       owners = [];

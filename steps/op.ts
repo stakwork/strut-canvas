@@ -36,7 +36,7 @@ const WHO = "stadeum/canvas/op";
 const CLAIM = "Claim";
 
 const EDITABLE: Record<string, string[]> = {
-  [INITIATIVE]: ["name", "status", "description", "target_date", "priority"],
+  [INITIATIVE]: ["name", "status", "description", "target_date", "priority", "owner"],
   [BRIEF]: ["text", "name"],
   [STORY]: ["text", "name"],
   [REQUIREMENT]: ["text", "name"],
@@ -72,7 +72,55 @@ const DEPENDS_ON = "DEPENDS_ON";
 const PARENT_OF = "PARENT_OF";
 const ABOUT = "ABOUT";
 const PRODUCED = "PRODUCED";
+const OWNS = "OWNS";
+const PERSON = "Person";
 const OUTCOME_VALUES = new Set(["worked_well", "mixed", "revisit"]);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function resolvePerson(ctx: any, rawSpec: string): Promise<{ ref_id: string; name: string; actor: string }> {
+  const spec = rawSpec.trim();
+  const byId = await getNode(ctx, spec, WHO);
+  if (byId && byId.node_type === PERSON && live(byId.properties)) {
+    return {
+      ref_id: byId.ref_id,
+      name: String(byId.properties["name"] ?? byId.name ?? "").trim() || byId.ref_id,
+      actor: String(byId.properties["actor"] ?? "").trim(),
+    };
+  }
+  const res = (await call(
+    ctx,
+    "graph/query",
+    {
+      cypher:
+        "MATCH (p:Person) WHERE p.removed_at IS NULL " +
+        "RETURN p.ref_id AS ref_id, p.name AS name, p.actor AS actor, p.alt_names AS alt_names",
+      maxRows: 500,
+    },
+    WHO,
+  )) as { rows?: Array<Record<string, unknown>> } | null;
+  const rows = Array.isArray(res?.rows) ? res!.rows : [];
+  const low = spec.toLowerCase();
+  const matches = rows.filter((r) => {
+    const actor = typeof r["actor"] === "string" ? r["actor"].trim().toLowerCase() : "";
+    const name = typeof r["name"] === "string" ? r["name"].trim().toLowerCase() : "";
+    const alts = Array.isArray(r["alt_names"])
+      ? r["alt_names"].map((a) => String(a ?? "").trim().toLowerCase())
+      : [];
+    return actor === low || name === low || alts.includes(low);
+  });
+  if (matches.length === 1) {
+    const m = matches[0]!;
+    return {
+      ref_id: String(m["ref_id"]),
+      name: typeof m["name"] === "string" && m["name"].trim() ? m["name"].trim() : String(m["ref_id"]),
+      actor: typeof m["actor"] === "string" ? m["actor"].trim() : "",
+    };
+  }
+  if (matches.length > 1) {
+    throw new Error(`${WHO}: "${spec}" matches multiple people (${matches.map((m) => `${m["name"]} (${m["ref_id"]})`).join(", ")}); pass a Person ref_id.`);
+  }
+  throw new Error(`${WHO}: no live Person matches "${spec}".`);
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function ensureMilestoneTrackSchema(ctx: any) {
@@ -367,7 +415,7 @@ export default defineStep({
     "merge_brainstorm { ref_id, target, text?, value }. The Infinite Canvas app runs it through the `ops` workflow, as the viewer.",
   effect: "write",
   input: z.object({
-    op: z.enum(["accept", "drop", "reset", "set_status", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "rename_track", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm", "add_claim", "move_claim", "link_claim", "unlink_claim"]),
+    op: z.enum(["accept", "drop", "reset", "set_status", "set_owner", "confirm_status", "dismiss_status", "add_dep", "remove_dep", "move_feature", "rename_track", "edit", "remove", "restore", "add", "add_question", "add_option", "choose", "unchoose", "minimize", "revive", "dismiss", "undismiss", "set_outcome", "merge_brainstorm", "add_claim", "move_claim", "link_claim", "unlink_claim"]),
     ref_id: z.string().optional(),
     target: z.string().optional(),
     field: z.string().optional(),
@@ -431,9 +479,56 @@ export default defineStep({
       return { op: opName, ref_id: ref, node_type: n.node_type, status, text: `${n.node_type} "${label(n.properties)}": ${wasBlocked ? "blocked" : was ?? "unset"} → ${status}.` };
     };
 
+    const setOwner = async (ref: string, rawTarget: string | undefined) => {
+      const n = await get(ref);
+      if (n.node_type !== INITIATIVE) throw new Error(`${WHO}: set_owner is for an Initiative, not a ${n.node_type}`);
+      const existing = await linked(ctx, ref, OWNS, "reverse", { types: [PERSON], who: WHO }).catch(() => []);
+      const spec = String(rawTarget ?? "").trim();
+      if (!spec) {
+        if (!existing.length) {
+          return { op: "set_owner", ref_id: ref, node_type: INITIATIVE, value: "", already: true, text: `Initiative "${label(n.properties)}" has no owner.` };
+        }
+        for (const p of existing) {
+          await call(ctx, "graph/delete-edge", { source_ref_id: p.ref_id, edge_type: OWNS, target_ref_id: ref }, WHO);
+        }
+        return { op: "set_owner", ref_id: ref, node_type: INITIATIVE, value: "", already: false, text: `Cleared owner on Initiative "${label(n.properties)}".` };
+      }
+      const person = await resolvePerson(ctx, spec);
+      const alreadyHas = existing.some((p) => p.ref_id === person.ref_id);
+      const others = existing.filter((p) => p.ref_id !== person.ref_id);
+      if (alreadyHas && others.length === 0) {
+        return {
+          op: "set_owner",
+          ref_id: ref,
+          target: person.ref_id,
+          node_type: INITIATIVE,
+          value: person.name,
+          already: true,
+          text: `${person.name} already owns Initiative "${label(n.properties)}".`,
+        };
+      }
+      if (!alreadyHas) {
+        await call(ctx, "graph/create-triplet", { source_ref_id: person.ref_id, edge_type: OWNS, target_ref_id: ref, create_schema_if_missing: true }, WHO);
+      }
+      for (const p of others) {
+        await call(ctx, "graph/delete-edge", { source_ref_id: p.ref_id, edge_type: OWNS, target_ref_id: ref }, WHO);
+      }
+      return {
+        op: "set_owner",
+        ref_id: ref,
+        target: person.ref_id,
+        node_type: INITIATIVE,
+        value: person.name,
+        already: false,
+        text: `Set owner of Initiative "${label(n.properties)}" to ${person.name}.`,
+      };
+    };
+
     switch (cfg.op) {
       case "set_status":
         return setStatus(need(cfg.ref_id, "ref_id"), need(cfg.value, "value"));
+      case "set_owner":
+        return setOwner(need(cfg.ref_id, "ref_id"), cfg.target ?? cfg.value);
       case "confirm_status": {
         const ref = need(cfg.ref_id, "ref_id");
         const n = await get(ref);
@@ -1047,6 +1142,7 @@ export default defineStep({
         const field = need(cfg.field, "field");
         if (!allowed.includes(field)) throw new Error(`${WHO}: ${field} is not editable on a ${n.node_type} (${allowed.join(", ")})`);
         if (field === "status") return setStatus(n.ref_id, need(cfg.value, "value"));
+        if (n.node_type === INITIATIVE && field === "owner") return setOwner(n.ref_id, cfg.value ?? cfg.target);
         const raw = clearable(n.node_type, field) ? String(cfg.value ?? "").trim() : need(cfg.value, "value");
         if ((field === "target_date" || field === "due_date") && raw && (!/^\d{4}-\d{2}-\d{2}/.test(raw) || Number.isNaN(Date.parse(raw)))) {
           throw new Error(`${WHO}: ${field} is a date (YYYY-MM-DD), not "${raw}". Nothing was written.`);
