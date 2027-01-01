@@ -175,7 +175,16 @@ export default defineStep({
               : ["open", "draft"].includes(prState)
                 ? (Array.isArray(c.checks) ? c.checks : []).filter((x: any) => x?.status === "failure" || x?.status === "failed").map((x: any) => String(x.name))
                 : [];
-            const prInfo = { url: prUrl || (c.url ?? a.url), repo: c.repo ?? null, number: c.number ?? null, state: prState, failing, title: a.title };
+            const prInfo = {
+              url: prUrl || (c.url ?? a.url),
+              repo: livePr?.repo ?? c.repo ?? null,
+              number: livePr?.number ?? c.number ?? null,
+              state: prState,
+              failing,
+              title: a.title,
+              head: livePr?.head ?? (typeof c.head === "string" && c.head.trim() ? c.head.trim() : null),
+              base: livePr?.base ?? (typeof c.base === "string" && c.base.trim() ? c.base.trim() : null),
+            };
             prs.push(prInfo);
             allArts.push({
               id: a.id,
