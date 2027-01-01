@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --test src/lib/plan.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPlan, lastActivity, MAX_PARALLEL_TRACKS, openingGoals, parallelTracksFrom, timeOf, type RawEdge, type RawNode } from "./plan.ts";
+import { actionRequiredOf, buildPlan, descendantActionsOf, lastActivity, MAX_PARALLEL_TRACKS, openingGoals, parallelTracksFrom, prShortLabel, timeOf, type RawEdge, type RawNode, type WorkActionHint } from "./plan.ts";
 import { CARD_W, homeMap, toEdge } from "./map.ts";
 
 const DAY = 86_400_000;
@@ -101,4 +101,110 @@ test("parallelTracksFrom groups branching tracks by parent milestone and enforce
   assert.equal(tracks[1]!.name, "Concept retrieval");
   assert.deepEqual(tracks[1]!.milestones.map((m) => m.id), ["m4"]);
   assert.deepEqual(parallelTracksFrom(p, "g", "m2"), []);
+});
+
+test("actionRequiredOf unifies explicit action_required and finished work with open PRs", () => {
+  const p = buildPlan(
+    {
+      goal: [goal("g", "Epistemic Graph", "active", T0)],
+      group: [
+        { ref_id: "m6", name: "M6", properties: { status: "planned", sequence: 6 } },
+        { ref_id: "m5", name: "M5", properties: { status: "done", sequence: 5 } },
+      ],
+      work: [
+        { ref_id: "f-pr", name: "Step 1", properties: { status: "active", sequence: 1 } },
+        {
+          ref_id: "f-explicit",
+          name: "Step 2",
+          properties: { status: "active", sequence: 2, action_required: "Enable schedule", action_url: "/?wf=x" },
+        },
+        { ref_id: "f-done", name: "Done step", properties: { status: "done", sequence: 3 } },
+      ],
+    },
+    [
+      { source: "g", target: "m6", edge_type: "HAS_MILESTONE" },
+      { source: "g", target: "m5", edge_type: "HAS_MILESTONE" },
+      { source: "m6", target: "f-pr", edge_type: "HAS_FEATURE" },
+      { source: "m6", target: "f-explicit", edge_type: "HAS_FEATURE" },
+      { source: "m5", target: "f-done", edge_type: "HAS_FEATURE" },
+    ],
+  );
+
+  const openPrWork: WorkActionHint = {
+    state: "in_progress",
+    jobs: [{ state: "done" }],
+    prs: [{ url: "https://github.com/stakwork/strut/pull/1577", state: "open", failing: [], title: "stakwork/strut#1577: Contract" }],
+  };
+
+  // Single open PR with no running jobs triggers automatic action-required state
+  const prAct = actionRequiredOf(p.cards["f-pr"], openPrWork, false);
+  assert.ok(prAct);
+  assert.equal(prAct.source, "pr");
+  assert.equal(prAct.action, "Review and merge stakwork/strut#1577");
+  assert.equal(prAct.label, "Review PR");
+  assert.equal(prAct.url, "https://github.com/stakwork/strut/pull/1577");
+
+  // Running job suppresses automatic PR action-required
+  assert.equal(actionRequiredOf(p.cards["f-pr"], openPrWork, true), null);
+  assert.equal(actionRequiredOf(p.cards["f-pr"], { ...openPrWork, jobs: [{ state: "running" }] }, false), null);
+
+  // Failing CI or blocked work suppresses automatic PR action-required (handled as blocked)
+  assert.equal(
+    actionRequiredOf(p.cards["f-pr"], { ...openPrWork, state: "blocked" }, false),
+    null,
+  );
+  assert.equal(
+    actionRequiredOf(
+      p.cards["f-pr"],
+      { ...openPrWork, prs: [{ ...openPrWork.prs[0]!, failing: ["ci-test"] }] },
+      false,
+    ),
+    null,
+  );
+
+  // Merged PR clears automatic action-required
+  assert.equal(
+    actionRequiredOf(
+      p.cards["f-pr"],
+      { ...openPrWork, prs: [{ ...openPrWork.prs[0]!, state: "merged" }] },
+      false,
+    ),
+    null,
+  );
+
+  // Done feature never shows action-required
+  assert.equal(actionRequiredOf(p.cards["f-done"], openPrWork, false), null);
+
+  // Explicit action_required takes precedence
+  const expAct = actionRequiredOf(p.cards["f-explicit"], openPrWork, false);
+  assert.ok(expAct);
+  assert.equal(expAct.source, "explicit");
+  assert.equal(expAct.action, "Enable schedule");
+
+  // Multiple open PRs summarize count and preserve list
+  const multiAct = actionRequiredOf(
+    p.cards["f-pr"],
+    {
+      state: "in_progress",
+      jobs: [{ state: "done" }],
+      prs: [
+        { url: "https://github.com/stakwork/strut/pull/1577", state: "open", failing: [] },
+        { repo: "stakwork/stadeum", number: 42, state: "draft", failing: [] },
+      ],
+    },
+    false,
+  );
+  assert.ok(multiAct);
+  assert.equal(multiAct.action, "Review and merge 2 pull requests");
+  assert.equal(multiAct.prs?.length, 2);
+  assert.equal(prShortLabel({ repo: "stakwork/stadeum", number: 42, state: "open", failing: [] }), "stakwork/stadeum#42");
+
+  // Rollup to parent Milestone and Initiative
+  const workByRef = { "f-pr": openPrWork };
+  const msActions = descendantActionsOf(p, "m6", workByRef);
+  assert.equal(msActions.length, 2);
+  assert.deepEqual(msActions.map((a) => a.id), ["f-pr", "f-explicit"]);
+  const goalActions = descendantActionsOf(p, "g", workByRef);
+  assert.equal(goalActions.length, 2);
+  assert.deepEqual(descendantActionsOf(p, "m5", workByRef), []);
 });

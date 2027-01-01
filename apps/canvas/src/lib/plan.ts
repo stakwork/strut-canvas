@@ -396,6 +396,23 @@ export interface ParallelTrackSummary {
   milestones: Card[];
 }
 
+/** Lightweight PR info from `stadeum/canvas/work` used to detect finished work awaiting human review/merge. */
+export interface WorkPrHint {
+  url?: string;
+  repo?: string | null;
+  number?: number | null;
+  state: string;
+  failing: string[];
+  title?: string;
+}
+
+/** Lightweight per-feature work summary from `stadeum/canvas/work`. */
+export interface WorkActionHint {
+  state: "not_started" | "in_progress" | "done" | "blocked";
+  jobs: Array<{ state: "running" | "done" | "failed" }>;
+  prs: WorkPrHint[];
+}
+
 /** Structured human-action-required state on a Feature (distinct from a broken build or generic active state). */
 export interface FeatureAction {
   action: string;
@@ -403,26 +420,101 @@ export interface FeatureAction {
   label?: string;
   url?: string;
   details?: string;
+  /** "explicit" from card.props.action_required, or "pr" when automated work is done with open PR(s) awaiting review/merge. */
+  source?: "explicit" | "pr";
+  /** Open PRs waiting for human review/merge (when source === "pr"). */
+  prs?: Array<{ label: string; url?: string; state: string }>;
 }
 
-/** Pending human action on a live, unfinished Feature; null when none is set or the feature is done/dropped. */
-export function actionRequiredOf(card: Card | undefined): FeatureAction | null {
+/** Short human-readable label for a pull request, e.g. "stakwork/strut#1577". */
+export function prShortLabel(pr: WorkPrHint): string {
+  if (pr.repo && pr.number != null) return `${pr.repo}#${pr.number}`;
+  if (pr.url) {
+    const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i.exec(pr.url);
+    if (m) return `${m[1]}#${m[2]}`;
+  }
+  if (pr.title) {
+    const head = pr.title.split(":")[0]?.trim() ?? "";
+    if (/^[a-z0-9_.-]+\/[a-z0-9_.-]+#\d+$/i.test(head)) return head;
+    const trimmed = pr.title.trim();
+    if (trimmed) return trimmed.length > 48 ? `${trimmed.slice(0, 47)}…` : trimmed;
+  }
+  return "pull request";
+}
+
+/** Pending human action on a live, unfinished Feature — either explicit `action_required` or
+ *  automated work that finished with open PR(s) awaiting human review/merge (with no job running). */
+export function actionRequiredOf(
+  card: Card | undefined,
+  work?: WorkActionHint | null,
+  isWorking = false,
+): FeatureAction | null {
   if (!card || card.role !== "work" || card.pencil) return null;
   if (card.status === "done" || card.status === "dropped" || card.state === "done") return null;
   const p = card.props ?? {};
   const action = typeof p["action_required"] === "string" ? p["action_required"].trim() : "";
-  if (!action) return null;
-  const why = typeof p["action_why"] === "string" ? p["action_why"].trim() : "";
-  const label = typeof p["action_label"] === "string" ? p["action_label"].trim() : "";
-  const url = typeof p["action_url"] === "string" ? p["action_url"].trim() : "";
-  const details = typeof p["action_details"] === "string" ? p["action_details"].trim() : "";
+  if (action) {
+    const why = typeof p["action_why"] === "string" ? p["action_why"].trim() : "";
+    const label = typeof p["action_label"] === "string" ? p["action_label"].trim() : "";
+    const url = typeof p["action_url"] === "string" ? p["action_url"].trim() : "";
+    const details = typeof p["action_details"] === "string" ? p["action_details"].trim() : "";
+    return {
+      action,
+      ...(why ? { why } : {}),
+      ...(label ? { label } : {}),
+      ...(url ? { url } : {}),
+      ...(details ? { details } : {}),
+      source: "explicit",
+    };
+  }
+  if (!work || isWorking || work.state === "blocked") return null;
+  const jobs = work.jobs ?? [];
+  if (jobs.some((j) => j.state === "running" || j.state === "failed")) return null;
+  const openPrs = (work.prs ?? []).filter(
+    (pr) => (pr.state === "open" || pr.state === "draft") && !(pr.failing?.length),
+  );
+  if (!openPrs.length) return null;
+  const prs = openPrs.map((pr) => ({
+    label: prShortLabel(pr),
+    ...(pr.url ? { url: pr.url } : {}),
+    state: pr.state,
+  }));
+  const first = prs[0]!;
   return {
-    action,
-    ...(why ? { why } : {}),
-    ...(label ? { label } : {}),
-    ...(url ? { url } : {}),
-    ...(details ? { details } : {}),
+    action: prs.length === 1 ? `Review and merge ${first.label}` : `Review and merge ${prs.length} pull requests`,
+    why: "Automated work is complete and waiting on your review to merge.",
+    label: prs.length === 1 ? "Review PR" : `Review ${first.label}`,
+    ...(first.url ? { url: first.url } : {}),
+    source: "pr",
+    prs,
   };
+}
+
+/** Unfinished descendant Features under a Milestone or Initiative that require human action. */
+export function descendantActionsOf(
+  plan: Plan,
+  id: string,
+  workByRef?: Record<string, WorkActionHint> | null,
+  workingIds?: ReadonlySet<string> | null,
+): Array<{ id: string; title: string; action: FeatureAction }> {
+  const root = plan.cards[id];
+  if (!root || root.pencil || root.state === "done" || root.status === "dropped") return [];
+  const out: Array<{ id: string; title: string; action: FeatureAction }> = [];
+  const walk = (curId: string, depth: number) => {
+    if (depth > 6) return;
+    for (const kidId of plan.kids[curId] ?? []) {
+      const c = plan.cards[kidId];
+      if (!c || c.pencil || c.status === "dropped") continue;
+      if (c.role === "work") {
+        const act = actionRequiredOf(c, workByRef?.[kidId], workingIds?.has(kidId) ?? false);
+        if (act) out.push({ id: kidId, title: c.title, action: act });
+      } else {
+        walk(kidId, depth + 1);
+      }
+    }
+  };
+  walk(id, 0);
+  return out;
 }
 
 /** True when a milestone card is a Completion milestone ("Done" box at the end of an initiative). */

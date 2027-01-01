@@ -17,6 +17,7 @@ import {
   type OutcomeVerdict,
 } from "../lib/brainstorm";
 import { displayActor } from "../lib/author";
+import { shouldSubmitTextarea } from "../lib/keyboard";
 import { isWaiting, milestoneTag, progress, type Card, type Plan, type State } from "../lib/plan";
 import {
   SPATIAL_DOWNSTREAM_ID,
@@ -1235,7 +1236,7 @@ function OutcomeCard({ style, layout, b, act }: Props & { node: SpatialNode; sty
         onBlur={() => void commitNote()}
         onKeyDown={(e) => {
           e.stopPropagation();
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          if (shouldSubmitTextarea(e, "mod-enter")) {
             e.preventDefault();
             void commitNote();
             e.currentTarget.blur();

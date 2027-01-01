@@ -3,7 +3,7 @@
 // active work in flight, and (for owners of a Product/Subsystem) explicit P0/P1/P2
 // priorities on their owned initiatives. Pure: no React, no client.
 import { asksIn, brainstormSummary, type Brainstorms } from "./brainstorm";
-import { goalOf, lastActivity, mapGoals, type Card, type Plan, type State } from "./plan";
+import { descendantActionsOf, goalOf, lastActivity, mapGoals, type Card, type Plan, type State } from "./plan";
 import { cardPriority, priorityRank, type InitiativePriority } from "./schematic";
 import type { Why } from "./why";
 
@@ -116,6 +116,7 @@ export function topPriorityGoals(
     const blockedChild = sub.find((c) => c.state === "block");
     const isBlocked = card.state === "block" || Boolean(blockedChild);
     const isDoneOrDropped = card.state === "done" || DROPPED.has(card.status);
+    const actionItems = isDoneOrDropped ? [] : descendantActionsOf(plan, id);
 
     const openQuestions: Array<{ id: string; text: string; at: number }> = [];
     if (b) {
@@ -163,6 +164,7 @@ export function topPriorityGoals(
       hasActiveWork,
       hasLiveJob,
       isBlocked,
+      actionItems,
       activeChildTitle: activeChild?.title ?? null,
       blockedReason,
       recentAt,
@@ -233,6 +235,17 @@ export function topPriorityGoals(
       primaryActionLabel = "Open initiative";
       primaryActionKind = "open";
       jamiePrompt = `What is blocking "${s.card.title}" right now and how can we unblock it?`;
+    } else if (s.actionItems.length > 0) {
+      const firstAct = s.actionItems[0]!;
+      calloutTone = "urgent";
+      calloutLabel =
+        s.actionItems.length === 1
+          ? "Action required · Needs you"
+          : `${s.actionItems.length} actions required · Needs you`;
+      calloutText = `${firstAct.title}: ${firstAct.action.action}`;
+      primaryActionLabel = "Open initiative";
+      primaryActionKind = "open";
+      jamiePrompt = `Walk me through the human action needed on "${s.card.title}" (${firstAct.title}).`;
     } else if (s.isOwned && s.priority === "p0") {
       calloutTone = "urgent";
       calloutLabel = "P0 Blocker · Ready to start";

@@ -41,11 +41,12 @@ import { activeGoalIdsFor, collectWorkingCards } from "./lib/activeJobs";
 import { artifactKindLabel, artifactReactKey, curateArtifacts, shortArtifactTitle } from "./lib/artifacts";
 import { ArtifactIcon, ArtifactPreviewModal } from "./components/ArtifactPreviewModal";
 import { ParallelTracksModal } from "./components/ParallelTracksModal";
-import { actionRequiredOf, addDepRequest, addMilestoneRequest, addRequest, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type Plan, type Role, type State } from "./lib/plan";
+import { actionRequiredOf, addDepRequest, addMilestoneRequest, addRequest, descendantActionsOf, editRequest, goalOf, isCompletionMilestone, isWaiting, MAX_PARALLEL_TRACKS, milestoneTag, moveFeatureRequest, parallelTracksFrom, PLAN, mapGoals, openingGoals, progress, removeDepRequest, renameTrackRequest, waitingOn, type Card, type FeatureAction, type Plan, type Role, type State } from "./lib/plan";
 import { buildContextMenuSpec, currentStatusChoice, featureCreateDefaults, resolveContextTarget, STATUS_CHOICES, type ContextMenuActionId, type FeatureDepLink, type StatusChoiceValue } from "./lib/contextMenu";
 import { CardDetailsPanel, words } from "./components/Details";
 import { activeBrainstormForCard, activeBrainstormForQuestion, activeBrainstormQuestionIds, addActiveBrainstorm, asksIn, brainstormStartJamieTurn, brainstormSummary, detectCompletedBrainstorms, dismissQuestionRequest, filterCompletedBrainstormsForSession, jobsByCard, openByGoal, outcomeLabel, pruneCompletedBrainstorms, pruneSessionBrainstorms, recordSessionBrainstorm, removeActiveBrainstorm, rootOfAsk, settleSessionBrainstorm, shortQuestionTitle, snapshotBrainstorms, startBrainstormRequest, undismissQuestionRequest, type ActiveBrainstormTurn, type AnchorHint, type Brainstorms, type BrainstormSnapshot, type SessionBrainstormTarget } from "./lib/brainstorm";
 import { fontOf } from "./lib/font";
+import { shouldSubmitTextarea } from "./lib/keyboard";
 import { actorIdsOf, authorOf, directoryOf } from "./lib/author";
 import { AuthorDirectory } from "./components/Byline";
 import { buildPersonIndex, initiativeContributors, milestoneContributors, type Contributor } from "./lib/contributors";
@@ -151,7 +152,7 @@ interface Camera {
 const sizeOf = (d: HTMLElement) => ({ width: d.clientWidth, height: d.clientHeight });
 
 /** A card's small line: what it is, its state, how much under it is done. */
-function metaOf(plan: Plan, c: Card): string {
+function metaOf(plan: Plan, c: Card, hasChildAction = false): string {
   if (c.pencil) return `${ROLE_WORD[c.role]} · proposed`;
   const p = progress(plan, c.id);
   const done = p.total ? ` · ${p.done} of ${p.total} done` : "";
@@ -166,7 +167,7 @@ function metaOf(plan: Plan, c: Card): string {
     return `Completion · ${stateText}${done}`;
   }
   const msNum = c.role === "group" && Number.isFinite(c.seq) && c.seq < Number.MAX_SAFE_INTEGER ? `M${c.seq} · ` : "";
-  const stateText = c.status === "dropped" ? "Dropped" : STATE_WORD[c.state];
+  const stateText = c.status === "dropped" ? "Dropped" : c.state === "idle" && hasChildAction ? "In progress" : STATE_WORD[c.state];
   return `${msNum}${ROLE_WORD[c.role]} · ${stateText}${done}`;
 }
 
@@ -3056,6 +3057,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
       pickedClaim: pickedClaimId,
       pencils: plan ? Object.values(plan.cards).filter((c) => c.pencil).length : 0,
       working: [...working.keys()],
+      actionRequired: [...actionByCard.keys()],
       recentInitiatives: recentGoals,
       heroTriad: !goal && plan ? { heroId: heroFocusId ?? topThree[0]?.id ?? null, ids: topThree.map((t) => t.id) } : null,
       overlays: { order: overlayOrder, menuZ: zOf("menu"), jamieZ: zOf("jamie") },
@@ -3090,6 +3092,30 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   });
   const pickedCard = plan && picked ? plan.cards[picked] : undefined;
   const cardWork = useCardWork(base, pickedCard && !pickedCard.pencil ? pickedCard.id : null).data;
+  const mergedWorkByRef = useMemo(() => {
+    if (!work?.work && !cardWork?.work) return undefined;
+    return { ...(work?.work ?? {}), ...(cardWork?.work ?? {}) };
+  }, [work, cardWork]);
+  const actionByCard = useMemo(() => {
+    const out = new Map<string, FeatureAction>();
+    if (!plan) return out;
+    for (const c of Object.values(plan.cards)) {
+      if (c.role !== "work") continue;
+      const act = actionRequiredOf(c, mergedWorkByRef?.[c.id], workingKeys.has(c.id));
+      if (act) out.set(c.id, act);
+    }
+    return out;
+  }, [plan, mergedWorkByRef, workingKeys]);
+  const actionsUnderCard = useMemo(() => {
+    const out = new Map<string, Array<{ id: string; title: string; action: FeatureAction }>>();
+    if (!plan) return out;
+    for (const c of Object.values(plan.cards)) {
+      if (c.role === "work" || c.pencil || c.state === "done" || c.status === "dropped") continue;
+      const list = descendantActionsOf(plan, c.id, mergedWorkByRef, workingKeys);
+      if (list.length) out.set(c.id, list);
+    }
+    return out;
+  }, [plan, mergedWorkByRef, workingKeys]);
   const pickedAsk = b && bsPicked ? b.asks[bsPicked] : inBrainstorm && activeBrainstorm && b ? b.asks[activeBrainstorm] : undefined;
   const pickedChoice = b && bsPicked ? b.choices[bsPicked] : undefined;
   // Tracing: with the Why sheet open, what is picked on it lights the work that answers it; picking
@@ -3135,7 +3161,18 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
   const openHere = goal && b ? shelf.filter((id) => brainstormSummary(b, id).open) : [];
   const openTotal = goal ? openHere.length : Object.values(openAsks).reduce((n, k) => n + k, 0);
   const planWaiting = proposals?.records.filter((r) => proposalAbout.has(r.id)) ?? [];
-  const needs = planWaiting.length + openTotal;
+  const actionHere = useMemo(() => {
+    if (!plan) return [];
+    if (goal) return actionsUnderCard.get(goal) ?? [];
+    const out: Array<{ id: string; title: string; action: FeatureAction; goalId: string }> = [];
+    for (const g of plan.goals) {
+      for (const item of actionsUnderCard.get(g) ?? []) {
+        out.push({ ...item, goalId: g });
+      }
+    }
+    return out;
+  }, [plan, goal, actionsUnderCard]);
+  const needs = planWaiting.length + openTotal + actionHere.length;
   // Active brainstorm filter / hover highlight sets on the unified map.
   const bsFilterActive = !!goal && brainstormFilter && shelf.length > 0;
   const hoveredBsIds = useMemo(() => {
@@ -3454,11 +3491,12 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
             {layout.plots.map((p, i) => {
               const isOtherMsPlot = !!seqDrag && !!p.groupId && p.groupId !== seqDrag.groupId && plan.cards[p.groupId]?.role === "group";
               const isPlotHover = isOtherMsPlot && seqDrag!.target?.kind === "milestone" && seqDrag!.target.groupId === p.groupId;
+              const plotHasAction = !!p.groupId && p.state !== "done" && p.state !== "block" && (actionsUnderCard.get(p.groupId)?.length ?? 0) > 0;
               return (
                 <div
                   key={i}
                   data-drop-plot-group={p.groupId && plan.cards[p.groupId]?.role === "group" ? p.groupId : undefined}
-                  className={`sb-plot sb-plot-${p.state}${p.miniRoad ? " sb-plot-mini" : ""}${isOtherMsPlot ? " sb-plot-drop-target" : ""}${isPlotHover ? " sb-plot-drop-on" : ""}`}
+                  className={`sb-plot sb-plot-${p.state}${plotHasAction ? " sb-plot-action" : ""}${p.miniRoad ? " sb-plot-mini" : ""}${isOtherMsPlot ? " sb-plot-drop-target" : ""}${isPlotHover ? " sb-plot-drop-on" : ""}`}
                   style={{ left: p.x, top: p.y, width: p.w, height: p.h }}
                 />
               );
@@ -3745,7 +3783,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               if (c.role === "work") {
                 const waiting = isWaiting(plan, id);
                 const waitingList = waiting ? waitingOn(plan, id) : [];
-                const actionReq = actionRequiredOf(c);
+                const actionReq = actionByCard.get(id) ?? null;
+                const tileArts = curatedArtifactsByCard[id] ?? [];
                 const hasSeq = typeof c.props["sequence"] === "number" && Number.isFinite(c.props["sequence"]);
                 const crossPrereqs = (plan.deps[id] ?? []).filter((p) => plan.parent[p] !== plan.parent[id]);
                 const isMini = s.w !== undefined;
@@ -3806,7 +3845,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     </span>
                     {actionReq && (
                       <span
-                        className={`sb-action-pill${crossPrereqs.length ? " sb-action-pill-top" : ""}`}
+                        className={`sb-action-pill${crossPrereqs.length || tileArts.length ? " sb-action-pill-top" : ""}`}
                         data-testid="ic-action-required-badge"
                         title={actionReq.action}
                       >
@@ -3873,6 +3912,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       data-id={id}
                       data-work-id={id}
                       data-active-job={isWorking ? "true" : undefined}
+                      data-action-required={actionReq ? "true" : undefined}
                       className={tileClass}
                       title={tileTitle}
                       onPointerDown={canLink ? (e) => startSeqDrag(e, id) : undefined}
@@ -3920,7 +3960,6 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                       </button>
                     )}
                     {(() => {
-                      const tileArts = curatedArtifactsByCard[id] ?? [];
                       if (!tileArts.length) return null;
                       const primary = tileArts[0]!;
                       const extra = tileArts.length - 1;
@@ -3993,6 +4032,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               const draft = c.role === "goal" && c.state === "idle" && !dropped ? " sb-draft" : "";
               const faded = layout.faded.includes(id) ? " sb-faded" : "";
               const asking = c.role === "goal" ? (openAsks[id] ?? 0) : (b?.byCard[id] ?? []).filter((q) => brainstormSummary(b!, q).open).length;
+              const childActions = !c.pencil && c.state !== "done" && !dropped ? (actionsUnderCard.get(id) ?? []) : [];
+              const hasChildAction = childActions.length > 0;
               const isComp = isCompletionMilestone(c);
               const compDesc = isComp && typeof c.props["description"] === "string" ? c.props["description"].trim() : "";
               const cardContributors = !c.pencil && (c.role === "goal" || c.role === "group") ? (contributorsByCard[id] ?? []) : [];
@@ -4019,7 +4060,8 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   data-completion-milestone={isComp ? "true" : undefined}
                   data-testid={isComp ? "ic-completion-milestone" : undefined}
                   data-active-job={isWorking ? "true" : undefined}
-                  className={`sb-card sb-${c.role} sb-s-${c.state}${isComp ? " sb-completion" : ""}${isComp && c.state === "done" ? " sb-completion-done" : ""}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
+                  data-action-required={hasChildAction ? "true" : undefined}
+                  className={`sb-card sb-${c.role} sb-s-${c.state}${hasChildAction && !isWorking ? " sb-card-action" : ""}${isComp ? " sb-completion" : ""}${isComp && c.state === "done" ? " sb-completion-done" : ""}${dropped}${draft}${faded}${busy}${pencil}${on}${canDragMs ? " sb-card-draggable" : ""}${isMsDragging ? " sb-card-dragging" : ""}${msDropCls}${isFeatAcceptMs ? " sb-ms-accept-feature" : ""}${isFeatDropOnMs ? " sb-ms-drop-feature-on" : ""}${useHost ? " sb-card-in-host" : ""}`}
                   style={useHost ? undefined : { left: s.x, top: s.y, ...(isComp ? { width: s.w ?? COMPLETION_W } : {}) }}
                   aria-pressed={id === goal ? sheet : undefined}
                   onPointerDown={canDragMs ? (e) => startMsDrag(e, id) : undefined}
@@ -4037,9 +4079,9 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     {isComp ? (
                       <CheckCircle2 className="sb-completion-ico" aria-hidden="true" />
                     ) : (
-                      c.role === "group" && <i className={`sb-dot sb-s-${c.state}`} />
+                      c.role === "group" && <i className={`sb-dot sb-s-${hasChildAction && c.state !== "block" ? "action" : c.state}`} />
                     )}
-                    {metaOf(plan, c)}
+                    {metaOf(plan, c, hasChildAction)}
                     {id === goal && storyCount > 0 && ` · ${storyCount} ${storyCount === 1 ? "story" : "stories"}`}
                     {linkedN > 0 && ` · ${linkedN} linked`}
                     {sug && (
@@ -4059,6 +4101,16 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                     )}
                   </span>
                   <span className={`sb-title${hand}`}>{c.pencilEdit ? c.pencilEdit.name : c.title}</span>
+                  {hasChildAction && (
+                    <span
+                      className="sb-card-action-pill"
+                      data-testid="ic-card-action-required-badge"
+                      title={childActions.map((a) => `${a.title}: ${a.action.action}`).join("\n")}
+                    >
+                      <i className="sb-action-dot" aria-hidden="true" />
+                      {childActions.length === 1 ? "Action required" : `${childActions.length} actions required`}
+                    </span>
+                  )}
                   {isComp && (
                     <span className={`sb-completion-desc${compDesc ? "" : " sb-completion-prompt"}`}>
                       {compDesc || "Describe the achievement (app, concrete change, plan, video…)"}
@@ -4635,6 +4687,26 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
               ))}
             </div>
           )}
+          {actionHere.length > 0 && (
+            <div className="sb-group-list" data-testid="ic-needs-action-required">
+              <h4>Action required · {actionHere.length}</h4>
+              {actionHere.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    takeControl();
+                    setMenu(null);
+                    if (layout?.spots[item.id]) show(item.id);
+                    else nav(item.id);
+                  }}
+                >
+                  <span>{item.title}</span>
+                  <small>{item.action.action}</small>
+                </button>
+              ))}
+            </div>
+          )}
           {goal && openHere.length > 0 && (
             <div className="sb-group-list">
               <h4>Open brainstorms here · {openHere.length}</h4>
@@ -4809,7 +4881,13 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                   rows={3}
                   value={newInit.desc}
                   onChange={(e) => setNewInit({ ...newInit, desc: e.target.value })}
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submitNewInit(); } }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (shouldSubmitTextarea(e, "mod-enter")) {
+                      e.preventDefault();
+                      submitNewInit();
+                    }
+                  }}
                 />
               ) : (
                 <button type="button" className="sb-newinit-add" data-testid="ic-new-initiative-add-desc" onClick={() => setNewInit({ ...newInit, showDesc: true })}>
@@ -4873,7 +4951,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
                 onChange={(e) => setNewCompletion({ ...newCompletion, desc: e.target.value })}
                 onKeyDown={(e) => {
                   e.stopPropagation();
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  if (shouldSubmitTextarea(e, "mod-enter")) {
                     e.preventDefault();
                     void submitNewCompletion();
                   }
@@ -4957,6 +5035,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           onDismissLive={(st) => setDismissedLive((prev) => new Set(prev).add(`${pickedCard.id}:${st}`))}
           onDecideProposal={(proposalId, decision) => void decideOne(proposalId, decision)}
           work={cardWork?.work?.[pickedCard.id] ?? work?.work?.[pickedCard.id]}
+          childActions={actionsUnderCard.get(pickedCard.id)}
           jobs={(cardWork?.jobs_by_ref?.[pickedCard.id] as CardJob[] | undefined) ?? jobsOf(pickedCard.id)}
           links={cardWork?.links?.[pickedCard.id] ?? linksOf(pickedCard.id)}
           artifacts={cardWork?.artifacts_by_ref?.[pickedCard.id] ?? work?.artifacts_by_ref?.[pickedCard.id]}
@@ -5848,6 +5927,7 @@ function Board({ onAuthors, active, jump, onFresh, onCallRefs, onTopics, handoff
           <div className="sb-legend" aria-label="Feature status legend">
             <span><i className="sb-dot sb-s-done" /> Done</span>
             <span><i className="sb-dot sb-s-prog" /> Active</span>
+            <span><i className="sb-action-dot" /> Action required</span>
             <span><i className="sb-wait-dot" /> Waiting</span>
             <span className="sb-legend-arrow">→ Prerequisite</span>
           </div>

@@ -3,6 +3,7 @@
 // Uses direct button click + Enter handlers (zero <form> elements) so submitting
 // works reliably inside sandboxed MCP app frames.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { shouldSubmitTextarea } from "../lib/keyboard";
 
 interface Props {
   x: number;
@@ -58,7 +59,7 @@ export function StartBrainstormComposer({ x, y, submitting, onCancel, onSubmit, 
       onCancel();
       return;
     }
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+    if (shouldSubmitTextarea(e, "enter")) {
       e.preventDefault();
       submit();
     }

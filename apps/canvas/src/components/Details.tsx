@@ -5,6 +5,7 @@
 // read again.
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useHost } from "@strut/kit";
+import { shouldSubmitTextarea } from "../lib/keyboard";
 import {
   actionRequiredOf,
   addDepRequest,
@@ -20,6 +21,7 @@ import {
   wouldCreateCycle,
   type Card,
   type Fact,
+  type FeatureAction,
   type OpsInput,
   type Plan,
   type Roles,
@@ -116,7 +118,7 @@ export function OwnerPicker({
   );
 }
 
-/** A line of text a person rewrites in place: press it, type, Enter (⌘Enter on a long one) or click away to keep, Escape to drop. */
+/** A line of text a person rewrites in place: press it, type, Enter (⌘Enter on a long one; Shift+Return inserts a newline) or click away to keep, Escape to drop. */
 export function Editable({ value, placeholder, long, className, label, onSave, hand }: { value: string; placeholder: string; long?: boolean; className?: string; label: string; onSave: (next: string) => void; hand?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -165,7 +167,7 @@ export function Editable({ value, placeholder, long, className, label, onSave, h
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     e.stopPropagation();
     if (e.key === "Escape") setDraft(null);
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && (!long || e.metaKey || e.ctrlKey)) {
+    if (shouldSubmitTextarea(e, long ? "mod-enter" : "enter")) {
       e.preventDefault();
       keep();
     }
@@ -671,6 +673,7 @@ export function CardDetailsPanel({
   onShowArchChange,
   owners,
   people,
+  childActions,
 }: {
   card: Card;
   plan: Plan;
@@ -721,6 +724,7 @@ export function CardDetailsPanel({
   onShowArchChange?: (show: boolean) => void;
   owners?: readonly OwnerRef[];
   people?: readonly PersonProfile[];
+  childActions?: Array<{ id: string; title: string; action: FeatureAction }>;
 }) {
   const [typed, setTyped] = useState<Record<string, unknown>>({});
   const [busySuggest, setBusySuggest] = useState(false);
@@ -789,7 +793,7 @@ export function CardDetailsPanel({
   }, [menuOpen]);
 
   const p = { ...card.props, ...typed };
-  const actionReq = useMemo(() => actionRequiredOf({ ...card, props: p }), [card, p]);
+  const actionReq = useMemo(() => actionRequiredOf({ ...card, props: p }, work, !!workingJob), [card, p, work, workingJob]);
   const write = async (fact: Fact, shown: Record<string, unknown>, label: string) => {
     const before = typed;
     setTyped({ ...typed, ...shown });
@@ -1180,15 +1184,17 @@ export function CardDetailsPanel({
                       <i className="sb-action-dot" aria-hidden="true" />
                       Action required
                     </span>
-                    <button
-                      type="button"
-                      className="sb-da-inline-btn"
-                      data-testid="ic-action-required-clear"
-                      title="Clear action required"
-                      onClick={() => void write({ action_required: "" }, { action_required: "" }, "Clearing action required")}
-                    >
-                      Clear
-                    </button>
+                    {actionReq.source !== "pr" && (
+                      <button
+                        type="button"
+                        className="sb-da-inline-btn"
+                        data-testid="ic-action-required-clear"
+                        title="Clear action required"
+                        onClick={() => void write({ action_required: "" }, { action_required: "" }, "Clearing action required")}
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
                   <p className="sb-action-summary">
                     <LinkedText text={actionReq.action} />
@@ -1216,7 +1222,29 @@ export function CardDetailsPanel({
                       )}
                     </div>
                   )}
-                  {actionReq.url && (
+                  {actionReq.source === "pr" && actionReq.prs && actionReq.prs.length > 1 ? (
+                    <div className="sb-action-footer">
+                      {actionReq.prs.map((pr, idx) =>
+                        pr.url ? (
+                          <a
+                            key={`${pr.url}-${idx}`}
+                            href={pr.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="sb-btn sb-small sb-action-btn"
+                            data-testid="ic-action-required-link"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void host.openLink(pr.url!);
+                            }}
+                          >
+                            <span>{pr.label}</span>
+                            <span aria-hidden="true">↗</span>
+                          </a>
+                        ) : null,
+                      )}
+                    </div>
+                  ) : actionReq.url ? (
                     <div className="sb-action-footer">
                       {/^https?:\/\//i.test(actionReq.url) ? (
                         <a
@@ -1245,7 +1273,48 @@ export function CardDetailsPanel({
                         </button>
                       )}
                     </div>
-                  )}
+                  ) : null}
+                </div>
+              )}
+
+              {!actionReq && card.role !== "work" && card.state !== "done" && card.status !== "dropped" && childActions && childActions.length > 0 && (
+                <div className="sb-action-callout" data-testid="ic-action-required-callout">
+                  <div className="sb-action-callout-head">
+                    <span className="sb-action-eyebrow">
+                      <i className="sb-action-dot" aria-hidden="true" />
+                      {childActions.length === 1 ? "Action required" : `Action required · ${childActions.length}`}
+                    </span>
+                  </div>
+                  <p className="sb-action-why">
+                    {childActions.length === 1
+                      ? "Automated work is complete on 1 feature and needs your action."
+                      : `Automated work is complete on ${childActions.length} features and needs your action.`}
+                  </p>
+                  <div className="sb-action-child-list">
+                    {childActions.map((item) => (
+                      <div key={item.id} className="sb-action-child-row">
+                        <button
+                          type="button"
+                          className="sb-action-child-btn"
+                          onClick={() => onJump(item.id)}
+                        >
+                          <span className="sb-action-child-title">{item.title}</span>
+                          <span className="sb-action-child-sub">{item.action.action}</span>
+                        </button>
+                        {item.action.url && (
+                          <button
+                            type="button"
+                            className="sb-btn sb-small sb-action-btn"
+                            title={item.action.label || "Open"}
+                            onClick={() => void host.openLink(item.action.url!)}
+                          >
+                            <span>{item.action.label || "Open"}</span>
+                            <span aria-hidden="true">↗</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

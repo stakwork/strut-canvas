@@ -1,6 +1,7 @@
 // Minimal popover dialog to place a new Claim card anywhere on the canvas,
 // optionally chained from an upstream Claim or linked to a canvas object.
 import { useEffect, useState } from "react";
+import { shouldSubmitTextarea } from "../lib/keyboard";
 
 export interface CreateClaimDraft {
   board: string;
@@ -110,7 +111,7 @@ export function CreateClaimDialog({
           }}
           onKeyDown={(e) => {
             e.stopPropagation();
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (shouldSubmitTextarea(e, "enter")) {
               e.preventDefault();
               submit();
             }

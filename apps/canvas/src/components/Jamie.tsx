@@ -10,6 +10,7 @@ import { useHost, useStrutClient } from "@strut/kit";
 import { JamieEmbed, JamieProvider, useJamie } from "strut/jamie";
 import type { ConversationTurn, ProposalBrief } from "strut/jamie/lib/types";
 import { isLiveWorkQueryKey } from "../lib/liveRefresh";
+import { shouldBlockFoldedBarShiftEnter } from "../lib/keyboard";
 import { isRawUuid, parseCanvasHref } from "../lib/refs";
 import { useCanvasRefs } from "./CanvasRef";
 import { ConceptProposalModal } from "./ConceptProposalModal";
@@ -302,6 +303,13 @@ function DockInner({
             : { left: `calc(50% + ${shift / 2}px)` }
         }
         onPointerDownCapture={open ? onFocusOverlay : undefined}
+        onKeyDownCapture={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (shouldBlockFoldedBarShiftEnter(e, open, !!target?.closest?.('[data-testid="jamie-bar"]'))) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
         onKeyDown={(e) => e.stopPropagation()}
       >
         {!open && status && (
